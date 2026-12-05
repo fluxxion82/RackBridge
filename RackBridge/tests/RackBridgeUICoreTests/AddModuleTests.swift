@@ -1,9 +1,9 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Phase G (setup for anyone's rig): what adding a module assumes, said in plain words and changeable at once. Nothing
+/// Setup for anyone's rig: what adding a module assumes, said in plain words and changeable at once. Nothing
 /// depends on an interface's name; an ES-5 or an ESX can sit on any host that can take it; the ES-5's pair starts on the
-/// standard one (review round 1: how it is connected, which no software sees), and the instances whose jacks it takes are
+/// standard one (how it is connected, which no software sees), and the instances whose jacks it takes are
 /// listed before Apply; an interface chosen with Change… that cannot hold the modules says so in one sentence; "Start this
 /// interface empty" removes only that interface's modules.
 final class AddModuleTests: XCTestCase {
@@ -48,7 +48,7 @@ final class AddModuleTests: XCTestCase {
     var second = d
     second.addBase("es8", device: "dev1")
     XCTAssertEqual(second.modules[2].outs, Array(17...24), "the next free ones again")
-    XCTAssertEqual(second.modules[2].ins, Array(9...12), "Phase H: a whole input bank: the first ES-8's lightpipe holds 1–8")
+    XCTAssertEqual(second.modules[2].ins, Array(9...12), "a whole input bank: the first ES-8's lightpipe holds 1–8")
     // Its own USB device (or one with no name yet): unchanged.
     for name in ["ES-8", "ES-8 (2)", ""] {
       var u = HardwareDraft()
@@ -241,7 +241,7 @@ final class AddModuleTests: XCTestCase {
     e.modules[1].dataChannels = [7, 17]
     XCTAssertEqual(e.misfit(device: "dev1", detected: [es9]),
                    "ES-9 has 16 outputs; the modules below use outputs up to 17: Apply setup waits until they fit.",
-                   "review round 1: the second data channel too, as the engine range-checks both")
+                   "the second data channel too, as the engine range-checks both")
   }
 
   /// "Start this interface empty": its modules (and what they host) go; the interface, Live plays on and every other

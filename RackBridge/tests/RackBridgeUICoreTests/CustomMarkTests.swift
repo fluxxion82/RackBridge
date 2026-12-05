@@ -1,8 +1,8 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Owner's review (0.2.1): the "custom" mark names what is custom ("custom: timing trim, buffer"), from the same function
-/// that decides ordinary or custom, and takes the user to it: in Advanced, or (phase D) an interface's trim and buffer in
+/// The "custom" mark names what is custom ("custom: timing trim, buffer"), from the same function
+/// that decides ordinary or custom, and takes the user to it: in Advanced, or an interface's trim and buffer in
 /// Audio and timing.
 final class CustomMarkTests: XCTestCase {
   func snapshot() throws -> Snapshot {
@@ -50,7 +50,7 @@ final class CustomMarkTests: XCTestCase {
   }
 
   /// Live's channel mark opens Advanced and asks the page to bring that field into view (the view scrolls, then clears
-  /// it); Phase G: a module's mark opens its Edit form instead.
+  /// it); a module's mark opens its Edit form instead.
   func testTheMarkOpensAdvancedAtItsField() throws {
     var p = page(try snapshot())
     XCTAssertFalse(p.advancedOpen)

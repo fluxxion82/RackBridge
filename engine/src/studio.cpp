@@ -35,7 +35,7 @@ const ModuleTypeInfo& info(const StudioModule& m) { return moduleTypeInfo(m.type
 
 bool isBase(const StudioModule& m) { return info(m).placement == Placement::Device; }
 
-// A generic interface's volts (design §4.5): required (`needed`) or given (non-zero) means 1–20 V; NaN never passes.
+// A generic interface's volts: required (`needed`) or given (non-zero) means 1–20 V; NaN never passes.
 bool genericVoltsOk(double v, bool needed) {
   if (!needed && v == 0.0) return true;
   return v >= kMinGenericVolts && v <= kMaxGenericVolts;
@@ -208,7 +208,7 @@ std::vector<size_t> matchDeviceName(const std::vector<std::string>& names, std::
 
 namespace {
 
-// Review fixes (Opus Phase A #10): a label is 1-24 code points, not blank, and carries no C0 control character or DEL
+// Review fixes: a label is 1-24 code points, not blank, and carries no C0 control character or DEL
 // (a NUL would cut it short wherever it crosses into a C string).
 std::string labelError(const StudioModule& m) {
   const size_t chars = codePoints(m.label);
@@ -220,7 +220,7 @@ std::string labelError(const StudioModule& m) {
   return {};
 }
 
-// Review fixes (Codex A7, Opus Phase A #8): the rate text by the module's own rule (moduleRateAllowed).
+// Review fixes: the rate text by the module's own rule (moduleRateAllowed).
 std::string rateError(const StudioModule& m) {
   if (m.type == ModuleType::Es8 && m.link == Es8Link::Adat) return m.label + " over ADAT needs 44.1 or 48 kHz";
   if (info(m).highRates) return m.label + " needs 44.1, 48, 88.2 or 96 kHz";
@@ -230,7 +230,7 @@ std::string rateError(const StudioModule& m) {
 }  // namespace
 
 std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present) {
-  // Decision 2 (review fix Codex A6): the rules run in ordered passes over the whole studio, so the first rule broken
+  // The rules run in ordered passes over the whole studio, so the first rule broken
   // anywhere is the one reported, whichever module breaks it.
   // 1. Devices.
   if (int(s.devices.size()) > kMaxDevices) return "at most " + std::to_string(kMaxDevices) + " devices";
@@ -243,7 +243,7 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
       if (!d.uid.empty() && s.devices[j].uid == d.uid) return "devices " + s.devices[j].id + " and " + d.id + " have the same UID";
     }
   }
-  // 2. Live's device. Phase G: a studio with no device yet (a new install's empty setup) may leave it empty too.
+  // 2. Live's device. A studio with no device yet (a new install's empty setup) may leave it empty too.
   if (s.liveDevice.uid.empty() && s.liveDevice.name.empty() && !s.devices.empty())
     return "Live's device has neither a UID nor a name";
   if (s.liveDevice.channel < 1 || s.liveDevice.channel > kMaxDeviceChannel) return "Live's main output channel is out of range";
@@ -270,7 +270,7 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
       if ((!m.host.empty() && m.type != ModuleType::Es6) || m.pair != 0 || !m.dataChannels.empty() || m.header != 0)
         return m.label + " sits on a device, not on a host";
       if (!findStudioDevice(s, m.device)) return m.label + ": no device '" + m.device + "'";
-      if (m.type == ModuleType::Generic) {   // design §4.5: its own counts and volts
+      if (m.type == ModuleType::Generic) {   // Its own counts and volts
         if (int(m.outs.size()) > kMaxGenericOuts) return m.label + ": at most " + std::to_string(kMaxGenericOuts) + " outputs";
         if (int(m.ins.size()) > kMaxGenericIns) return m.label + ": at most " + std::to_string(kMaxGenericIns) + " inputs";
         if (m.outs.empty() && m.ins.empty()) return m.label + " needs at least one output or input";
@@ -330,7 +330,7 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
     }
     if (es5RightUsed(s, m) && data[1] == 0) return m.label + ": headers 4 to 6 need its right data channel mapped";
   }
-  // 7. Phase H, the recorded wiring: an ES-6 on the header of an ES-8 or ES-3 on its device (its clock), one per header;
+  // 7. The recorded wiring: an ES-6 on the header of an ES-8 or ES-3 on its device (its clock), one per header;
   // an ADAT port naming a module is an ES-8 on USB on the module's device, whose ADAT out feeds one ES-3 or standalone
   // ES-8 and whose ADAT in takes one ES-6 or standalone ES-8. An absent port is "an ADAT port of the interface,
   // unspecified": never counted, whatever the device's name (how many an interface has is not known; overlapping
@@ -385,8 +385,8 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
           const int ch = m.ins[k];
           if (ch == 0) continue;
           const auto [it, fresh] = readers.emplace(ch, Writer{&m, jackName(m, "in", int(k + 1))});
-          // Design §4.2: at most one *module* per input channel. Two jacks of one module on one channel read the same
-          // signal (v0.1 accepted es8InDeviceChannels [13, 13, 15, 16]; review fix Opus Tasks 7-9 #7).
+          // At most one *module* per input channel. Two jacks of one module on one channel read the same
+          // signal (v0.1 accepted es8InDeviceChannels [13, 13, 15, 16]).
           if (!fresh && it->second.module != &m)
             return "device input " + std::to_string(ch) + " is read twice (" + it->second.jack + " and " + jackName(m, "in", int(k + 1)) + ")";
         }
@@ -419,7 +419,7 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
     for (const StudioModule& m : s.modules) {
       if (moduleDevice(s, m) != d->id) continue;
       if (isBase(m)) {
-        // Task 18 Step 2b (v9.12, the owner's scenario of 2026-11-10): the map M6's Device page kept when the device was
+        // The map v0.1's Device page kept when the device was
         // switched to "ES-8" (an ES-8 on USB on the Clarett's ADAT channels, outs 11-18 / ins 13-16 in order) on a device
         // whose counts are a plain ES-8's over USB (16 out, 12 in; an aggregate that contains it has more) says the cause
         // and the remedy, before the range text. Nothing repairs it: the Hardware page offers the USB channels as a draft.
@@ -431,9 +431,9 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
           if (m.outs[k] > 0 && uint32_t(m.outs[k]) > f.outputs)
             return jackName(m, "out", int(k + 1)) + " is mapped to device output " + std::to_string(m.outs[k]) + ", but the device has " +
                    std::to_string(f.outputs) + " outputs";
-        // Review fix batch B (Codex #1): an input channel beyond the device's inputs refuses nothing, for every studio
-        // (so a migrated studio keeps v0.1's start through a save and a reload): it is not delivered, and M4's input
-        // decision says why ("... device input 15 does not exist"), as design §9.3 treats a channel beyond the
+        // Review fix batch B: an input channel beyond the device's inputs refuses nothing, for every studio
+        // (so a migrated studio keeps v0.1's start through a save and a reload): it is not delivered, and the input
+        // decision says why ("... device input 15 does not exist"), as RackBridge Input treats a channel beyond the
         // device's inputs for RackBridge Input. Outputs beyond the device refuse, as v0.1's did.
       } else if (m.type == ModuleType::Es5) {
         for (int ch : es5DataChannels(s, m))
@@ -453,7 +453,7 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
     for (size_t j = 0; j < i; ++j)
       if (present[j].uid == f.uid && present[j].deviceId != f.deviceId)
         return "devices " + present[j].deviceId + " and " + f.deviceId + " are the same CoreAudio device";
-    // Review fix (Opus Phase A #9): another studio device that declares this UID is that CoreAudio device too (design
+    // Review fix: another studio device that declares this UID is that CoreAudio device too (design
     // §4.1: a known-UID device is never replaced by another of the same name).
     for (const StudioDevice& o : s.devices)
       if (o.id != f.deviceId && o.uid == f.uid)
@@ -547,7 +547,7 @@ Studio migratedStudio(const LegacyKeys& k) {
   es8.device = "dev1";
   es8.link = lowered(k.deviceName).find("es-8") != std::string::npos ? Es8Link::Usb : Es8Link::Adat;   // F7
   es8.outs.assign(k.outs.begin(), k.outs.end());
-  for (int ch : k.ins) es8.ins.push_back(ch >= 1 && ch <= 64 ? ch : 0);   // v2: anything but a device input 1..64 is "not mapped"
+  for (int ch : k.ins) es8.ins.push_back(ch >= 1 && ch <= 64 ? ch : 0);   // Anything but a device input 1..64 is "not mapped"
   s.modules.push_back(es8);
   if (k.es5Enabled) {
     StudioModule es5;
@@ -583,7 +583,7 @@ LegacyKeys v2View(const Studio& s, const OutputTrims& trims) {
   k.deviceName = d ? d->name : "";
   if (es8 && es8->outs.size() == 8) std::copy(es8->outs.begin(), es8->outs.end(), k.outs.begin());
   if (es8 && es8->ins.size() == 4) std::copy(es8->ins.begin(), es8->ins.end(), k.ins.begin());
-  // v0.1's es5Enabled is "ES-5 data on ES-8 out 7": an ES-5 on es8's pair 4 only (review fix Opus Phase A #4).
+  // v0.1's es5Enabled is "ES-5 data on ES-8 out 7": an ES-5 on es8's pair 4 only.
   k.es5Enabled = es8 && std::any_of(s.modules.begin(), s.modules.end(), [](const StudioModule& m) {
                    return m.type == ModuleType::Es5 && m.host == "es8" && m.pair == kDefaultEs5Pair;
                  });

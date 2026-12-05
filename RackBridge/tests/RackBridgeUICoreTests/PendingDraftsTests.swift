@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Codex review (M4 fixes): a slider's typed, unsubmitted draft must reach the host when the editor closes. VST3
+/// A slider's typed, unsubmitted draft must reach the host when the editor closes. VST3
 /// `removed()` reaches RackBridge::CloseEditor, which drops the controller's delegate before the views disappear, so
 /// the slider's `onDisappear` commit sends into nothing; the plug-in flushes `PendingDrafts` first.
 final class PendingDraftsTests: XCTestCase {
@@ -39,7 +39,7 @@ final class PendingDraftsTests: XCTestCase {
   }
 
   func testWithoutTheFlushTheDisappearCommitIsLost() {
-    // The order the review found: the delegate is gone when onDisappear commits.
+    // The order that arises: the delegate is gone when onDisappear commits.
     let link = Link()
     let slider = Slider(link: link)
     slider.draft = "3.5"

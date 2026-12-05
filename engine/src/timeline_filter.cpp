@@ -6,7 +6,7 @@ namespace rackbridge {
 using namespace timeline;
 
 void TimelineFilter::start(const TimelineInput& in) noexcept RB_NONBLOCKING {
-  period_ = 1e9 / in.rate;   // nominal: the HAL scalar is never trusted (v9.1)
+  period_ = 1e9 / in.rate;   // nominal: the HAL scalar is never trusted
   rate_ = in.rate;
   valid_ = true;
   readyFrames_ = 0;
@@ -21,7 +21,7 @@ void TimelineFilter::start(const TimelineInput& in) noexcept RB_NONBLOCKING {
 }
 
 void TimelineFilter::anchor(const TimelineInput& in) noexcept RB_NONBLOCKING {
-  ++lines_;   // phase D fixes D: a new line (start or re-anchor)
+  ++lines_;   // A new line (start or re-anchor)
   sample_ = in.sample;
   hostBase_ = in.hostNanos;
   frac_ = 0.0;
@@ -69,7 +69,7 @@ double TimelineFilter::medianSlope() noexcept RB_NONBLOCKING {
   return scratch_[size_t(k)];
 }
 
-// Codex on 7c036f0 #2, 1b9c24f #1: the one notion of ready (the output's flag and the gap rule's "before ready"):
+// The one notion of ready (the output's flag and the gap rule's "before ready"):
 // kReadySeconds of cycles and the start-up handed over, never on a provisional median.
 bool TimelineFilter::readyNow(double rate) const noexcept RB_NONBLOCKING {
   return double(readyFrames_) >= kReadySeconds * rate && !starting_;
@@ -101,7 +101,7 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
       fastFrames_ += frames;
       if (double(fastFrames_) > kFastDownSeconds * rate) fastFrames_ = -1;   // closed
     }
-    // Gate D rerun: kReadySeconds of the start-up's own clock (restarted by a fast-down during it; the same as ready's
+    // kReadySeconds of the start-up's own clock (restarted by a fast-down during it; the same as ready's
     // otherwise) and slopes covering kStartCoverFrames, or twice that clock at most.
     if (starting_ && ((double(startFrames_) >= kReadySeconds * rate && slopeCount_ >= kMinStartSlopes &&
                        slopeFrames_ >= kStartCoverFrames) ||
@@ -121,9 +121,9 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
     ++reanchors_;
     anchor(in);
     lastRestart_ = Restart::Break;
-    chordBase_ = false;   // Gate D rerun: a break forgets the previous Step
-    fastFrames_ = 0;   // v9.2: the break may fall inside a late period (a HAL clock-model restart): a one-shot window
-    account();         // (phase D fixes: opened at this cycle's start, so its frames count, as after a start)
+    chordBase_ = false;   // A break forgets the previous Step
+    fastFrames_ = 0;   // The break may fall inside a late period (a HAL clock-model restart): a one-shot window
+    account();         // (opened at this cycle's start, so its frames count, as after a start)
     return output(rate);
   }
 
@@ -141,14 +141,14 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
       runFrames_ = frames;
       runSign_ = sign;
       runPeriod_ = period_;   // the period before this run's clamped pushes
-      runSample_ = in.sample;   // Codex on 7c036f0 #1: the run's first raw stamp
+      runSample_ = in.sample;   // The run's first raw stamp
       runHost_ = in.hostNanos;
     }
   } else {
     runFrames_ = 0;
     runSign_ = 0;
   }
-  // Phase D fixes (Codex gate D1 #3): the window is judged at this cycle's start (the span since it opened, gaps
+  // The window is judged at this cycle's start (the span since it opened, gaps
   // included); `ready` counts to the end of the cycles seen. So a late period that ends within the window is corrected
   // at its step back even when that cycle ends past it (8192-frame cycles: 853 ms of late stamps, step back at 1.024 s).
   const bool fast = e < -kClampNanos && fastFrames_ >= 0 && double(fastFrames_) <= kFastDownSeconds * rate;
@@ -158,12 +158,12 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
       slopeCount_ = 0;
       slopeNext_ = 0;
       slopeFrames_ = 0;
-      startFrames_ = 0;   // Gate D rerun: the start-up begins again here, its clock with its slopes
+      startFrames_ = 0;   // The start-up begins again here, its clock with its slopes
     }
     ++reanchors_;
     anchor(in);
     lastRestart_ = Restart::FastDown;
-    if (chordBase_) {   // Gate D rerun: this stamp corrected the previous Step's anchor; the next chord starts here
+    if (chordBase_) {   // This stamp corrected the previous Step's anchor; the next chord starts here
       chordSample_ = in.sample;
       chordHost_ = in.hostNanos;
     }
@@ -172,15 +172,15 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
     return output(rate);
   }
   if (double(runFrames_) > kStepSeconds * rate) {   // a true step: restore the period, open a fast-down window
-    // Gate D rerun: the second same-sign Step within kChordSeconds may be a wrong period: the chord of the two raw anchor
-    // stamps, refused beyond kStartSlopeGate of nominal, adopted only when the run's own slope agrees (Codex on 7c036f0
+    // The second same-sign Step within kChordSeconds may be a wrong period: the chord of the two raw anchor
+    // stamps, refused beyond kStartSlopeGate of nominal, adopted only when the run's own slope agrees (c036f0
     // #1: two close same-sign host steps make a chord too; their runs are flat).
     double period = runPeriod_;
     const int64_t span = in.sample - chordSample_;
     const int64_t runSpan = in.sample - runSample_;
     if (chordBase_ && runSign_ == chordSign_ && span > 0 && double(span) <= kChordSeconds * rate && runSpan > 0) {
       const double chord = double(int64_t(in.hostNanos - chordHost_)) / double(span);
-      const double runSlope = double(int64_t(in.hostNanos - runHost_)) / double(runSpan);   // Codex on 7c036f0 #1
+      const double runSlope = double(int64_t(in.hostNanos - runHost_)) / double(runSpan);
       const double nominal = 1e9 / rate;
       if (std::fabs(chord - nominal) <= kStartSlopeGate * nominal &&
           std::fabs(runSlope - chord) <= kChordAgreePpm * 1e-6 * nominal) {
@@ -230,11 +230,11 @@ void TimelineFilter::gap(uint32_t frames) noexcept RB_NONBLOCKING {
     fastFrames_ += int64_t(frames);
     if (double(fastFrames_) > kFastDownSeconds * rate_) {
       fastFrames_ = -1;
-      // Phase D fixes B, C (Codex fixD #6, fixD2 #2). The rule: before ready, any window that closes without having
+      // C. The rule: before ready, any window that closes without having
       // been able to see a clean stamp restarts the warm-up. A gap is the only way a window closes unused before ready
       // (a window closed by valid cycles judged its last one first), whether it opened at the start or at a break.
       // The warm-up starts again at the next valid cycle (counters kept).
-      if (!readyNow(rate_)) reset();   // Codex on 1b9c24f #1: the filter's ready, a restarted start-up included
+      if (!readyNow(rate_)) reset();   // The filter's ready, a restarted start-up included
     }
   }
 }

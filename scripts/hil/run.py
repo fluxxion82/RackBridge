@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""RackBridge hardware test rig orchestrator (docs/plans/2026-10-28-hil-rig.md, Phase B/C).
+"""RackBridge hardware test rig orchestrator.
 
 Real runs (Live closed, only the scope patched): ~/Development/tools/rigol-mcp/.venv/bin/python
 scripts/hil/run.py --out <scratch dir>. --list, --dry-run and the unit tests need no scope, no rb_hil hardware run
 and no rigol_mcp import, and run on Python 3.9.
 
-M7 Task 15a, Gate D (docs/testing/m7-live-checklist.md section T), CH1 on Clarett out 1 (the click), CH2 on ES-8 out 1
+The live timing run: CH1 on Clarett out 1 (the click), CH2 on ES-8 out 1
 (RackBridge's clock):
   run.py --timing-live [--buffers 64,256] [--rates 44100,48000] [--device-trim-ms T] [--measure-trim] [--edges 200]
       Part 1, Live closed: rb_hil as Live on topology A (fixtures/config-topology-a.json), one run per ES-8 buffer and
@@ -49,7 +49,7 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED, EXIT_FATAL = 0, 1, 2, 3, 4
 
 
 class RunnerTerminated(BaseException):
-    """SIGTERM or SIGHUP reached the runner (Task 15a fixes 8): raised in the main thread so every finally runs (rb_hil
+    """SIGTERM or SIGHUP reached the runner: raised in the main thread so every finally runs (rb_hil
     told to stop, its stdin closed, waited for, the report written). A BaseException: no `except Exception` swallows it."""
 
 
@@ -88,7 +88,7 @@ def parse_args(argv):
     p.add_argument("--ch2-es5", type=int, choices=range(1, 9), metavar="M",
                    help="with --es5-map or --es5-gates, CH2 is on ES-5 gate jack M (--es5-gates: M = N+1)")
     p.add_argument("--loopback", action="store_true",
-                   help="ES-8 out 2 is patched into ES-8 in 1 (M4: the loopback group; the inputs need the microphone "
+                   help="ES-8 out 2 is patched into ES-8 in 1 (the loopback group; the inputs need the microphone "
                         "permission of the terminal that runs rb_hil)")
     p.add_argument("--tol-scale", type=float, default=1.0)
     p.add_argument("--bundle", default=os.path.expanduser("~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3"))
@@ -97,8 +97,8 @@ def parse_args(argv):
     p.add_argument("--block", type=int, default=512, help="dry run only")
     p.add_argument("--no-build", action="store_true")
     p.add_argument("--stop-on-fail", action="store_true")
-    # M7 Task 15a: the phase-D timing case (Gate D).
-    t = p.add_argument_group("timing (M7 Gate D)")
+    # The phase-D timing case.
+    t = p.add_argument_group("timing")
     t.add_argument("--timing-live", action="store_true", help="Part 1: rb_hil as Live with its click, topology A")
     t.add_argument("--timing-scope", action="store_true", help="Part 2: real Live's click, scope only, no host")
     t.add_argument("--buffers", type=_int_list, default=[64, 256], help="--timing-live: the ES-8's buffers (64,256)")
@@ -121,7 +121,7 @@ def parse_args(argv):
     t.add_argument("--snapshots-log", default=os.path.expanduser("~/Library/Logs/RackBridge/snapshots.log"),
                    help="--timing-scope: the plug-in's snapshots log (log-snapshots on)")
     t.add_argument("--label", help="--timing-scope: the instance whose snapshots are read (its label)")
-    t.add_argument("--restart-check", action="store_true", help="checklist T7: a deliberate restart, from the log")
+    t.add_argument("--restart-check", action="store_true", help="a deliberate restart, from the log")
     t.add_argument("--at", type=_local_time, default=None, help="--restart-check: the operation's local time")
     t.add_argument("--for", dest="for_s", type=_finite_float, default=60.0, help="--restart-check: seconds after it (60)")
     t.add_argument("--tempo", type=_positive_float, default=120.0,
@@ -225,7 +225,7 @@ TIMING_EITHER = ("--edges", "--live-buffer", "--device-trim-ms", "--click-level"
 
 
 def _check_timing_args(p, args, argv):
-    """M7 Task 15a: the timing modes exclude each other and the suites; their options need their mode."""
+    """The timing modes exclude each other and the suites; their options need their mode."""
     given = set(a.split("=")[0] for a in argv if a.startswith("--"))
     modes = [m for m, on in (("--timing-live", args.timing_live), ("--timing-scope", args.timing_scope),
                              ("--restart-check", args.restart_check)) if on]
@@ -386,7 +386,7 @@ def describe(check, ctx):
 
 
 def config_diff(owner, cfg):
-    """What the case changes in the owner's config, both as v3 (M7 Task 22: a v2 owner as the engine migrates it)."""
+    """What the case changes in the owner's config, both as v3 (a v2 owner as the engine migrates it)."""
     owner = hil_host.v3_config(owner)
     out = []
     for key in sorted(set(owner) | set(cfg)):
@@ -755,7 +755,7 @@ class CaseRunner:
         if 2 not in scope_channels(self.args):
             self.scope.hide(2)
         host = self.host_factory()
-        # M7 Task 15a: rb_hil --hardware clicks on Live's device by default (the timing case's reference); the suites
+        # rb_hil --hardware clicks on Live's device by default (the timing case's reference); the suites
         # keep v0.1's silent host.
         host.start(path, hil_host.host_env(cdir),
                    ["--ready-timeout-s", "15", "--timeout-s", str(self._timeout_s(case)), "--click-out", "0"], case_dir=cdir)
@@ -1057,7 +1057,7 @@ def scope_preflight(scope, args, report):
         report["scope"]["probe"][str(ch)] = p
         if abs(p - 1.0) > 1e-9:
             raise Fatal("CH%d probe is set to %gx: set the probe switch and the channel's probe setting to 1x (the "
-                        "tolerances assume 1x, docs/testing/hil-rig.md)" % (ch, p))
+                        "tolerances assume 1x)" % (ch, p))
     got = scope.baseline(channels)
     report["scope"]["settings"] = got
     bad = hil_scope.baseline_mismatches(got, channels)
@@ -1065,12 +1065,12 @@ def scope_preflight(scope, args, report):
         raise Fatal("the scope did not take its baseline settings: %s" % "; ".join(bad))
 
 
-# ---- M7 Task 15a: the phase-D timing case (Gate D) ----
+# ---- The phase-D timing case ----
 #
 # Both runners gather a raw evidence record (hil_measure.validate_timing's input) and nothing else decides a verdict:
 # hil_measure.evaluate_timing validates it and only a complete record can pass.
 
-TIMING_HOST_BUFFER = 256     # Gate D: the host's (Live's) buffer in Part 1
+TIMING_HOST_BUFFER = 256     # The host's (Live's) buffer in Part 1
 TIMING_TRIM_CONFIG = (256, 48000.0)   # --measure-trim: ES-8 256 frames at 48 kHz
 
 
@@ -1085,10 +1085,10 @@ def _mono_ns():
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC)   # rb_hil's event clock
 
 
-# GD-1 (Gate D T1 run 1): a click CH1 never sees (the Clarett's monitor knob turned down) once cost the whole rb_hil
+# A click CH1 never sees (the Clarett's monitor knob turned down) once cost the whole rb_hil
 # timeout. The capture now stops when CH1 has not triggered for NO_TRIGGER_BEATS beats plus NO_TRIGGER_MARGIN_S (one arm,
 # its wait and the transfers): 6.5 s at 120 BPM, checked after every arm that did not trigger (so it stops at most one
-# capture wait, DIVS_H x timebase + 3 s, later). GD-2: the pre-flight capture before the long run waits that long once.
+# capture wait, DIVS_H x timebase + 3 s, later). The pre-flight capture before the long run waits that long once.
 NO_TRIGGER_BEATS = 3
 NO_TRIGGER_MARGIN_S = 5.0
 
@@ -1104,11 +1104,11 @@ def no_trigger_text(bound_s, click_level):
 
 
 class NoTrigger(Fatal):
-    """GD-1: CH1 saw no click within the bound (exit 4)."""
+    """CH1 saw no click within the bound (exit 4)."""
 
 
 class HostStopped(Exception):
-    """GD-1: rb_hil ended (an error, its own timeout, an exit) while the scope was capturing."""
+    """rb_hil ended (an error, its own timeout, an exit) while the scope was capturing."""
 
 
 class TriggerWatch(object):
@@ -1134,7 +1134,7 @@ class TriggerWatch(object):
 
 
 def click_preflight(scope, window_ms, watch):
-    """GD-2: before the long run, one capture triggered on CH1's click (the timing timebase), waited for up to the
+    """Before the long run, one capture triggered on CH1's click (the timing timebase), waited for up to the
     watch's bound: NoTrigger when CH1 sees none (the run would otherwise spend its whole attempt budget waiting)."""
     tb, pos = hm.timing_timebase(*window_ms)
     scope.channel(1, hm.CLICK_SCOPE[0], hm.CLICK_SCOPE[1])
@@ -1149,7 +1149,7 @@ def click_preflight(scope, window_ms, watch):
 
 def empty_record_text(e):
     """Why an acquisition attempt failed when the scope's reply to a waveform read was empty or malformed (a capture it
-    reported stopped but holds no record of; Gate D T2). Only that read: a scope that is gone raises something else."""
+    reported stopped but holds no record of). Only that read: a scope that is gone raises something else."""
     return "scope record unreadable: %s" % e
 
 
@@ -1161,7 +1161,7 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
     towards n: a clock that skips pulses is measured, never retried away); a capture without exactly one click, or the
     scope's own failure, is an acquisition failure (retried, at most 2n + 20 captures in all). Returns {offsetsMs,
     offsetTimesNs (now_ns when each acquisition completed: a beat or more apart for distinct clicks), missing, duplicate,
-    acquisitionFailures, requested, attempts}. GD-1: with a `watch` (TriggerWatch), stops with NoTrigger when CH1 has not
+    acquisitionFailures, requested, attempts}. with a `watch` (TriggerWatch), stops with NoTrigger when CH1 has not
     triggered within its bound, and with HostStopped as soon as rb_hil has ended."""
     tb, pos = hm.timing_timebase(*window_ms)   # hm.capture_window_ms: the offsets this run can meet
     scope.channel(1, hm.CLICK_SCOPE[0], hm.CLICK_SCOPE[1])
@@ -1186,7 +1186,7 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
             continue
         if watch:
             watch.seen()
-        t = now_ns()   # the acquisition's time (Task 15a fixes 4): it completed, one click after the previous one
+        t = now_ns()   # the acquisition's time: it completed, one click after the previous one
         try:
             w1 = scope.waveform(1, tb, points=hm.ES5_POINTS_DUAL)
             w2 = scope.waveform(2, tb, points=hm.ES5_POINTS_DUAL)
@@ -1217,11 +1217,11 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
 
 
 def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns, watch=None, raw_out=None):
-    """One pulse-count sweep (Task 15a fixes 5): a single acquisition of at least hm.PULSE_SWEEP_BEATS beats, triggered on a
-    click; its clicks and clock edges (hm.sweep_record). GD-3 rerun: a plain (normal) RAW record of hm.PULSE_SWEEP_POINTS
+    """One pulse-count sweep: a single acquisition of at least hm.PULSE_SWEEP_BEATS beats, triggered on a
+    click; its clicks and clock edges (hm.sweep_record). a plain (normal) RAW record of hm.PULSE_SWEEP_POINTS
     points per channel, not peak detect (whose min/max pairs read a rise twice, and whose smoothing hid a doubled gate).
     (record, None) or (None, why). raw_out, a list:
-    the record's raw CH1 and CH2 samples are appended (GD-3 rerun: a failed sweep could not be analysed from its edges;
+    the record's raw CH1 and CH2 samples are appended (a failed sweep could not be analysed from its edges;
     they are saved beside the evidence by save_sweep_raw, never inside it)."""
     tb, pos = hm.pulse_sweep_timebase(beat)
     why = hm.sweep_dt_problem(beat)
@@ -1304,12 +1304,12 @@ SWEEP_MARGIN_S = hm.MAX_GAP_S + 1.0           # the judged span runs past the ca
 
 def collect_timing(scope, n, window_ms, beat, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
                    now_ns=_mono_ns, run_start_ns=None, clock=time.monotonic, host_stopped=None):
-    """The jitter captures and the pulse-count sweeps, scheduled by elapsed time (Task 15a fixes 6): before every
+    """The jitter captures and the pulse-count sweeps, scheduled by elapsed time: before every
     SWEEP_CHUNK captures and after the last, sweeps are added while the sweeps' covered time is below SWEEP_TARGET of
     the time since run_start_ns plus SWEEP_MARGIN_S; a final sweep follows the last capture in any case. Every scheduled
     sweep is retried until it is acquired; one attempt budget (2n + 20 arms) serves captures and sweeps alike. A sweep
     still not acquired when the budget runs out is recorded in pulseSweepFailures (the evidence is then incomplete).
-    GD-1, GD-2: first a pre-flight capture (click_preflight); then CH1 without a trigger for 3 beats + 5 s stops the run
+    First a pre-flight capture (click_preflight); then CH1 without a trigger for 3 beats + 5 s stops the run
     (NoTrigger, a Fatal), and `host_stopped` (a callable giving why rb_hil ended, or None) stops it at once (HostStopped)."""
     watch = TriggerWatch(beat, click_level, clock=clock, stop=host_stopped)
     click_preflight(scope, window_ms, watch)
@@ -1440,7 +1440,7 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
     cdir = os.path.join(out, name)
     os.makedirs(cdir, exist_ok=True)
     written = hil_host.seed_config(case, cdir, repo=REPO)
-    # Task 15a fixes 9: the trims in force are those of the configuration the plug-in loads, read back from the file.
+    # The trims in force are those of the configuration the plug-in loads, read back from the file.
     with open(os.path.join(cdir, "config", "config.json")) as f:
         on_disk = json.load(f)
     device_trim_ms, global_trim_ms = trim_in_force(on_disk, device_trim_ms, 0.0)
@@ -1487,7 +1487,7 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
             window = hm.capture_window_ms(mode, cd if hm._finite(cd) else 0.0, device_trim_ms, 0.0)
             exited = []
 
-            def host_stopped():   # GD-1: rb_hil's events read between captures; why it ended, or None
+            def host_stopped():   # rb_hil's events read between captures; why it ended, or None
                 try:
                     hl.drain(host)
                 except hil_host.HostExited:
@@ -1573,15 +1573,15 @@ def write_timing_report(out, report):
                       _fmt(None if st["p2pMs"] is None else 1000 * st["p2pMs"], "%.1f"), _fmt(r.get("residualMs"), "%+.3f")),
                   "", "segments: %s" % json.dumps(r.get("segments")), "",
                   "counters: %s" % json.dumps(c, sort_keys=True), "",
-                  # Task 15c (GD-3): every observed engine generation change with the attempt that explains it
+                  # Every observed engine generation change with the attempt that explains it
                   "restarts: %s" % ("; ".join(c.get("restarts") or []) or "none"), "",
                   "filter: %s" % json.dumps(r.get("filter")), "",
-                  # Gate D rerun: the tap filter's period (ppm from nominal) and the rule of its newest line
+                  # The tap filter's period (ppm from nominal) and the rule of its newest line
                   "filter period: %s" % json.dumps(r.get("filterPeriod")), "",
                   "genuine breaks %s (%s per minute; the Clarett's %s per minute; review threshold %s%s)" % (
                       r.get("genuineBreaks"), _fmt(r.get("breakRatePerMin")), r.get("clarettRatePerMin"),
                       r.get("reviewThreshold"), ", FLAGGED for review" if r.get("reviewFlag") else ""), "",
-                  # Task 15c: breaks of the destination device that cut instances (eligible events), recorded as a rate
+                  # Breaks of the destination device that cut instances (eligible events), recorded as a rate
                   "destination breaks %s (%s per minute; the reference %s per minute, owner to confirm; review threshold %s%s)" % (
                       r.get("destinationBreaks"), _fmt(r.get("destinationRatePerMin")),
                       _fmt(r.get("destinationReferencePerMin")), r.get("destinationReviewThreshold"),
@@ -1604,7 +1604,7 @@ def write_timing_report(out, report):
         lines += _tier_lines("ship", s["ship"]) + [""] + _tier_lines("diagnostic", s["diagnostic"])
     if report.get("trim"):
         lines += ["", "**trim:** %s" % report["trim"]["text"]]
-    if report.get("abort"):   # GD-1: why the run stopped early
+    if report.get("abort"):   # Why the run stopped early
         lines += ["", "**stopped:** %s" % report["abort"]]
     with open(mpath, "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -1631,7 +1631,7 @@ def _open_scope(args, report):
 
 
 def timing_live_run(args, out, scope=None, host_factory=None, preflight_fn=None, now_ns=_mono_ns, sleep=time.sleep):
-    """Gate D's Part 1 (Live closed): one run per configuration, or --measure-trim's one run and the trim to set (only
+    """the Part 1 (Live closed): one run per configuration, or --measure-trim's one run and the trim to set (only
     after a clean run whose only ship failure is the residual the trim corrects: hil_measure.trim_recommendation)."""
     (preflight_fn or preflight)(args)
     report = _timing_report(args, "timing-live")
@@ -1665,7 +1665,7 @@ def timing_live_run(args, out, scope=None, host_factory=None, preflight_fn=None,
     except AbortRun as e:
         report["abort"] = str(e)
         raise Refused(str(e))
-    except Fatal as e:   # GD-1: no trigger on CH1; the report says why the run stopped
+    except Fatal as e:   # No trigger on CH1; the report says why the run stopped
         report["abort"] = str(e)
         raise
     finally:
@@ -1682,8 +1682,8 @@ def timing_live_run(args, out, scope=None, host_factory=None, preflight_fn=None,
 
 
 def trim_in_force(cfg, cli_device, cli_trim):
-    """(deviceTrimMs of the engine's device, trimMs) as the configuration Live's plug-in reads holds them (Task 15a
-    fixes 9): the engine's device is module es8's (else the first studio device); a device with no deviceTrimMs entry
+    """(deviceTrimMs of the engine's device, trimMs) as the configuration Live's plug-in reads holds them:
+    the engine's device is module es8's (else the first studio device); a device with no deviceTrimMs entry
     runs at the engine's 0, and a file without trimMs likewise. Each must be a number within the engine's range; a CLI
     value, when given, must agree. Refused otherwise (nothing opened yet)."""
     if not isinstance(cfg, dict) or not cfg:
@@ -1711,7 +1711,7 @@ SNAPSHOT_MARGIN_NS = 5 * 1_000_000_000   # snapshots read from the log this far 
 
 
 def timing_scope_run(args, out, scope=None, clock=time.monotonic):
-    """Gate D's Part 2 (real Live playing its click; no host): the edges from the scope (saved in edges.json, or read
+    """the Part 2 (real Live playing its click; no host): the edges from the scope (saved in edges.json, or read
     back with --edges-from), the snapshots of instance --label from the plug-in's snapshots log around the capture, the
     the same evidence and the same rules as --timing-live."""
     report = _timing_report(args, "timing-scope")
@@ -1731,7 +1731,7 @@ def timing_scope_run(args, out, scope=None, clock=time.monotonic):
                 window = (0.0 - hm.RESIDUAL_WINDOW_MS, 60.0)
             cap = collect_timing(scope, args.edges, window, 60.0 / args.tempo, args.click_level, log=print,
                                  now_ns=time.time_ns, run_start_ns=start, clock=clock)
-        except Fatal as e:   # GD-1: no trigger on CH1: the report says so, no edges.json
+        except Fatal as e:   # No trigger on CH1: the report says so, no edges.json
             report["abort"] = str(e)
             report["finished"] = now_iso()
             write_timing_report(out, report)
@@ -1810,7 +1810,7 @@ def restart_check_run(args, out):
         f.write("# RackBridge restart check (%s)\n\n**%s**\n%s\nrestart at %s s, locked again %s s after it\n"
                 "cause: %s\n" % (
             report["started"], res["verdict"], "".join("- %s\n" % x for x in res["reasons"]), res["restartS"],
-            res["relockS"], res.get("attempt")))   # Task 15c (GD-3): the restart attempt it judged
+            res["relockS"], res.get("attempt")))   # The restart attempt it judged
     print("restart check: %s%s%s" % (res["verdict"], "".join("\n- " + x for x in res["reasons"]),
                                      "\ncause: %s" % res["attempt"] if res.get("attempt") else ""))
     return EXIT_OK if res["verdict"] == "pass" else EXIT_FAIL
@@ -1847,7 +1847,7 @@ def main(argv=None):
         print("run.py: --survey-table must be outside the repo", file=sys.stderr)
         return EXIT_USAGE
     owner = hil_host.read_owner_config()
-    # M7 Task 22: the ES-5 modes drive es5.gate<n>: the owner's studio (a v2 file as migrated) needs the es5 module.
+    # The ES-5 modes drive es5.gate<n>: the owner's studio (a v2 file as migrated) needs the es5 module.
     if es5_jack(args) and not any(m.get("id") == "es5" for m in hil_host.v3_config(owner).get("modules") or []):
         print("run.py: ES-5 modes need the ES-5 in the owner's studio; it has no es5 module (v2: es5Enabled false). "
               "Add the ES-5 on the Hardware page before running.", file=sys.stderr)

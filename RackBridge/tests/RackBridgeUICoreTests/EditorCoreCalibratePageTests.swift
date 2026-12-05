@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase B (design §4.1): the calibration page of one voice (`Place.calibrate(voice:)`) with its
+/// The calibration page of one voice (`Place.calibrate(voice:)`) with its
 /// request (requested, open, refused), the forced exits that end it, and the tables (`Place.tables`). Scripted snapshot
 /// sequences, as in EditorCorePlaceTests (which covers the rules every calibration place shares: Back's closes, a
 /// declined open, the role changes, an undo, two cores on one rig, busy).

@@ -20,7 +20,7 @@ struct ClockConfig {
 };
 
 struct ClockOutputs { bool clock{false}; bool run{false}; bool reset{false}; };
-// M7 Task 12d: an instance's clock events by cause (Renderer::clockTally, the smoke's readouts): starts and jumps (the
+// An instance's clock events by cause (Renderer::clockTally, the smoke's readouts): starts and jumps (the
 // generator's), stops from a stop Transport and from the liveness window (the renderer's), the newest jump's phase step.
 struct ClockTally {
   uint32_t starts{0}, jumps{0}, stops{0}, timeouts{0};
@@ -68,7 +68,7 @@ public:
   bool onTransport(const TransportState& t) noexcept RB_NONBLOCKING;
   void stop() noexcept RB_NONBLOCKING;   // unconditional stop, whatever the last transport said (the renderer's liveness timeout)
   ClockOutputs at(int64_t sample) noexcept RB_NONBLOCKING;
-  // M7 Task 12d (the smoke's readouts, Renderer::clockTally): what fired the resets. Starts: the first start and every
+  // For the smoke's readouts (Renderer::clockTally): what fired the resets. Starts: the first start and every
   // start after a stop. Jumps: a re-anchor of kJumpBeats or more, or an owed-pulse overflow; the newest one's phase step
   // in beats (signed, the Transport's beat minus the running one; for an overflow the owed ticks in beats).
   uint32_t starts() const noexcept { return starts_; }
@@ -99,7 +99,7 @@ private:
   int64_t pulseStart_{kNever};       // sample the high clock pulse rose at; kNever while low
   int64_t lastFall_{kNever};         // sample the clock last fell at, for any reason; clearPulses() keeps it
   int64_t resetStart_{kNever};
-  uint32_t starts_{0}, jumps_{0};    // M7 Task 12d
+  uint32_t starts_{0}, jumps_{0};
   double pendingJumpBeats_{0.0}, lastJumpBeats_{0.0};
 };
 

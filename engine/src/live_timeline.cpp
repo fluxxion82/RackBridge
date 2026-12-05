@@ -22,7 +22,7 @@ double nanosPerFrame(double rate, double rateScalar) noexcept RB_NONBLOCKING {
 uint64_t liveSampleToHost(const LiveCycle& c, int64_t sample) noexcept RB_NONBLOCKING {
   const double npf = nanosPerFrame(c.rate, c.rateScalar);
   if (npf == 0.0) return c.outputHostNanos;
-  // M7 Task 12a: the base stays an integer and only the rounded delta is added (llround of the sum was
+  // The base stays an integer and only the rounded delta is added (llround of the sum was
   // undefined at or above 2^63); saturated at 0 and UINT64_MAX.
   const double d = std::round(double(sample - c.outputSample) * npf);
   const uint64_t base = c.outputHostNanos;
@@ -62,7 +62,7 @@ void FrameLock::reset() noexcept RB_NONBLOCKING {
 }
 
 void FrameLock::unlock(Unlock why) noexcept RB_NONBLOCKING {
-  haveCycle_ = false;   // Task 15a: a cycle is never continued across a loss of any kind (Codex item 94: no record too)
+  haveCycle_ = false;   // A cycle is never continued across a loss of any kind
   lastCycleBlocks_ = 0;
   if (locked_) ++losses_;
   if (locked_ || lastUnlock_ == Unlock::None) lastUnlock_ = why;
@@ -105,7 +105,7 @@ void FrameLock::confirm(const LiveCycle& next) noexcept RB_NONBLOCKING {
 }
 
 void FrameLock::countCycles(uint64_t endNanos, int64_t off) noexcept RB_NONBLOCKING {
-  // Task 15a: a good window's blocks start at prev_.outputSample and add up to its span, so they cover whole cycles. Each
+  // A good window's blocks start at prev_.outputSample and add up to its span, so they cover whole cycles. Each
   // block start's Live sample S = r + off (the window's own offset) names its cycle by the absolute Live sample at which
   // that cycle begins: the same identity whichever record the window starts from. Block starts per cycle, in order, the
   // last cycle's carried over from the previous window (cleared by unlock()).
@@ -128,7 +128,7 @@ void FrameLock::countCycles(uint64_t endNanos, int64_t off) noexcept RB_NONBLOCK
 }
 
 FrameLock::Result FrameLock::onBlock(uint64_t hostNanos, int frames, const LiveCycle* newest) noexcept RB_NONBLOCKING {
-  // Remember this block first (review round 1): a record published after `hostNanos` was taken (between the caller's
+  // Remember this block first: a record published after `hostNanos` was taken (between the caller's
   // host-time read and its anchor read) starts after this block, and the window it closes is this block's own; judging
   // that window without the block would read a false dropout. A block at or after a record's start is simply not in the
   // window that record closes (confirm() filters by host time).
@@ -153,7 +153,7 @@ FrameLock::Result FrameLock::onBlock(uint64_t hostNanos, int frames, const LiveC
       if (c.startNanos < prev_.startNanos || c.outputSample <= prev_.outputSample) {
         unlock(Unlock::Rewind);
       } else if (!locked_ && staleAgainst(c, hostNanos)) {
-        // Task 15c (S12-A; Codex round 1 on v9.14): only while already unlocked, a block stale against the record that
+        // Only while already unlocked, a block stale against the record that
         // closes the window does not confirm it: the record is adopted and the stale check below leaves the lock lost
         // (no relock that holds no block, no second loss for one stall). While locked, confirm() runs first as before,
         // so its diagnostics stand (a Dropout, a Mismatch), and the stale check applies only if the lock survived.

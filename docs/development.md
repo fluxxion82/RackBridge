@@ -58,15 +58,15 @@ A release is one zip, `RackBridge-<version>-macOS.zip`, and a `SHA256SUMS` file,
 With `PLUG_VERSION_STR` set to the new version in both `RackBridge/config.h` and `RackBridgeInput/config.h`, everything committed and the release commit tagged `v<version>`:
 
 ```bash
-scripts/release.sh 0.3.0
+scripts/release.sh 1.0.0
 ```
 
 The script refuses a dirty tree, a version that differs from either `config.h`, and an existing `releases/v<version>/`. It then:
 
-1. builds both projects' `macOS-VST3` and `macOS-AUv2` schemes in the Release configuration into `build/release-<version>/`. The projects normally install into `~/Library/Audio/Plug-Ins` (`DEPLOYMENT_LOCATION` with `DSTROOT` set to iPlug2's `VST3_PATH` and `AU_PATH`); the script redirects all three, skips iPlug2's AU-cache reset, and fails if the installed RackBridge bundles changed (it compares every file's size and modification time before and after);
+1. builds both projects' `macOS-VST3` and `macOS-AUv2` schemes in the Release configuration into `build/release-<version>/`. The projects normally install into `~/Library/Audio/Plug-Ins` (`DEPLOYMENT_LOCATION` with `DSTROOT` set to iPlug2's `VST3_PATH` and `AU_PATH`); the script redirects all three, skips iPlug2's AU-cache reset, and fails if the installed RackBridge bundles changed (it compares every file's size and modification time before and after). It then strips the linker's debug map from each executable (`strip -S`: it holds the build machine's source and object paths, already copied into the dSYMs) and fails if a bundle still contains the home folder's path;
 2. signs every bundle with the keychain's Developer ID Application identity, hardened runtime and a secure timestamp, nested code first, and checks it with `codesign --verify --deep --strict` and `spctl --assess --type install`;
 3. notarizes the four bundles in one submission (`xcrun notarytool submit --wait`), staples the ticket to each bundle and validates it (Apple's notarization guide: tickets can be stapled to an app, bundle, disk image or flat installer package, never to a zip, so the bundles are stapled first and zipped afterwards);
-4. writes `releases/v<version>/` (git-ignored): the one zip (the stapled bundles and `Install.txt` copied with `ditto` into a staging folder `RackBridge-<version>/`, then `ditto -c -k --keepParent`, extended attributes left out), `SHA256SUMS` (one line), and the debug symbols in `local/` (kept for crash reports, not uploaded). The script then unzips the zip into a temporary folder and checks each bundle again with `codesign --verify --deep --strict`, `xcrun stapler validate` and `spctl --assess --type install`;
+4. writes `releases/v<version>/` (git-ignored): the one zip (the stapled bundles and `Install.txt` copied with `ditto` into a staging folder `RackBridge-<version>/`, then `ditto -c -k --keepParent`, extended attributes left out), `SHA256SUMS` (one line), and the debug symbols in `local/` (kept for crash reports, not uploaded). The script then unzips the zip into a temporary folder, checks that nothing in it contains the home folder's path, and checks each bundle again with `codesign --verify --deep --strict`, `xcrun stapler validate` and `spctl --assess --type install`;
 5. prints the `gh release create … --draft --verify-tag` command that would upload the zip and `SHA256SUMS`. Nothing is uploaded by the script.
 
 Exit status 0 means signed, notarized and stapled; 3 means signed but not notarized (see below); the zip then exists but is not for upload (only the signature is re-checked in it).

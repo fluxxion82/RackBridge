@@ -1,4 +1,4 @@
-// M7 phase D (design §8.4): jack latencies, the common delay, Δ, the budget, the residuals.
+// Jack latencies, the common delay, Δ, the budget, the residuals.
 #include "doctest/doctest.h"
 #include "rackbridge/alignment.h"
 #include <algorithm>
@@ -49,7 +49,7 @@ TEST_CASE("alignment: the common delay puts the earliest command beyond the hori
   CHECK(horizonNanos(es8()) == 8'666'667);
   const int64_t d = commonDelayNanos(live, 1, {ForeignEngine{es8(), 1}});
   CHECK(d == 8'666'667 - 666'667 + 833'333);
-  // The largest over two foreign engines (phase E); never negative; 0 without one.
+  // The largest over two foreign engines; never negative; 0 without one.
   CHECK(commonDelayNanos(live, 1, {ForeignEngine{es8(), 1}, ForeignEngine{es8(512), 1}}) == horizonNanos(es8(512)) - 666'667 + 833'333);
   DeviceLatency slowLive = live;
   slowLive.deviceLatency = 4800;   // 100 ms of Live latency: no extra delay needed
@@ -74,7 +74,7 @@ TEST_CASE("alignment: Δ = jackLive − jackDev + commonDelay + the device trim 
 
 TEST_CASE("alignment: the budget in Live blocks, loop splits included; the refusal bound") {
   const DeviceLatency live = clarett();
-  // ES-8 128 @ 48 k, delay 8.833 ms, Live's output lead (2 x 256 + 16) / 48 k = 11 ms (phase D fixes, T13-1):
+  // ES-8 128 @ 48 k, delay 8.833 ms, Live's output lead (2 x 256 + 16) / 48 k = 11 ms (fixes):
   // (2.667 + 8.833 + 11.0) / 5.333 = 4.22 -> 5, x2 = 10.
   CHECK(liveBlocksHeld(es8(), live, 8'833'333) == 10);
   // An exact multiple is not one more block: 256 frames + 0 delay + Live's lead of 512 frames (no safety offset) over
@@ -111,7 +111,7 @@ TEST_CASE("alignment: residuals name the modules on a stream of another latency,
   CHECK(latencyResiduals(d, "ES-8", 1, {ResidualProbe{"ES-3", {9}}}) == std::vector<std::string>{"ES-3: -0.5 ms against ES-8"});
 }
 
-TEST_CASE("alignment (review round 1): the stop waits out the slowest written stream") {
+TEST_CASE("alignment: the stop waits out the slowest written stream") {
   DeviceLatency d = es8();
   d.streams = {StreamLatency{1, 8, 0}, StreamLatency{9, 8, 96}};   // an ES-5 on the second stream, 2 ms later
   CHECK(flushLatencyFrames(d, {1, 2, 3}) == 40);
@@ -119,7 +119,7 @@ TEST_CASE("alignment (review round 1): the stop waits out the slowest written st
   CHECK(flushLatencyFrames(d, {}) == 40);   // nothing written: the first stream's
 }
 
-TEST_CASE("alignment (review round 1): a module spanning streams of different latencies names each one") {
+TEST_CASE("alignment: a module spanning streams of different latencies names each one") {
   DeviceLatency d = es8();
   d.streams = {StreamLatency{1, 8, 0}, StreamLatency{9, 8, 19}};
   const std::vector<std::string> r =
@@ -127,7 +127,7 @@ TEST_CASE("alignment (review round 1): a module spanning streams of different la
   CHECK(r == std::vector<std::string>{"ES-8 (ch 9): +0.4 ms against ES-8", "ES-3: +0.4 ms against ES-8"});
 }
 
-TEST_CASE("alignment (review round 1): Gate D's trim procedure converges in one measurement, whatever the trim in force") {
+TEST_CASE("alignment: the trim procedure converges in one measurement, whatever the trim in force") {
   // The device sounds commonDelay + trim + u after Live, u the converter latency the HAL does not report.
   const double commonDelay = 8.83, kMax = 50.0;
   for (double u : {0.30, -0.25, 1.7}) {
@@ -145,7 +145,7 @@ TEST_CASE("alignment (review round 1): Gate D's trim procedure converges in one 
   CHECK(deviceTrimAfterMeasurement(0.2, std::nan(""), 8.83, kMax) == 0.2);
 }
 
-TEST_CASE("alignment (review round 2): the budget counts every delay a due time carries, not commonDelay alone") {
+TEST_CASE("alignment: the budget counts every delay a due time carries, not commonDelay alone") {
   // commonDelay 8 ms; Live's jack 20 ms later than the device's; a +50 ms device trim; trimMs 50 ms.
   CHECK(commandLeadNanos(8'000'000, 21'000'000, 1'000'000, 50.0, 50.0, 50.0) == 8'000'000 + 20'000'000 + 100'000'000);
   CHECK(commandLeadNanos(8'000'000, 1'000'000, 21'000'000, -3.0, -1.0, 50.0) == 8'000'000);   // nothing negative shortens it
@@ -160,8 +160,8 @@ TEST_CASE("alignment (review round 2): the budget counts every delay a due time 
   CHECK(liveBlocksHeld(es8(64), live, commandLeadNanos(cd, 101'000'000, 1'000'000, 0.0, 0.0, 50.0)) > kMaxLiveBlocksHeld);
 }
 
-TEST_CASE("alignment (v9.5): the late-anchor allowance keeps 2.5 ms of margin below 120 frames at 48 kHz, nothing above") {
-  // Decision 60, Task 9d's outcome 2: in a late anchor period of Live's device a block's real host time runs up to D late
+TEST_CASE("alignment: the late-anchor allowance keeps 2.5 ms of margin below 120 frames at 48 kHz, nothing above") {
+  // In a late anchor period of Live's device a block's real host time runs up to D late
   // against the filtered line, and the derivation's margin is one device buffer; below kLateAnchorAllowanceNanos the
   // difference is added to that engine's term.
   CHECK(kLateAnchorAllowanceNanos == 2'500'000);
@@ -186,7 +186,7 @@ TEST_CASE("alignment (v9.5): the late-anchor allowance keeps 2.5 ms of margin be
   // 128 frames and up: unchanged.
   CHECK(commonDelayNanos(live, 1, {ForeignEngine{es8(), 1}}) == 8'666'667 - 666'667 + 833'333);
   CHECK(commonDelayNanos(live, 1, {ForeignEngine{es8(256), 1}}) == horizonNanos(es8(256)) - 666'667 + 833'333);
-  // Per engine, inside the max: the larger term wins (phase E's shape).
+  // Per engine, inside the max: the larger term wins (the notice shape).
   CHECK(commonDelayNanos(live, 1, {ForeignEngine{es8(64), 1}, ForeignEngine{es8(512), 1}}) == horizonNanos(es8(512)) - 666'667 + 833'333);
   // No foreign engine (a same-device engine never reaches this list): 0. A late Live jack still absorbs it: 0.
   CHECK(commonDelayNanos(live, 1, {}) == 0);
@@ -210,12 +210,12 @@ TEST_CASE("alignment (v9.5): the late-anchor allowance keeps 2.5 ms of margin be
   }
 }
 
-TEST_CASE("alignment (v9.5): the allowance is part of commonDelay, so the budget and its refusal count it") {
+TEST_CASE("alignment: the allowance is part of commonDelay, so the budget and its refusal count it") {
   DeviceLatency live64 = clarett();
   live64.bufferFrames = 64;   // Live at 64 frames (1.333 ms blocks), the ES-8 at 64
   const int64_t cd = commonDelayNanos(live64, 1, {ForeignEngine{es8(64), 1}});
   REQUIRE(cd == 6'000'000);
-  // With Live's output lead (2 x 64 + 16) / 48 k = 3 ms (phase D fixes, T13-1): (1.333 + 6.000 + 3.0) / 1.333 = 7.75 -> 8,
+  // With Live's output lead (2 x 64 + 16) / 48 k = 3 ms (fixes): (1.333 + 6.000 + 3.0) / 1.333 = 7.75 -> 8,
   // x2 = 16 (without the allowance: (1.333 + 4.833 + 3.0) / 1.333 = 6.9 -> 7, x2 = 14).
   CHECK(liveBlocksHeld(es8(64), live64, cd) == 16);
   // trimMs 11.0 ms: lead 17.0 ms, (1.333 + 17.0 + 3.0) / 1.333 = 16.0 -> 16 blocks, x2 = 32: admitted, at the bound.
@@ -227,7 +227,7 @@ TEST_CASE("alignment (v9.5): the allowance is part of commonDelay, so the budget
   CHECK(liveBlocksHeld(es8(64), live64, commandLeadNanos(cd, 0, 0, 0.0, 0.0, 50.0)) <= kMaxLiveBlocksHeld);
 }
 
-TEST_CASE("alignment (v9.7): the margin is net of trims: a negative device trim eats it") {
+TEST_CASE("alignment: the margin is net of trims: a negative device trim eats it") {
   // The slack max(B / F, 2.5 ms) is what is left after a late anchor of D up to 2.5 ms with no trim; a negative device
   // trim (the global trim likewise, in the io core) moves every due time earlier by as much.
   const DeviceLatency live = clarett();
@@ -244,7 +244,7 @@ TEST_CASE("alignment (v9.7): the margin is net of trims: a negative device trim 
   CHECK(margin(0.5) <= 880'000 + 1);
 }
 
-TEST_CASE("phase D fixes (T13-1): the budget counts Live's own output lead, (2 B_L + S_L) / F_L") {
+TEST_CASE("the budget counts Live's own output lead, (2 B_L + S_L) / F_L") {
   // A command is pushed when Live renders its block (h) and is due at liveSampleToHost(S + k) + its lead: Live's output
   // lead (up to two Live buffers plus Live's safety offset: the cycle's output time, plus the block's offset) is held too.
   const DeviceLatency live = clarett();   // 256 frames, safety offset 16: lead 528 frames = 11 ms
@@ -253,7 +253,7 @@ TEST_CASE("phase D fixes (T13-1): the budget counts Live's own output lead, (2 B
   // 256 frames, nothing else: (5.333 + 11.0) / 5.333 = 3.06 -> 4, x2 = 8.
   CHECK(liveBlocksHeld(es8(256), live, 0) == 8);
   // Live 256 (here safety offset 0), destination 64, trimMs 50: a device trim of 17.3 ms is the largest admitted, 17.4
-  // and Task 13's review figure 28.8 ms are refused (the review's own case is in test_block_assembler.cpp).
+  // and the 28.8 ms figure are refused (the large-lead case is in test_block_assembler.cpp).
   DeviceLatency live0 = live;
   live0.safetyOffset = 0;
   const int64_t cd = commonDelayNanos(live0, 1, {ForeignEngine{es8(64), 1}});

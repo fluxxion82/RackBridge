@@ -329,7 +329,7 @@ class LogAudit(unittest.TestCase):
 class Precision(unittest.TestCase):
     def test_scalar_round_trips_through_the_log(self):
         # 48 kHz, 24 MHz ticks, a 24,250-tick displacement: scalar 1.0000000001 gives frame 48, the scalar rounded to nine
-        # decimals (1.0) gives 49 (Codex review item 6): the log keeps 17 significant digits.
+        # decimals (1.0) gives 49: the log keeps 17 significant digits.
         scalar = 1.0000000001
         self.assertEqual(an.round_half_away(an.frame_at_host(0.0, 0, scalar, 48000.0, 24e6, 24250)), 48)
         self.assertEqual(an.round_half_away(an.frame_at_host(0.0, 0, float("%.9f" % scalar), 48000.0, 24e6, 24250)), 49)
@@ -539,7 +539,7 @@ class Capture(unittest.TestCase):
         self.assertIn("no checked edge pair", decision)
 
     def test_a_device_that_stops_pulsing_is_inconclusive(self):
-        # Codex round 2, item 1: 25 good pairs, then no trigger (CH1 stopped): used to end KEEP.
+        # 25 good pairs, then no trigger (CH1 stopped): used to end KEEP.
         scope = FakeScope([1.2 * MS] * 25)
         counts, text = run_capture(scope, 200, period_ms=1000.0, max_bad=5)
         self.assertEqual(counts, {"kept": 25, "bad": 5})
@@ -576,7 +576,7 @@ class Capture(unittest.TestCase):
         self.assertAlmostEqual(pairs[1][1] - pairs[1][0], 1.25 * MS, delta=12 * 2e-3 / 1200)
 
     def test_a_scope_exception_is_recorded_and_the_run_is_inconclusive(self):
-        # Codex round 2, item 3: 25 good pairs followed by a waveform exception: used to end KEEP.
+        # 25 good pairs followed by a waveform exception: used to end KEEP.
         plan = [1.2 * MS] * 25 + ["error"] + [1.2 * MS] * 5
         counts, text = run_capture(FakeScope(plan), 25 + 5)
         self.assertEqual(counts, {"kept": 30, "bad": 1})
@@ -695,7 +695,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-# ---- Task 9d: the timeline analysis ----
+# ---- The timeline analysis ----
 
 def nopulse_log(rate=48000.0, buf=256, seconds=900.0, n_late=25, late_cycles=32, d_out_us=2000.0, mode="none", d_now_us=80.0,
                 q0_us=100.0, entry_jitter_us=0.0, clear_now_in_late=False, clear_now_dev=None, negative_cycle=None,
@@ -809,7 +809,7 @@ class Timeline(unittest.TestCase):
         self.assertAlmostEqual(a["episodes"][0]["shift"], 2000.0, delta=10.0)
 
     def test_now_80us_later_with_entry_unchanged_is_outcome_3(self):
-        # Below the clamp and now <= entry throughout (Codex's counterexample): only the followed test sees it.
+        # Below the clamp and now <= entry throughout: only the followed test sees it.
         r = self.evaluate(mode="now_only")
         self.assertEqual(r["outcome"], 3, r.get("reasons"))
         a = r["devices"]["A"]
@@ -938,7 +938,7 @@ class Timeline(unittest.TestCase):
 
 class TimelineFixes(unittest.TestCase):
     def test_a_negative_in_a_short_segment_still_forces_outcome_3(self):
-        # Codex 9d item 1: an 8-cycle segment (two sample-time breaks) has no smooth reference; its cycles still count.
+        # An 8-cycle segment (two sample-time breaks) has no smooth reference; its cycles still count.
         log = nopulse_log(seconds=120.0, n_late=3, break_at=(5000, 5008))
         log.rows["A"][5003]["entry_host_time"] = log.rows["A"][5003]["now_host_time"] - int(10 * 24)
         r = an.timeline_log(log)
@@ -949,7 +949,7 @@ class TimelineFixes(unittest.TestCase):
         self.assertEqual(an.timeline_log(clean)["outcome"], 1)
 
     def test_the_headline_entry_jitter_covers_the_guard_cycles(self):
-        # Codex 9d item 2: a 2 ms entry delay three cycles before an episode sits in the excluded guard.
+        # A 2 ms entry delay three cycles before an episode sits in the excluded guard.
         base = nopulse_log(seconds=120.0, n_late=3)
         first = base.late_periods[0] * base.late_cycles
         r = an.timeline_log(nopulse_log(seconds=120.0, n_late=3, entry_delay=(first - 3, 2000.0)))
@@ -1277,7 +1277,7 @@ class Overrun(unittest.TestCase):
         r = an.overrun_log(log)
         self.assertIn("reasons", r)
         self.assertIn("overrun not logged", r["reasons"][0])
-        # the Task 9b format (no inNow columns) as well
+        # the older format (no inNow columns) as well
         self.assertIn("reasons", an.overrun_log(an.parse_log(synth_log())))
 
     def test_timeline_still_reads_a_log_with_the_overrun_column(self):

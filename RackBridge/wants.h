@@ -1,12 +1,12 @@
 #pragma once
 // The (signal, port) pairs an instance wants in the registry, from its state: the active role's signals in a fixed
-// order, plus the Calibrate page's test level and (M4) the input trim run's reference output. M5: each active voice's
+// order, plus the Calibrate page's test level and the input trim run's reference output. Each active voice's
 // Aux output ("aux<n>", after its gate; a continuous signal, so an ES-8 output only). Pure (main thread, under
 // mStateMutex; tests/lease_book_test.cpp covers it), so PushRoleSettings and PushTestLevel may call it every OnIdle. Two things are refused here rather than claimed: a
 // continuous signal (pitch, velocity, mod, cv) on an ES-5 gate, which carries 0 or 5 V only (a loaded state may
 // carry one; setPort refuses it at the source), and a port wanted twice within the instance (the later signal
 // fails, the test level included). The errors go to mPortErrors, which ApplyPorts publishes under mStateMutex.
-// M7 (design §6.3): the state names its ports; `ports` resolves each name on the current studio, and a name it cannot
+// The state names its ports; `ports` resolves each name on the current studio, and a name it cannot
 // resolve is an error ("es3.out2 — not in this studio"), not a claim: the name stays in the state.
 #include "rackbridge/config.h"
 #include "rackbridge/ports.h"
@@ -25,16 +25,16 @@ struct Wants {
 
 inline bool continuousSignal(const std::string& id) {
   return id.rfind("pitch", 0) == 0 || id == "velocity" || id == "mod" || id.rfind("cv", 0) == 0 || id.rfind("aux", 0) == 0 ||
-         id.rfind("mix", 0) == 0 ||   // M7: a Mixer output may be any port now, and it carries a level
-         id == "test" || id == "reference";   // T17a-1: a test level and the trim's reference are levels too
+         id.rfind("mix", 0) == 0 ||   // A Mixer output may be any port now, and it carries a level
+         id == "test" || id == "reference";   // A test level and the trim's reference are levels too
 }
 
-// M7: the Mixer's claim signal for slot k (1..8): "mix<k>" (M4's "mix<n>" on ES-8 out n: a v0.1 state's slot n holds
+// The Mixer's claim signal for slot k (1..8): "mix<k>" (the earlier "mix<n>" on ES-8 out n: a v0.1 state's slot n holds
 // es8.out<n>, so its signals and the editor's portErrors keys stay).
 inline std::string mixerSignal(int slot) { return "mix" + std::to_string(slot); }
 
-// testPort: the Calibrate page's armed output, "" when off. referencePort (M4): the input trim run's reference output
-// (signal "reference", role "calibrate"), "" when no run holds one. M7 Task 17a: both by name; `ports` resolves every name.
+// testPort: the Calibrate page's armed output, "" when off. referencePort: the input trim run's reference output
+// (signal "reference", role "calibrate"), "" when no run holds one. Both by name; `ports` resolves every name.
 inline Wants wantedPorts(const InstanceState& s, const PortResolver& ports, const std::string& testPort,
                          const std::string& referencePort) {
   Wants w;
@@ -58,7 +58,7 @@ inline Wants wantedPorts(const InstanceState& s, const PortResolver& ports, cons
       for (int v = 0; v < s.voice.voices && v < VoiceSettings::kMaxVoices; ++v) {
         add("pitch" + std::to_string(v + 1), s.voice.slots[size_t(v)].pitchPort);
         add("gate" + std::to_string(v + 1), s.voice.slots[size_t(v)].gatePort);
-        add("aux" + std::to_string(v + 1), s.voice.slots[size_t(v)].auxPort);   // M5: the voice's Aux output, in volts
+        add("aux" + std::to_string(v + 1), s.voice.slots[size_t(v)].auxPort);   // The voice's Aux output, in volts
       }
       add("velocity", s.voice.velocityPort);
       add("mod", s.voice.modPort);
@@ -67,7 +67,7 @@ inline Wants wantedPorts(const InstanceState& s, const PortResolver& ports, cons
       for (int i = 0; i < CvSettings::kSlots; ++i) add("cv" + std::to_string(i + 1), s.cv.slots[size_t(i)].port);
       break;
     case Role::Mixer:
-      // M4: each claimed output is its own signal; M7: "mix<k>" for slot k, on the port the slot names.
+      // Each claimed output is its own signal; "mix<k>" for slot k, on the port the slot names.
       for (int i = 0; i < MixerSettings::kOutputs; ++i) add(mixerSignal(i + 1), s.mixer.outputPorts[size_t(i)]);
       break;
   }

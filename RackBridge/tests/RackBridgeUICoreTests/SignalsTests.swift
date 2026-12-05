@@ -20,7 +20,7 @@ final class SignalsTests: XCTestCase {
     XCTAssertEqual(Signal.title("gate 1"), "gate 1", "an id the editor does not know is shown as is")
     XCTAssertEqual(Signal.title("pitch0"), "pitch0")
     XCTAssertEqual(Signal.title("cv9"), "cv9")
-    XCTAssertEqual(Signal.aux(2), "aux2")              // M5
+    XCTAssertEqual(Signal.aux(2), "aux2")
     XCTAssertEqual(Signal.title("aux2"), "Aux 2")
     XCTAssertEqual(Signal.title("aux5"), "aux5")
   }
@@ -30,7 +30,7 @@ final class SignalsTests: XCTestCase {
     for id in ["clock", "run", "reset", "gate1", "gate4", "test", "table1"] { XCTAssertFalse(Signal.continuous(id), id) }
   }
 
-  /// The port table's owners are titled through the same function (M1 used ClockSignal).
+  /// The port table's owners are titled through the same function (used ClockSignal).
   func testPortTableUsesSignalTitles() {
     XCTAssertEqual(PortTable.signalTitle("cv3"), "CV 3")
     XCTAssertEqual(PortTable.signalTitle("clock"), "Clock")

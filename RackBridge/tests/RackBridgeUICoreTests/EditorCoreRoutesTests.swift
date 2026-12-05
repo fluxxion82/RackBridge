@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M4: EditorCore's no-op rules for the route, Mixer, inputs and trim commands.
+/// EditorCore's no-op rules for the route, Mixer, inputs and trim commands.
 final class EditorCoreRoutesTests: XCTestCase {
   private let now = Date(timeIntervalSinceReferenceDate: 5_000)
 
@@ -91,7 +91,7 @@ final class EditorCoreRoutesTests: XCTestCase {
     XCTAssertTrue(c.requestInputs(now: now).isEmpty, "switched off")
   }
 
-  /// Codex round 2 #2: requested but not active (the latch on, nothing read, a reason, no microphone notice): the
+  /// Requested but not active (the latch on, nothing read, a reason, no microphone notice): the
   /// Retry the Inputs section shows goes out; once the inputs are read, or while there is no reason yet, nothing does.
   func testRetryAFailedStart() {
     var c = core { s in s.inputs.enabled = true; s.inputs.on = false; s.inputs.error = "the ES-8 inputs are not float32" }

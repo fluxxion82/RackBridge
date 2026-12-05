@@ -1,6 +1,6 @@
 import Foundation
 
-/// Hardware page 0.2.1 (review): one info button's registration identity, owned by the button's view state and shared
+/// Hardware page 0.2.1: one info button's registration identity, owned by the button's view state and shared
 /// with its late callbacks. `retired` once the view has disappeared or been dismantled: a late callback (AppKit detaches
 /// the subtree after SwiftUI's onDisappear) checks it and registers nothing. Released with the view, so nothing of a
 /// gone button stays behind.

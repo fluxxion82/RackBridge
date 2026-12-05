@@ -1,5 +1,5 @@
 #pragma once
-// M7 phase D (design §8.3, "Live anchor"): when Live's device is not the device RackBridge renders on, the bridge opens
+// When Live's device is not the device RackBridge renders on, the bridge opens
 // a timing tap on Live's device: an output IOProc (a CoreAudioClient whose render callback writes nothing, so its
 // scratch stays zero and the HAL's sum leaves Live's audio alone; input streams off) that publishes each valid cycle's
 // stamps to a LiveAnchorLock. It is the only writer of that lock while it runs; stop() invalidates it (generation 0).
@@ -21,17 +21,17 @@ public:
   TimingTap(const TimingTap&) = delete;
   TimingTap& operator=(const TimingTap&) = delete;
   ~TimingTap() { stop(); }
-  // M7 v9: the tap's timeline filter, cumulative over the tap's life (any thread; live_anchor.h's TapPublisher).
+  // The tap's timeline filter, cumulative over the tap's life (any thread; live_anchor.h's TapPublisher).
   uint32_t filterReanchors() const noexcept { return publisher_.reanchors(); }
   uint32_t filterOutliers() const noexcept { return publisher_.outliers(); }
-  // M7 Task 15a (v9.7): the filter's outliers more than 1 ms off the line, and the cycles that started before the tap's
+  // The filter's outliers more than 1 ms off the line, and the cycles that started before the tap's
   // previous IOProc returned (live_anchor.h TapPublisher; cumulative over the tap's life, any thread).
   uint32_t filterLargeOutliers() const noexcept { return publisher_.largeOutliers(); }
   uint32_t earlyStarts() const noexcept { return publisher_.earlyStarts(); }
-  // Gate D rerun (2026-11-11): the filter's period in ppm from nominal and the rule of its newest line (TapPublisher's).
+  // The filter's period in ppm from nominal and the rule of its newest line (TapPublisher's).
   double filterPeriodPpm() const noexcept { return publisher_.periodPpm(); }
   TimelineFilter::Restart filterLastRestart() const noexcept { return publisher_.lastRestart(); }
-  // M7 v9.2: publish only once the engine's timeline is ready too (TapPublisher::holdUntil); call before any start.
+  // Publish only once the engine's timeline is ready too (TapPublisher::holdUntil); call before any start.
   void holdUntil(const std::atomic<bool>& engineReady) noexcept { publisher_.holdUntil(&engineReady); }
 
   // Starts the IOProc on `dev` (any sample rate the client accepts) with a new tap generation. False with `error`.
@@ -50,7 +50,7 @@ private:
   CoreAudioClient client_;
   std::atomic<uint32_t> generation_{0};   // the tap's own count: each start publishes under a new one (never 0)
   uint32_t nextGeneration_{0};
-  TapPublisher publisher_{lock_};          // M7 v9: the IOProc's filter and publication (its io thread only)
+  TapPublisher publisher_{lock_};          // The IOProc's filter and publication (its io thread only)
 };
 
 }  // namespace rackbridge::bridge

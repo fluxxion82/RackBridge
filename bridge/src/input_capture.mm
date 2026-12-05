@@ -1,4 +1,4 @@
-// Input capture: a second, input-only IOProc (design §4.1). Objective-C++ only for blocks and a dispatch queue (the
+// Input capture: a second, input-only IOProc. Objective-C++ only for blocks and a dispatch queue (the
 // device listeners); no Objective-C objects. Builds with or without ARC, as coreaudio_client.mm.
 #include "rackbridge/bridge/input_capture.h"
 #include <Block.h>
@@ -40,7 +40,7 @@ const AudioObjectPropertyAddress kAlive{kAudioDevicePropertyDeviceIsAlive, kAudi
 const AudioObjectPropertyAddress kRate{kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 const AudioObjectPropertyAddress kBuffer{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 
-// inputLatency and deviceForUid moved to hal_props.h (M7 Task 19a: the capture hub uses them too).
+// inputLatency and deviceForUid moved to hal_props.h (the capture hub uses them too).
 
 }  // namespace
 

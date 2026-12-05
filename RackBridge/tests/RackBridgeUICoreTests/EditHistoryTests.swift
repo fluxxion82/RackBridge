@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M6 (owner decision 9; fable round 1 #3): the editor's own undo: each entry is the role's modulation state (generators
+/// The editor's own undo: each entry is the role's modulation state (generators
 /// and routes) before an edit, and after it once undone; a gesture is one entry.
 final class EditHistoryTests: XCTestCase {
   private func state(attack: Double, routes: [RouteSettings] = []) -> ModulationState {
@@ -53,7 +53,7 @@ final class EditHistoryTests: XCTestCase {
     XCTAssertFalse(h.canUndo)
   }
 
-  /// Fix H4 (E14 step 3): an entry that would change nothing (its state before is the current state) is dropped on the
+  /// An entry that would change nothing (its state before is the current state) is dropped on the
   /// way, by undo and by redo; an all-no-op stack drains to empty.
   func testUndoAndRedoSkipEntriesThatChangeNothing() {
     var h = EditHistory()

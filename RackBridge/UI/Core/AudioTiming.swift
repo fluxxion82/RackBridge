@@ -53,7 +53,7 @@ struct AudioTiming: Equatable {
     + "setup)."
   /// Edit setup's "not connected" line names its Change… button; here the place that has it.
   static let notConnected = "not connected: plug it in, or choose another in Rack › Edit setup"
-  /// Design §2.3: no conflict state for buffers and timing trims; the page states today's rule.
+  /// No conflict state for buffers and timing trims; the page states today's rule.
   static let rule = "A row you have not changed follows the applied setup, also one another RackBridge applies; a row you "
     + "changed keeps your value and wins at Apply setup."
 
@@ -83,7 +83,7 @@ struct AudioTiming: Equatable {
     if was.uid == now.uid && was.name == now.name {
       liveChange = nil
     } else {
-      // Codex, plan confirmation: the bridge adds an interface's trim to the commands of the modules on that output
+      // Plan confirmation: the bridge adds an interface's trim to the commands of the modules on that output
       // interface while Live plays on another one (`alignLocked`, per engine device), so the line names the interfaces
       // whose trim is added and the one whose trim is not, in every configuration (one or several interfaces).
       let named = { (r: SetupRow) in r.name.isEmpty ? r.id : r.name }

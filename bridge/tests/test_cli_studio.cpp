@@ -1,4 +1,4 @@
-// M7 Task 22: bridge_cli --print-studio's formatter and its read-only load (cli_studio.h).
+// bridge_cli --print-studio's formatter and its read-only load (cli_studio.h).
 #include "doctest/doctest.h"
 #include "nlohmann/json.hpp"
 #include "rackbridge/bridge/cli_studio.h"
@@ -53,12 +53,12 @@ const char* kTopologyA = R"({
 
 }  // namespace
 
-TEST_CASE("print-studio (Task 22): a migrated v2 file as its v3: studioJson's keys, trims by name, the origin, no v2 keys") {
+TEST_CASE("print-studio: a migrated v2 file as its v3: studioJson's keys, trims by name, the origin, no v2 keys") {
   const StudioConfig c = parsed(kM6);
   const json out = json::parse(cli::printStudioText(c));
   CHECK(out["origin"] == "migrated");
   CHECK_FALSE(out.contains("refused"));
-  CHECK(out["version"] == 4);   // Phase H: as a save writes it
+  CHECK(out["version"] == 4);   // As a save writes it
   // The studio exactly as studioJson writes it.
   const json studio = json::parse(studioJson(c.studio));
   for (const char* key : {"devices", "nextDeviceId", "liveDevice", "modules"}) {
@@ -83,7 +83,7 @@ TEST_CASE("print-studio (Task 22): a migrated v2 file as its v3: studioJson's ke
   CHECK(out == written);
 }
 
-TEST_CASE("print-studio (Task 22): input trims by port name, an explicit studio, a refused one") {
+TEST_CASE("print-studio: input trims by port name, an explicit studio, a refused one") {
   const StudioConfig v2 = parsed(R"({"version":2,"deviceName":"Clarett","inputTrims":[
       {"deviceUid":"CL-UID","input":3,"gain":10.2,"offset":0.01,"reference":"es8.out2","date":"2026-10-30T09:05:00"}]})");
   const json t = json::parse(cli::printStudioText(v2))["inputTrims"];
@@ -108,7 +108,7 @@ TEST_CASE("print-studio (Task 22): input trims by port name, an explicit studio,
   CHECK(cli::studioOriginName(StudioOrigin::Explicit) == std::string("explicit"));
 }
 
-TEST_CASE("print-studio (Task 22): reads the directory's config.json and writes nothing") {
+TEST_CASE("print-studio: reads the directory's config.json and writes nothing") {
   std::string out, err;
   // No config.json: refused, and none is created (ConfigStore::load would write the defaults).
   const auto empty = freshDir();
@@ -148,7 +148,7 @@ TEST_CASE("print-studio (Task 22): reads the directory's config.json and writes 
 
 namespace {
 
-// Task 22/23 fixes: the cases every read-only path is checked on.
+// The cases every read-only path is checked on.
 const char* kMalformed = "{not json";
 const char* kMalformedStudio = R"({"version":3,"modules":[)";   // names "modules": refused and kept as read
 const char* kRefusedV3 = R"({"version":3,"trimMs":0.5,"devices":[{"id":"dev1","uid":"","name":"ES-8"}],"modules":[17]})";
@@ -177,7 +177,7 @@ void dropReadOnlyDir(const std::filesystem::path& d) {
 
 }  // namespace
 
-TEST_CASE("print-studio (Task 22/23 fixes): the file's bytes parsed with no directory at all") {
+TEST_CASE("print-studio: the file's bytes parsed with no directory at all") {
   std::string out, err;
   CHECK(cli::printStudioFromText(kMalformed, "config.json", out, err) == 1);
   CHECK(err.find("config.json is not a config (") == 0);
@@ -195,7 +195,7 @@ TEST_CASE("print-studio (Task 22/23 fixes): the file's bytes parsed with no dire
   CHECK_FALSE(json::parse(out)["refused"].get<std::string>().empty());
 }
 
-TEST_CASE("print-studio (Task 22/23 fixes): a read-only config directory: every case answers and nothing in it changes") {
+TEST_CASE("print-studio: a read-only config directory: every case answers and nothing in it changes") {
   std::string out, err;
   const auto missing = readOnlyDir(nullptr);
   CHECK(cli::printStudioFromDir(missing, out, err) == 1);
@@ -223,7 +223,7 @@ TEST_CASE("print-studio (Task 22/23 fixes): a read-only config directory: every 
   for (const auto& d : {missing, malformed, v2, refused, studio}) dropReadOnlyDir(d);
 }
 
-TEST_CASE("print-studio (Task 22/23 fixes): a refused studio prints as read, with why; one that cannot be shown says so") {
+TEST_CASE("print-studio: a refused studio prints as read, with why; one that cannot be shown says so") {
   // A key the reader could not take: the studio keys as written, not the empty studio the refused config holds.
   const StudioConfig r = parsed(kRefusedV3);
   REQUIRE_FALSE(r.studioRefused.empty());

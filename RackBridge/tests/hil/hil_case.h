@@ -1,7 +1,6 @@
 #pragma once
 // The hardware test host's pure part (no VST3 SDK, no CoreAudio): the state envelope, the case file and its
 // timeline, the expected claims and the snapshot read-back. Tested in hil_case_test.cpp; used by rb_hil.mm.
-// Plan: docs/plans/2026-10-28-hil-rig.md, Phase A.
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -25,7 +24,7 @@ std::vector<uint8_t> buildEnvelope(const std::string& payloadJson, const std::ar
 // Payload with "label" forced to `label` and "labelFollowsTrack" false; error if not an object or "role" missing.
 std::optional<std::string> labelledPayload(const nlohmann::json& envelope, const std::string& label, std::string& err);
 
-// ---- The case file (plan, Task 3) ----
+// ---- The case file (plan) ----
 // Keys rb_hil reads: name, envelope, params, transport, timeline, duration_ms; any other key is ignored.
 
 enum class Kind { NoteOn, NoteOff, PolyPressure, Param, Transport, State, Mark };
@@ -63,11 +62,11 @@ int64_t msToSample(double ms, double rate);              // llround(ms * rate / 
 Entry midiEntry(const uint8_t* bytes, int n, int64_t sample);
 constexpr int kMidiCCParamStart = 65538;   // iPlug2 kMIDICCParamStartIdx (IPlugConstants.h)
 
-// ---- Read-back (plan, Task 4) ----
+// ---- Read-back (plan) ----
 
 struct Claim { std::string signal, port; };
 // From the instance JSON, through instanceStateFromJson + plugin::wantedPorts(state, 0): ports and refusals
-// (refused: signal and reason). M7 Task 22: resolved against the case's studio (`ports`: the resolver of the scratch
+// (refused: signal and reason). Resolved against the case's studio (`ports`: the resolver of the scratch
 // config.json's studio for its instances' device, as the bridge builds it); without `ports`, the migrated default
 // studio's (v01Ports: v0.1's names and ordinals).
 std::vector<Claim> expectedClaims(const std::string& payload, const StudioPortResolver& ports, std::vector<Claim>& refused,
@@ -75,16 +74,16 @@ std::vector<Claim> expectedClaims(const std::string& payload, const StudioPortRe
 std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>& refused, std::string& err);
 // One snapshots.log line: "<stamp> <json>" -> the JSON when its instance.label == label, else nullopt.
 std::optional<nlohmann::json> snapshotLine(const std::string& line, const std::string& label);
-// M4: the instance JSON's active role has a route that is on and reads an ES-8 input (route_commands.h inputsRead):
+// The instance JSON's active role has a route that is on and reads an ES-8 input (route_commands.h inputsRead):
 // the bridge restarts once with the duplex IOProc, after the microphone permission, before the case can be ready.
-// M7 Task 22: through the case's studio's resolver (without one, the migrated default studio's).
+// Through the case's studio's resolver (without one, the migrated default studio's).
 bool readsInputs(const std::string& payload, const StudioPortResolver& ports);
 bool readsInputs(const std::string& payload);
 struct Readiness { bool ready; std::string why; };
 // hardware: running, no error, generation > 0, renderOrder known, no portErrors, every claim held by this instance
 // for its signal; with `inputs` (readsInputs) also inputs.on, no microphone prompt up and no refusal notice. Self-test:
 // the RACKBRIDGE_NO_DEVICE error, generation 0, no portErrors, the claims (`inputs` ignored: no device, no inputs).
-// M7 Task 15a: on a foreign timeline (bridge.foreign true) the hardware check accepts renderOrder "unknown" (a foreign
+// On a foreign timeline (bridge.foreign true) the hardware check accepts renderOrder "unknown" (a foreign
 // engine reports no render order) and requires the instance's FrameLock locked instead: timeline.held false, else
 // "timeline held: <timeline.reason>" (a snapshot without "timeline" is never ready); every other check stays.
 Readiness readiness(const nlohmann::json& snap, const std::vector<Claim>& want, bool hardware, bool inputs = false);
@@ -96,11 +95,11 @@ bool micAsking(const nlohmann::json& snap);
 // The snapshot's inputs.notice: the microphone permission was refused ("" when none).
 std::string micRefused(const nlohmann::json& snap);
 
-// rb_hil's snapshot event: the instance's id (Task 15a fixes 2: the evaluator refuses snapshots of two instances), the bridge fields the orchestrator reads (M7 Task 15a: also foreign, commonDelayMs, deltaMs,
-// liveBlocksHeld and the cut counters cuts and cutFenced), the ports this instance holds, the inputs (M4) and the
-// snapshot's "timeline" (Task 15a: {} when absent).
+// rb_hil's snapshot event: the instance's id (the evaluator refuses snapshots of two instances), the bridge fields the orchestrator reads (also foreign, commonDelayMs, deltaMs,
+// liveBlocksHeld and the cut counters cuts and cutFenced), the ports this instance holds, the inputs and the
+// snapshot's "timeline" ({} when absent).
 nlohmann::json snapshotEvent(const nlohmann::json& snap, uint64_t tNs);
-// M7 Task 15c (GD-3): the restart attempt that explains `snap`'s engine generation (bridge.restarts: the newest whose
+// The restart attempt that explains `snap`'s engine generation (bridge.restarts: the newest whose
 // toGeneration is that generation, searched back only to the latest successful start; null when none reached it, e.g. a
 // device-loss stop to generation 0).
 nlohmann::json restartAttemptOf(const nlohmann::json& snap);
@@ -112,7 +111,7 @@ std::string restartText(const nlohmann::json& snap);
 // none)}; null otherwise (or when either snapshot has no generation).
 nlohmann::json restartEvent(const nlohmann::json& prev, const nlohmann::json& snap, uint64_t tNs);
 
-// ---- M7 Task 15a: the native host as Live ----
+// ---- The native host as Live ----
 
 // The device the host plays on as Live: the studio's liveDevice by UID ("Live's device '<name>' is not connected" when
 // absent: never replaced by another of that name), else by the name rule with exactly one match ("Live's device '<name>'
@@ -125,11 +124,11 @@ bool outputChannelSlot(const uint32_t* channelsPerBuffer, size_t buffers, int ch
 inline bool outputChannelSlot(const std::vector<uint32_t>& channelsPerBuffer, int channel, int& buffer, int& index) {
   return outputChannelSlot(channelsPerBuffer.data(), channelsPerBuffer.size(), channel, buffer, index);
 }
-// M7 Task 15a fixes (Codex gate 12): the alignment measures Live against liveDevice.channel's stream; a click on another
+// The alignment measures Live against liveDevice.channel's stream; a click on another
 // channel would carry another stream latency into every offset. "" when they agree (or no click), else why not.
 std::string clickChannelError(int clickOut, const Studio& s);
 
-// M7 Task 15a fixes (Codex gate 13): device settings rb_hil changed, each with the call that puts it back. restoreAll()
+// Device settings rb_hil changed, each with the call that puts it back. restoreAll()
 // runs them once, newest first, and returns "<what>: <error>" for each that failed (the rig must be left as found).
 class SettingsRestore {
 public:
@@ -145,12 +144,12 @@ private:
   std::vector<Item> items_;
 };
 
-// The host's click (Gate D's Part 1): zeros plus a kClickMs full-scale pulse (llround(rate x kClickMs / 1000) frames,
+// The host's click: zeros plus a kClickMs full-scale pulse (llround(rate x kClickMs / 1000) frames,
 // 1.0; at most half a beat) at every quarter note of the host's transport while it plays, from the exact frame of the
 // beat inside the block: beat n starts at the first frame at or after it, ceil((n - 1e-9 - ppq) x rate x 60 / tempo) with
 // ppq the block's start (the same ppq the host hands the plug-in, and the clock generator's rule for a tick). A pulse
 // continues across blocks; a stop cuts it. No allocation: the host's IOProc calls render().
-// Task 15a fixes 10 (Gate D T1): 50 ms, not 1 ms. The pulse-count sweeps (12 s on 1200 points: 10 ms a point) lost
+// 50 ms, not 1 ms. The pulse-count sweeps (12 s on 1200 points: 10 ms a point) lost
 // every other 1 ms click; 50 ms is five points (hil_measure.HOST_CLICK_S). The jitter captures time the rising edge,
 // which still starts on the beat's frame.
 constexpr double kClickMs = 50;

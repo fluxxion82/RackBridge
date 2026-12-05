@@ -102,7 +102,7 @@ TEST_CASE("calibration sidecar: not an object or another version is refused; bad
 }
 
 TEST_CASE("calibration sidecar: a file saved before the drift series reads with an empty one") {
-  // A version 1 sidecar as the first M3 builds wrote it: no "drift" key.
+  // A version 1 sidecar as the first builds wrote it: no "drift" key.
   std::string err;
   const auto s = sidecarFromJson(R"({"a4":440.0,"absent":[],"date":"2026-11-02T11:08:00","driftCents":3.42,)"
                                  R"("inputChannel":13,"inputDevice":"Clarett 8Pre","inputUid":"u","outputPort":1,)"
@@ -161,7 +161,7 @@ TEST_CASE("calibration sidecar: non-finite numbers are written as 0; the builder
   CHECK(g.points[1].residualCents == 0.0);
 }
 
-TEST_CASE("sidecar (M7): the output's name, written and read; a v0.1 sidecar's number reads as es8.out<n>") {
+TEST_CASE("sidecar: the output's name, written and read; a v0.1 sidecar's number reads as es8.out<n>") {
   CalibrationSidecar s;
   s.outputPort = 0;
   s.outputPortName = "es3.out2";
@@ -181,9 +181,9 @@ TEST_CASE("sidecar (M7): the output's name, written and read; a v0.1 sidecar's n
   CHECK(back->outputPortName == "es8.out5");
 }
 
-TEST_CASE("calibration sidecar (M7 Task 17a): the port's volts at full scale ride with the table") {
+TEST_CASE("calibration sidecar: the port's volts at full scale ride with the table") {
   CalibrationSidecar s = sample();
-  CHECK(s.voltsFs == 10.0);   // the default: every table measured before M7 was on a 10 V port
+  CHECK(s.voltsFs == 10.0);   // the default: every table measured before generic interfaces was on a 10 V port
   s.voltsFs = 8.5;
   std::string err;
   auto back = sidecarFromJson(toJson(s), err);

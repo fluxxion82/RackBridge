@@ -63,12 +63,12 @@ import SwiftUI
     root.onDetach = { [weak self] in
       self?.delegated?.sendArbitraryMsgFromUI(msgTag: kMsgTagEditorDetached, ctrlTag: kNoCtrlTag, msg: nil)
     }
-    // M6 (design §10.2): ⌘Z / ⇧⌘Z outside a field: the editor's own history (nothing once the delegate is dropped).
+    // ⌘Z / ⇧⌘Z outside a field: the editor's own history (nothing once the delegate is dropped).
     root.onUndo = { [weak self] redo in
       guard let self, self.delegated != nil else { return false }
       return redo ? self.state.redo() : self.state.undo()
     }
-    // Fix E (review 17-18 #2): an edit makes the plug-in window key (Live's clicks do not), so ⌘Z comes here.
+    // An edit makes the plug-in window key (Live's clicks do not), so ⌘Z comes here.
     state.onEdit = { [weak root] in root?.editorEdited() }
     self.view = root
   }

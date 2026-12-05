@@ -1,8 +1,8 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase A (design §4.1): `EditorCore` owns the place. Scripted snapshot sequences: every transition,
-/// the cleanups of the place left (`depart`), the opening of a voice's calibration page (phase B), the forced
+/// `EditorCore` owns the place. Scripted snapshot sequences: every transition,
+/// the cleanups of the place left (`depart`), the opening of a voice's calibration page, the forced
 /// exits (`settle`), the cleanups before a restart and the test level's release while busy.
 final class EditorCorePlaceTests: XCTestCase {
   private let t0 = Date(timeIntervalSinceReferenceDate: 20_000)
@@ -52,10 +52,10 @@ final class EditorCorePlaceTests: XCTestCase {
   }
 
   private let startTrim = EditorCommand.startInputTrim(inputPort: "es8.in1", referencePort: "es8.out2")
-  /// Phase C: the rack's maintenance place (a test level, an input trim run), where phase A had the legacy Calibrate page.
+  /// The rack's maintenance place (a test level, an input trim run), where the legacy Calibrate page was.
   private let jackOut2 = Place.jack(port: "es8.out2")
   private let calibrateVoice1 = Place.calibrate(voice: 1)
-  /// Phase D: the rack pages that hold no session (Edit setup, Audio and timing, Diagnostics).
+  /// The rack pages that hold no session (Edit setup, Audio and timing, Diagnostics).
   private let rackPages: [Place] = [.setup(focus: nil), .audio(focus: nil), .diagnostics]
   /// Leaving a Calibrate place with no level armed: the two closes, sent whatever the snapshot shows (idempotent).
   private let closes: [EditorCore.Effect] = [.send(.closeCalibration), .send(.closeInputTrim)]
@@ -82,7 +82,7 @@ final class EditorCorePlaceTests: XCTestCase {
     XCTAssertEqual(c.place, .role)
   }
 
-  /// Phase D: a focus is a place of its own; moving to it, between two foci, or from a jack to a rack page opens nothing
+  /// A focus is a place of its own; moving to it, between two foci, or from a jack to a rack page opens nothing
   /// (the jack left is ended as any maintenance place).
   func testFociAndTheNewRackPagesOpenNothing() {
     var c = core(base(armed))
@@ -104,7 +104,7 @@ final class EditorCorePlaceTests: XCTestCase {
     XCTAssertEqual(c.place, .diagnostics)
   }
 
-  /// Phase D: Apply setup, Apply timing trim and Restart audio from Edit setup, Audio and timing or Diagnostics raise busy
+  /// Apply setup, Apply timing trim and Restart audio from Edit setup, Audio and timing or Diagnostics raise busy
   /// with no cleanup before them (none of the three is a maintenance place); a label draft is still committed first.
   func testRestartingCommandsOnTheNewRackPagesSendNoCleanup() {
     let apply = EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false)
@@ -410,7 +410,7 @@ final class EditorCorePlaceTests: XCTestCase {
     XCTAssertNil(c.busy, "the restart's answer clears it")
   }
 
-  /// Design §5 Phase F's checklist case, in Core: a test level armed, then an Apply setup the plug-in refuses. The
+  /// In Core: a test level armed, then an Apply setup the plug-in refuses. The
   /// level is released as busy is raised and never armed again.
   func testAnArmedTestLevelAcrossARefusedApplySetup() {
     var c = core(base(armed))

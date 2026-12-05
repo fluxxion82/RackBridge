@@ -1,4 +1,4 @@
-"""M7 Task 22 (design §12 HIL, Decision 56): the frozen v2 fixtures and the wider-hardware v3 fixture through
+"""The frozen v2 fixtures and the wider-hardware v3 fixture through
 `bridge_cli --print-studio` (RACKBRIDGE_NO_DEVICE=1, a scratch config directory, a scratch $HOME), each against its
 `*.v3.expected.json` beside it; the fixture is not rewritten. The expected files were made by --print-studio and are
 checked here against the plan's text, and against hil_host's migration (the effective configs' base).
@@ -93,12 +93,12 @@ class PrintStudio(unittest.TestCase):
 
 
 class Expected(unittest.TestCase):
-    """The expected v3 files against the plan's text (Task 22)."""
+    """The expected v3 files against the plan's text."""
 
     def test_every_expected_is_v3_without_v2_device_keys(self):
         for name in V2 + V3:
             e = expected(name)
-            self.assertEqual(e["version"], 4, name)   # phase H: the engine writes version 4
+            self.assertEqual(e["version"], 4, name)   # The engine writes version 4
             self.assertEqual(e["origin"], "migrated" if name in V2 else "explicit", name)
             self.assertNotIn("refused", e, name)
             for key in V2_DEVICE_KEYS:
@@ -147,7 +147,7 @@ class Expected(unittest.TestCase):
         self.assertEqual(module(e, "es5"), {"id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4})
         self.assertEqual(e["outputTrims"], {"es8.out1": {"scale": 1.02, "offset": 0.0}})
         self.assertEqual(e["liveDevice"], {"uid": "", "name": "ES-8", "channel": 1})
-        # Task 18 Step 2b's start refusal on the plain ES-8's facts (test_config_v3.cpp reads this file too).
+        # the start refusal on the plain ES-8's facts (test_config_v3.cpp reads this file too).
         with open(fixture("config-v2-m6-es8", ".refusal.txt"), encoding="utf-8") as f:
             text = f.read()
         self.assertTrue(text.endswith("\n") and text.count("\n") == 1)
@@ -218,7 +218,7 @@ class HostMigration(unittest.TestCase):
 
 
 class HostReaderTwin(unittest.TestCase):
-    """M7 Task 22 fixes: hil_host reads a config as engine/src/config.cpp does (inputTrimFrom, trimUsable,
+    """hil_host reads a config as engine/src/config.cpp does (inputTrimFrom, trimUsable,
     versionAboveCap), whether the file is v2 (migrated) or v3."""
 
     V2 = {"version": 2, "deviceName": "Clarett 8Pre"}

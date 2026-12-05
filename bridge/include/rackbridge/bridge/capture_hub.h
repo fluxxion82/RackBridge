@@ -1,5 +1,5 @@
 #pragma once
-// Direct capture's device side (design §9.3): RackBridge Input reads a port that is not on Live's device from that
+// Direct capture's device side: RackBridge Input reads a port that is not on Live's device from that
 // device's own input-only IOProc. One hub per image (CaptureHub::shared(): RackBridge Input's; RackBridge's image
 // compiles it through bridge/src and never calls it), at most one proc per device UID, reference-counted by the
 // instances that read a direct port on it. Every input channel of the device (up to kCaptureChannels) goes into one
@@ -53,7 +53,7 @@
 namespace rackbridge::bridge {
 
 inline constexpr uint32_t kMaxCaptureStreams = 16;
-inline constexpr std::chrono::seconds kCaptureRetry{2};   // design §9.3: a missing device is retried every 2 s
+inline constexpr std::chrono::seconds kCaptureRetry{2};   // A missing device is retried every 2 s
 inline constexpr std::chrono::seconds kPermissionCheck{1};   // a running capture's authorization is re-read this often
 // 19a-R3: a Running device whose ring has not moved for this long is Lost ("no input from"): 500 ms, at least four
 // device cycles at the largest buffer (4096 frames at 44.1 kHz: 93 ms each). Before an open's first write the bound is

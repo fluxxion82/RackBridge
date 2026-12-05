@@ -27,7 +27,7 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(text(.setCvSlot(slot: 8, range: "pm10", slewMs: nil)), #"{"cmd":"setCvSlot","range":"pm10","schema":1,"slot":8}"#)
     XCTAssertEqual(text(.setCvSlot(slot: 1, range: nil, slewMs: 250)), #"{"cmd":"setCvSlot","schema":1,"slewMs":250,"slot":1}"#)
     XCTAssertEqual(text(.setCvSlot(slot: 1, range: nil, slewMs: .nan)), #"{"cmd":"setCvSlot","schema":1,"slewMs":0,"slot":1}"#)
-    // Task 17b: the wire's name forms (Task 17a; the plug-in still reads the numeric ones, which the editor no longer sends).
+    // The wire's name forms (the plug-in still reads the numeric ones, which the editor no longer sends).
     XCTAssertEqual(text(.testLevel(port: "es3.out2", volts: 5)), #"{"cmd":"testLevel","port":"es3.out2","schema":1,"volts":5}"#)
     XCTAssertEqual(text(.testLevel(port: "es3.out2", volts: nil)), #"{"cmd":"testLevel","port":"es3.out2","schema":1,"volts":null}"#)
     XCTAssertEqual(text(.setOutputTrim(port: "es3.out2", scale: 1.01, offset: 0.002)),
@@ -52,14 +52,14 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(text(.selectCalibration(nil)), #"{"cmd":"selectCalibration","name":null,"schema":1}"#)
   }
 
-  /// M4: the route, Mixer, inputs and trim commands as `RackBridge::HandleCommand` (route_commands.h) reads them.
+  /// The route, Mixer, inputs and trim commands as `RackBridge::HandleCommand` (route_commands.h) reads them.
   func testM4Payloads() throws {
     XCTAssertEqual(text(.addRoute(RouteFields(source: "es8.in2", dest: "pitch", index: 0))),
                    #"{"cmd":"addRoute","dest":"pitch","index":0,"schema":1,"source":"es8.in2"}"#)
     XCTAssertEqual(text(.addRoute(RouteFields(source: "es8.in1", dest: "pitch", index: 1, mode: "raw", quantize: false, on: false,
                                               amount: -0.5, offset: 1.25, slewMs: 40))),
                    #"{"amount":-0.5,"cmd":"addRoute","dest":"pitch","index":1,"mode":"raw","offset":1.25,"on":false,"quantize":false,"schema":1,"slewMs":40,"source":"es8.in1"}"#)
-    // Task 17b: the plan's lines, exactly.
+    // The plan's lines, exactly.
     XCTAssertEqual(text(.addRoute(RouteFields(source: "es9.in3", dest: "mixer", index: 3))),
                    #"{"cmd":"addRoute","dest":"mixer","index":3,"schema":1,"source":"es9.in3"}"#)
     XCTAssertEqual(text(.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es9.in3"))),
@@ -89,11 +89,11 @@ final class CommandTests: XCTestCase {
     XCTAssertFalse(EditorCommand.requestInputs.restartsAudio)
     XCTAssertEqual(EditorCommand.requestInputs.busyText, "Restarting audio…")
     XCTAssertTrue(RouteFields().isEmpty)
-    // M6: the Trigger button, pressed and released.
+    // The Trigger button, pressed and released.
     XCTAssertEqual(text(.triggerEnvelope(index: 1, on: true)), #"{"cmd":"triggerEnvelope","index":1,"on":true,"schema":1}"#)
     XCTAssertEqual(text(.triggerEnvelope(index: 2, on: false)), #"{"cmd":"triggerEnvelope","index":2,"on":false,"schema":1}"#)
     XCTAssertFalse(EditorCommand.triggerEnvelope(index: 1, on: true).restartsAudio)
-    // M6 (fable round 1 #3): undo and redo restore the role's modulation state as a whole.
+    // Undo and redo restore the role's modulation state as a whole.
     var m = ModulatorSettings()
     m.lfo[1].shape = "square"
     let r = RouteSettings(id: 4, source: "lfo2", dest: "aux", index: 1, on: false, amount: 0.5, offset: 1)
@@ -111,12 +111,12 @@ final class CommandTests: XCTestCase {
     let routes = try XCTUnwrap(o["routes"] as? [[String: Any]])
     XCTAssertEqual(routes.count, 1)
     XCTAssertEqual(routes[0]["id"] as? Int, 4)
-    XCTAssertEqual(routes[0]["source"] as? String, "lfo2", "by name (Task 17b)")
+    XCTAssertEqual(routes[0]["source"] as? String, "lfo2", "by name")
     XCTAssertEqual(routes[0]["dest"] as? String, "aux")
     XCTAssertEqual(routes[0]["on"] as? Bool, false)
     XCTAssertEqual(routes[0]["offset"] as? Double, 1)
     XCTAssertFalse(EditorCommand.restoreModulation(ModulationState(mod: m, routes: []), serial: 1).restartsAudio)
-    // M6 (Codex plan round 2 #1): an edit the history records, and a restore, carries the state it was made against.
+    // An edit the history records, and a restore, carries the state it was made against.
     let stamp = EditStamp(role: "voice", stateLoads: 2)
     XCTAssertEqual(String(decoding: EditorCommand.removeRoute(id: 4).payload(stamp: stamp), as: UTF8.self),
                    #"{"cmd":"removeRoute","expectRole":"voice","expectStateLoads":2,"id":4,"schema":1}"#)
@@ -128,7 +128,7 @@ final class CommandTests: XCTestCase {
       XCTAssertTrue(c.takesStamp, c.name)
     }
     XCTAssertFalse(EditorCommand.triggerEnvelope(index: 1, on: true).takesStamp)
-    // M5: setModulator carries the kind, the index and only the fields given; a non-finite number is left out.
+    // setModulator carries the kind, the index and only the fields given; a non-finite number is left out.
     XCTAssertEqual(text(.setModulator(kind: .lfo, index: 2, ModulatorFields(shape: "square", rateHz: 2.5, resetOnNote: true))),
                    #"{"cmd":"setModulator","index":2,"kind":"lfo","rateHz":2.5,"resetOnNote":true,"schema":1,"shape":"square"}"#)
     XCTAssertEqual(text(.setModulator(kind: .env, index: 1, ModulatorFields(division: "1/8", trigger: "grid", sustain: .nan, inputPort: "es8.in3"))),
@@ -241,7 +241,7 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(s.value(fromNormalized: .nan), 0)
   }
 
-  /// M7 Task 18: the device picker (DeviceChoice) went with setDevice; the Hardware page finds a UID-less device record by
+  /// The device picker (DeviceChoice) went with setDevice; the Hardware page finds a UID-less device record by
   /// the engine's name rule (HardwareDraft.resolve): a whole-name match (ignoring case) wins over a substring match, and
   /// only exactly one match resolves.
   func testTheNameRuleLikeTheBridge() {
@@ -256,7 +256,7 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(HardwareDraft.resolve(DraftDevice(id: "dev1", uid: "Y", name: "anything"), in: devices)?.name, "Y", "by UID")
   }
 
-  // M7 Task 18: the Hardware page's three commands (studio_commands.h reads them).
+  // The Hardware page's three commands (studio_commands.h reads them).
   func testHardwarePageCommands() throws {
     var d = HardwareDraft()
     d.devices = [DraftDevice(id: "dev1", uid: "es8-uid", name: "ES-8")]

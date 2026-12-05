@@ -46,7 +46,7 @@ bool fitInputTrim(const TrimPoint* points, size_t n, InputTrimFit& fit, double v
   const double gain = sxy / sxx;
   const double offset = my - gain * mx;
   if (!std::isfinite(gain) || !std::isfinite(offset)) return false;
-  if (!inputTrimFits(gain, offset, voltsFs)) return false;   // Decision 56: bounded by the input's own volts
+  if (!inputTrimFits(gain, offset, voltsFs)) return false;   // Bounded by the input's own volts
   fit = InputTrimFit{gain, offset};
   return true;
 }

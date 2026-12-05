@@ -4,7 +4,7 @@ import Foundation
 struct ListenInput: Codable, Equatable, Hashable {
   var uid: String
   var channel: Int
-  /// v9.12 (the owner's scenario of 2026-11-10): the studio input port the choice was made by ("es8.in1"), when it came
+  /// The studio input port the choice was made by ("es8.in1"), when it came
   /// from the picker's "Studio inputs": the next panel starts on the channel that port maps then (`defaultInput`), so
   /// a moved ES-8 is found again. nil for any other choice, and for a value an older editor saved. Not part of `==`,
   /// `hash` or the picker's tag (`id`), which stay by UID and channel, as the plug-in's `calibration.listen` is.
@@ -25,7 +25,7 @@ struct ListenInput: Codable, Equatable, Hashable {
   }
 }
 
-/// The last input the user listened on, in the host's `UserDefaults` (per user, not per set: design §6).
+/// The last input the user listened on, in the host's `UserDefaults` (per user, not per set).
 struct ListenInputMemory {
   static let key = "RackBridge.calibration.listenInput"
   let defaults: UserDefaults
@@ -70,7 +70,7 @@ enum CalibrationSettings {
     return !blank(bytes.first!) && !blank(bytes.last!)
   }
 
-  /// "<label> voice N YYYY-MM-DD" (design §6), made a valid name: "/" becomes "-", leading dots and blanks go, cut
+  /// "<label> voice N YYYY-MM-DD", made a valid name: "/" becomes "-", leading dots and blanks go, cut
   /// to 64 bytes at a character boundary.
   static func defaultName(label: String, voice: Int, date: Date, calendar: Calendar = .current) -> String {
     let d = calendar.dateComponents([.year, .month, .day], from: date)
@@ -109,8 +109,8 @@ enum CalibrationSettings {
 
 /// Text helpers for the panel and the library.
 enum CalibrationText {
-  /// Scientific pitch notation, as design §6's example ("notes 12–120 (C0–C9)"): 12 = C0, 60 = C4. (Live names
-  /// note 60 "C3"; the panel follows the design.)
+  /// Scientific pitch notation, as in the summary ("notes 12–120 (C0–C9)"): 12 = C0, 60 = C4. (Live names
+  /// note 60 "C3"; the panel follows this convention.)
   static func noteName(_ note: Int) -> String {
     let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
     let n = max(0, note)
@@ -161,7 +161,7 @@ enum CalibrationText {
     return "\(d.device) \(ch)"
   }
 
-  /// The red line for a `calibration.error` code (design §8).
+  /// The red line for a `calibration.error` code.
   static func error(_ code: String, detail: String?, voice: Int, port: String, input: String) -> String {
     switch code {
     case "permissionDenied":
@@ -194,18 +194,18 @@ enum CalibrationText {
     }
   }
 
-  /// Design §8's no-signal line.
+  /// The no-signal line.
   static func noSignal(_ input: String) -> String {
     "No signal on \(input). Check the cable into ES-8 in 1 and the oscillator's output; tap before any VCA."
   }
 
   /// "voice 2 of 'Bass' is calibrating" (the plug-in's own wording, calibration_commands.h).
-  /// calibration_commands.h `holderText`: voice 0 is an input trim run (M4).
+  /// calibration_commands.h `holderText`: voice 0 is an input trim run.
   static func holder(_ h: CalibrationHolder) -> String {
     h.voice == 0 ? "'\(h.label)' is trimming an input" : "voice \(h.voice) of '\(h.label)' is calibrating"
   }
 
-  /// The result's summary (design §6): "Calibrated notes 12–120 (C0–C9), worst residual 1.8 cents, drift 2 cents,
+  /// The result's summary: "Calibrated notes 12–120 (C0–C9), worst residual 1.8 cents, drift 2 cents,
   /// 2 notes absent (octave jump at +6.92 V)"; the absent clause lists at most three, then "…".
   static func resultSummary(_ r: CalibrationResultStatus) -> String {
     var s = "Calibrated notes \(r.firstNote)–\(r.lastNote) (\(noteName(r.firstNote))–\(noteName(r.lastNote))), "
@@ -218,7 +218,7 @@ enum CalibrationText {
     return s
   }
 
-  /// "tracks from −3 V to +6 V" (design §8).
+  /// "tracks from −3 V to +6 V".
   static func tracked(lo: Double, hi: Double) -> String { "tracks from \(shortVolts(lo)) to \(shortVolts(hi))" }
 }
 
@@ -269,7 +269,7 @@ struct CurveScale: Equatable {
   func y(_ c: Double) -> Double { (c - cents.lowerBound) / (cents.upperBound - cents.lowerBound) }
 }
 
-/// The Voice row's Calibrate… button and the orange note under its Table picker (design §6).
+/// The Voice row's Calibrate… button and the orange note under its Table picker.
 enum VoiceCalibration {
   struct Button: Equatable {
     let enabled: Bool
@@ -289,19 +289,19 @@ enum VoiceCalibration {
     if s.instance.voice.slots[voice - 1].pitchPort == nil || s.portErrors[Signal.pitch(voice)] != nil {
       return off("set a pitch port first")
     }
-    // Gate F #11: openRefusal's next check, the 12-bit (Cv12) pitch port: no table can be measured or played on it.
+    // openRefusal's next check, the 12-bit (Cv12) pitch port: no table can be measured or played on it.
     if let port = s.instance.voice.slots[voice - 1].pitchPort,
        s.studio.ports.first(where: { $0.name == port })?.kind == StudioPort.cv12 {
       return off("\(port) is a 12-bit output: it cannot be calibrated")
     }
     let c = s.calibration
     if let v = c.voice, [.scout, .fine].contains(c.phase) { return off("voice \(v) is calibrating") }
-    // M4: this instance's own input trim run holds the process too (voice 0): the plug-in refuses it (openRefusal).
+    // This instance's own input trim run holds the process too (voice 0): the plug-in refuses it (openRefusal).
     if let h = c.holder, h.instanceId != s.instanceId || h.voice == 0 { return off(CalibrationText.holder(h)) }
     return Button(enabled: true, caption: nil)
   }
 
-  /// Task 17b (Task 17a's sidecar): "calibrated at ±8.5 V; the port is now ±8 V: recalibrate" when the voice's table was
+  /// "calibrated at ±8.5 V; the port is now ±8 V: recalibrate" when the voice's table was
   /// measured on its pitch port (a table moved to another port is the user's choice, as `tableOutputNote` says) at
   /// volts other than the port's `voltsFs` now; nil otherwise (Linear, an imported table, a port without volts).
   static func tableVoltsNote(_ slot: VoiceSlot, ports: [StudioPort]) -> String? {
@@ -326,7 +326,7 @@ struct PanelLine: Equatable {
   let tone: Tone
 }
 
-/// One choice of the "Listen on" picker: "Clarett 8Pre › ADAT 1"; v9.12: a channel a studio input maps,
+/// One choice of the "Listen on" picker: "Clarett 8Pre › ADAT 1"; a channel a studio input maps,
 /// "ES-8 in 1 · Clarett 8Pre › ADAT 1" (its `input.port` set).
 struct InputChoice: Equatable, Identifiable {
   let input: ListenInput
@@ -346,7 +346,7 @@ struct ChannelMeter: Equatable, Identifiable {
   var id: Int { channel }
 }
 
-/// Everything the calibration panel shows and enables, from the snapshot (design §6). The views only bind to it.
+/// Everything the calibration panel shows and enables, from the snapshot. The views only bind to it.
 struct CalibrationPanelModel: Equatable {
   enum Stage: Equatable { case closed, idle, asking, listening, sweeping, result, aborted }
 
@@ -358,11 +358,11 @@ struct CalibrationPanelModel: Equatable {
   let patchHint: String
   /// Every choice: `studioChoices`, then `otherChoices`.
   let choices: [InputChoice]
-  /// v9.12: the "Listen on" picker's sections (`listenSections`): the channels the studio's inputs map, titled by the
+  /// The "Listen on" picker's sections (`listenSections`): the channels the studio's inputs map, titled by the
   /// port first, in table order; then every other channel as before.
   let studioChoices: [InputChoice]
   let otherChoices: [InputChoice]
-  /// The picker's starting selection: the input listened on, else the last used one (v9.12: by its studio port, the
+  /// The picker's starting selection: the input listened on, else the last used one (by its studio port, the
   /// channel that port maps now, when it maps one), else the first channel of the input device named like the output
   /// device, else the first input.
   let defaultInput: ListenInput?
@@ -386,7 +386,7 @@ struct CalibrationPanelModel: Equatable {
   private let canRetake: Bool
   /// The phase is one this editor knows (a newer plug-in may send another).
   private let phaseKnown: Bool
-  /// Start: listening to a steady tone (or a clipping one: design §8 allows the sweep, flagged).
+  /// Start: listening to a steady tone (or a clipping one: the sweep is allowed, flagged).
   let canStart: Bool
   /// Why Start is disabled while listening; nil otherwise.
   let startCaption: String?
@@ -546,7 +546,7 @@ struct CalibrationPanelModel: Equatable {
     return !(stage == .listening && sel == listening && errorLine == nil)
   }
 
-  /// v9.12: the "Listen on" picker's two sections. "Studio inputs": each choice (device UID, channel) a studio input
+  /// The "Listen on" picker's two sections. "Studio inputs": each choice (device UID, channel) a studio input
   /// port maps (an input of `ports` with a channel; its device's UID in `devices`, or, for a device recorded without a
   /// UID, the CoreAudio device its name finds: the engine's name rule), titled "<label> · <device> › <channel>" ("ES-8
   /// in 1 · Clarett 8Pre › ADAT 1"; an AC-coupled one "<label> (AC-coupled) · …", still selectable: it hears a VCO's
@@ -582,7 +582,7 @@ struct CalibrationPanelModel: Equatable {
       inputs.contains { $0.uid == i.uid && i.channel >= 1 && i.channel <= $0.channels.count }
     }
     if let l = listening, valid(l) { return studio.first { $0.input == l }?.input ?? l }
-    // v9.12: a choice made by a studio port starts on the channel that port maps now (the ES-8 moved: Task 18).
+    // A choice made by a studio port starts on the channel that port maps now (the ES-8 moved:).
     if let port = lastUsed?.port, let c = studio.first(where: { $0.input.port == port }) { return c.input }
     if let l = lastUsed, valid(l) { return studio.first { $0.input == l }?.input ?? ListenInput(uid: l.uid, channel: l.channel) }
     if let d = inputs.first(where: { $0.device == outputDevice && !$0.channels.isEmpty }) {
@@ -592,7 +592,7 @@ struct CalibrationPanelModel: Equatable {
   }
 }
 
-/// The library list's detail for the selected table (design §6): a curve and a summary, or "imported".
+/// The library list's detail for the selected table: a curve and a summary, or "imported".
 struct LibraryTableModel: Equatable {
   let name: String
   let imported: Bool

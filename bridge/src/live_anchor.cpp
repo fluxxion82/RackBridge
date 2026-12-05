@@ -81,7 +81,7 @@ bool TapPublisher::publish(const CycleInfo& c, uint32_t generation) noexcept RB_
     } else {
       gaps_.store(gaps_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
       if (haveNext_) nextSample_ += c.frames;
-      filter_.gap(uint32_t(c.frames));   // phase D fixes (Codex gate D1 #1): the line advances; no re-anchor from a gap
+      filter_.gap(uint32_t(c.frames));   // The line advances; no re-anchor from a gap
     }
   }
   if (!c.timestampValid || c.frames <= 0) return false;   // a cycle with synthesised stamps publishes nothing
@@ -89,10 +89,10 @@ bool TapPublisher::publish(const CycleInfo& c, uint32_t generation) noexcept RB_
   reanchors_.store(filter_.reanchors(), std::memory_order_relaxed);
   outliers_.store(filter_.outliers(), std::memory_order_relaxed);
   largeOutliers_.store(filter_.largeOutliers(), std::memory_order_relaxed);
-  if (f.filtered) periodPpmBits_.store(bits((f.rateScalar - 1.0) * 1e6), std::memory_order_relaxed);   // Gate D rerun
+  if (f.filtered) periodPpmBits_.store(bits((f.rateScalar - 1.0) * 1e6), std::memory_order_relaxed);
   lastRestart_.store(uint8_t(filter_.lastRestart()), std::memory_order_relaxed);
   if (!f.filtered || !f.ready) return false;
-  if (hold_ && !hold_->load(std::memory_order_acquire)) return false;   // v9.2: the engine's timeline still starting
+  if (hold_ && !hold_->load(std::memory_order_acquire)) return false;   // The engine's timeline still starting
   LiveCycle lc;
   lc.generation = generation;
   lc.startNanos = c.cycleStartNanos;
@@ -107,7 +107,7 @@ bool TapPublisher::publish(const CycleInfo& c, uint32_t generation) noexcept RB_
   return true;
 }
 
-double TapPublisher::periodPpm() const noexcept RB_NONBLOCKING {   // Gate D rerun
+double TapPublisher::periodPpm() const noexcept RB_NONBLOCKING {
   return unbits(periodPpmBits_.load(std::memory_order_relaxed));
 }
 

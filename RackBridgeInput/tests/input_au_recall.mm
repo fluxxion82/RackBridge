@@ -1,4 +1,4 @@
-// RackBridge Input's AU state recall host (M7 Task 19, design §9.2, the review's finding 32 and round 2). Opens the AUv2
+// RackBridge Input's AU state recall host. Opens the AUv2
 // effect, renders blocks of a constant 0.25 and checks the output while the state is recalled through
 // kAudioUnitProperty_ClassInfo: the v0.1 state (parameters only) and the framed one ("RBIn", version 1,
 // {"inputPort": ...}, the parameters) round trip, a framed recall followed by a legacy one clears the port, a port the

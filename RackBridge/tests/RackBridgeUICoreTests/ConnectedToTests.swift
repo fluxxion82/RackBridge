@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Phase H ("Connected to", config v4): every module's form says what it is connected to, exactly as the setup records
+/// "Connected to" (config v4): every module's form says what it is connected to, exactly as the setup records
 /// it (an ES-6's header in `host`; the ADAT port of an ES-3, an ES-6 or a standalone ES-8 in `adatPort`), and offers only
 /// what is physically possible for its type in this setup (Expert Sleepers' manuals: an ES-8 or ES-9 is its own USB audio
 /// device; an ES-3 or a standalone ES-8 sits on an ADAT out, an ES-8's or an interface's; an ES-5 on the header of an
@@ -259,7 +259,7 @@ final class ConnectedToTests: XCTestCase {
     XCTAssertEqual(d.tree(device: "dev1").map(\.module.id), ["es8", "es6", "es6-2", "es6-3"])
   }
 
-  /// Addition D (the engine's rule after review 1c): an interface's own ADAT ports are never counted (it may have several),
+  /// The engine's rule: an interface's own ADAT ports are never counted (it may have several),
   /// so nothing on an interface is greyed or refused because another module uses its ports; an ES-8's port is always
   /// recorded by the ES-8's id, also on a record that is that ES-8.
   func testInterfacePortsAreNotCountedEs8PortsAreNamed() {

@@ -54,7 +54,7 @@ class Map(unittest.TestCase):
             self.assertFalse(cases[1]['fatal'])
             self.assertEqual(hc.validate(cases, False)[0], [])
             for c in cases:
-                self.assertEqual(c['config'], {})   # M7 Task 22: neither removeModules nor output trims
+                self.assertEqual(c['config'], {})   # neither removeModules nor output trims
                 envs = [c['envelope']] + [e['state'] for e in c['timeline'] if 'state' in e]
                 self.assertTrue(all(p.startswith('es5.gate') for env in envs for p in hc.payload_ports(env)))
             checks = map_checks(jack)
@@ -196,7 +196,7 @@ class Gates(unittest.TestCase):
             for jack in range(1, 9):
                 for case in hc.es5_map_cases(jack) + hc.es5_gate_cases(jack):
                     cfg = hil_host.seed_config(case, tmp, owner=owner)
-                    # M7 Task 22: the owner's migrated studio as it is: the ES-5 module on out 7/8, every trim by name.
+                    # The owner's migrated studio as it is: the ES-5 module on out 7/8, every trim by name.
                     self.assertEqual(cfg, dict(hil_host.v3_config(owner), trimMs=0.0))
                     self.assertEqual([m['id'] for m in cfg['modules']], ['es8', 'es5'])
                     self.assertEqual(cfg['modules'][0]['outs'], owner['es8OutDeviceChannels'])
@@ -235,7 +235,7 @@ class CliAndReports(unittest.TestCase):
 
     def test_enabled_precondition_and_dry_runs(self):
         for mode in ('--es5-map', '--es5-gates'):
-            # M7 Task 22: the owner's studio has no ES-5 module (a v2 file with es5Enabled false, or a v3 studio without).
+            # The owner's studio has no ES-5 module (a v2 file with es5Enabled false, or a v3 studio without).
             topo = test_hil_cases.topology_a()
             no_es5 = dict(topo, modules=[m for m in topo['modules'] if m['id'] != 'es5'])
             for owner in ({'es5Enabled': False}, no_es5):

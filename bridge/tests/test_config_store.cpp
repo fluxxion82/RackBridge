@@ -45,13 +45,13 @@ static std::vector<std::string> leftovers(const std::filesystem::path& dir) {
   return out;
 }
 
-TEST_CASE("config store writes the first-run setup when the file is missing and reads it back (Phase G: empty)") {
+TEST_CASE("config store writes the first-run setup when the file is missing and reads it back (empty)") {
   const auto root = fresh("rackbridge-test-config");
   const auto dir = root / "RackBridge";          // does not exist yet
   ConfigStore store(dir);
   const StudioConfig c = store.load();           // creates dir + config.json with the first-run setup
   CHECK(std::filesystem::exists(dir / "config.json"));
-  CHECK(c.origin == StudioOrigin::Explicit);     // Phase G: no interface, no module, nothing named
+  CHECK(c.origin == StudioOrigin::Explicit);     // No interface, no module, nothing named
   CHECK(c.studio.devices.empty());
   CHECK(c.studio.modules.empty());
   CHECK(c.deviceName == "");
@@ -70,7 +70,7 @@ TEST_CASE("a corrupt file is kept aside and defaults are used") {
   std::filesystem::create_directories(dir);
   { FILE* f = fopen((dir / "config.json").c_str(), "w"); fputs("{broken", f); fclose(f); }
   ConfigStore store(dir);
-  CHECK(store.load().studio.devices.empty());                      // Phase G: the first-run setup, empty
+  CHECK(store.load().studio.devices.empty());                      // The first-run setup, empty
   CHECK(std::filesystem::exists(dir / "config.json.broken"));
   CHECK(slurp(dir / "config.json.broken") == "{broken");          // the user's text is kept verbatim
   CHECK(std::filesystem::exists(dir / "config.json"));             // and the first-run setup is written in its place
@@ -130,7 +130,7 @@ TEST_CASE("fields of a readable file survive a load, and save fails cleanly when
   { FILE* f = fopen((dir / "plain").c_str(), "w"); fclose(f); }
   ConfigStore bad(dir / "plain" / "sub");
   CHECK_FALSE(bad.save(c));
-  CHECK(bad.load().studio.devices.empty());                       // never throws; the first-run setup (Phase G)
+  CHECK(bad.load().studio.devices.empty());                       // never throws; the first-run setup
   std::filesystem::remove_all(dir);
 }
 
@@ -190,7 +190,7 @@ TEST_CASE("the hardware lock ignores RACKBRIDGE_CONFIG_DIR; only the test-only R
   if (prevLock) setenv("RACKBRIDGE_LOCK_DIR", savedLock.c_str(), 1); else unsetenv("RACKBRIDGE_LOCK_DIR");
 }
 
-TEST_CASE("a version-1 file loads as version 2 with identity trims and stays untouched; the next save writes version 4 (M7, phase H)") {
+TEST_CASE("a version-1 file loads as version 2 with identity trims and stays untouched; the next save writes version 4") {
   const auto dir = fresh("rb-config-v1");
   const char* v1 = R"({"version":1,"deviceName":"Clarett","es5Enabled":true,"trimMs":0.5})";
   spit(dir / "config.json", v1);
@@ -203,7 +203,7 @@ TEST_CASE("a version-1 file loads as version 2 with identity trims and stays unt
   CHECK(leftovers(dir).empty());
   REQUIRE(store.save(cfg));
   const std::string text = slurp(dir / "config.json");
-  CHECK(text.find("\"version\":4") != std::string::npos);   // M7: the migrated studio, none of v2's device keys; phase H: v4
+  CHECK(text.find("\"version\":4") != std::string::npos);   // The migrated studio, none of v2's device keys; v4
   CHECK(text.find("\"modules\"") != std::string::npos);
   CHECK(slurp(dir / "config.v2.json") == v1);                  // the file as it was, kept once before the first v3 save
   CHECK(text.find("\"es8OutScale\"") == std::string::npos);
@@ -211,10 +211,10 @@ TEST_CASE("a version-1 file loads as version 2 with identity trims and stays unt
   std::filesystem::remove_all(dir);
 }
 
-// Phase H: the owner's topology A as saved before version 4 (scripts/hil/fixtures/config-topology-a.json): it loads with
+// The owner's topology A as saved before version 4 (scripts/hil/fixtures/config-topology-a.json): it loads with
 // its wiring recorded (the ES-3 on the ES-8's ADAT out, nothing to confirm), the file is left as it is until a save, and
 // the save writes version 4 with the ES-3's "adatPort".
-TEST_CASE("a version-3 file loads with its wiring recorded and stays untouched; the next save writes version 4 (phase H)") {
+TEST_CASE("a version-3 file loads with its wiring recorded and stays untouched; the next save writes version 4") {
   const auto dir = fresh("rb_cfg_v3_wiring");
   const char* v3 = R"({"version":3,"trimMs":0.0,"inputTrims":[],"inputsAllowed":true,"devices":[{"id":"dev1","uid":"","name":"ES-8"}],)"
                    R"("liveDevice":{"uid":"","name":"Clarett 8Pre","channel":1},"modules":[)"
@@ -241,7 +241,7 @@ TEST_CASE("a version-3 file loads with its wiring recorded and stays untouched; 
 TEST_CASE("load leaves a version-2 file untouched") {
   const auto dir = fresh("rb-config-v2");
   ConfigStore store(dir);
-  spit(dir / "config.json", R"({"version":2,"deviceName":"Clarett","es5Enabled":true})");   // M7: a save writes v3
+  spit(dir / "config.json", R"({"version":2,"deviceName":"Clarett","es5Enabled":true})");   // A save writes v3
   const std::string before = slurp(dir / "config.json");
   REQUIRE(before.find("\"version\":2") != std::string::npos);
   const StudioConfig cfg = store.load();
@@ -265,7 +265,7 @@ TEST_CASE("load of a version-1 file in a read-only directory returns the normali
   std::filesystem::remove_all(dir);
 }
 
-// ---- M7: backups and recovery (design §5.2, §5.3) ------------------------------------------------------------------
+// ---- Backups and recovery ------------------------------------------------------------------
 
 namespace {
 // An explicit studio: the migrated default with an ES-3 added, read back from its v3 text.
@@ -284,7 +284,7 @@ StudioConfig explicitStudio() {
 }
 }  // namespace
 
-TEST_CASE("Phase G review: a config.json that cannot be read is never saved over; an applied setup keeps it aside first") {
+TEST_CASE("a config.json that cannot be read is never saved over; an applied setup keeps it aside first") {
   const auto dir = fresh("rackbridge-test-config-unreadable");
   const char* good = R"({"version":3,"devices":[{"id":"dev1","uid":"ES8-UID","name":"ES-8"}],"liveDevice":{"name":"ES-8"},
     "modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","link":"usb","outs":[1,2,3,4,5,6,7,8],"ins":[1,2,3,4]}]})";
@@ -320,7 +320,7 @@ TEST_CASE("Phase G review: a config.json that cannot be read is never saved over
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("Phase G review: a failed save over an unreadable config.json leaves the original at its path, byte for byte") {
+TEST_CASE("a failed save over an unreadable config.json leaves the original at its path, byte for byte") {
   const auto dir = fresh("rackbridge-test-config-unreadable-fail");
   const char* good = R"({"version":3,"devices":[],"liveDevice":{"uid":"","name":"","channel":1},"modules":[]})";
   spit(dir / "config.json", good);
@@ -345,7 +345,7 @@ TEST_CASE("Phase G review: a failed save over an unreadable config.json leaves t
   std::filesystem::remove_all(dir);
 }
 
-// ---- Phase G review round 2: the unreadable original is never moved, its recovery copies never replaced -------------
+// ---- The unreadable original is never moved, its recovery copies never replaced -------------
 
 namespace {
 const char* kUnreadableOriginal = R"({"version":3,"devices":[{"id":"dev1","uid":"ES8-UID","name":"ES-8"}],"liveDevice":{"name":"ES-8"},
@@ -401,7 +401,7 @@ StudioConfig appliedSetup(double trim) {
 }
 }  // namespace
 
-TEST_CASE("Phase G review round 2: a temporary that cannot be written fails the save; nothing else changes") {
+TEST_CASE("a temporary that cannot be written fails the save; nothing else changes") {
   const auto dir = fresh("rackbridge-test-unreadable-fsync");
   if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
   spit(dir / "config.json.unreadable", "an older copy");
@@ -417,7 +417,7 @@ TEST_CASE("Phase G review round 2: a temporary that cannot be written fails the 
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("Phase G review round 2: when no hard link can be made the save fails and config.json is never moved") {
+TEST_CASE("when no hard link can be made the save fails and config.json is never moved") {
   const auto dir = fresh("rackbridge-test-unreadable-link");
   if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
   spit(dir / "config.json.unreadable", "an older copy");
@@ -436,7 +436,7 @@ TEST_CASE("Phase G review round 2: when no hard link can be made the save fails 
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("Phase G review round 2: a failed install leaves the original at config.json; the retry makes no second copy") {
+TEST_CASE("a failed install leaves the original at config.json; the retry makes no second copy") {
   const auto dir = fresh("rackbridge-test-unreadable-rename");
   if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
   spit(dir / "config.json.unreadable", "an older copy");
@@ -459,7 +459,7 @@ TEST_CASE("Phase G review round 2: a failed install leaves the original at confi
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("Phase G review round 3: the recovery link is synced before the install; a failed sync fails the save") {
+TEST_CASE("the recovery link is synced before the install; a failed sync fails the save") {
   const auto dir = fresh("rackbridge-test-unreadable-dirsync-link");
   if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
   ConfigStore store(dir);
@@ -479,7 +479,7 @@ TEST_CASE("Phase G review round 3: the recovery link is synced before the instal
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("Phase G review round 3: a failed directory sync after the install still counts as saved") {
+TEST_CASE("a failed directory sync after the install still counts as saved") {
   const auto dir = fresh("rackbridge-test-unreadable-dirsync-install");
   if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
   ConfigStore store(dir);
@@ -504,7 +504,7 @@ TEST_CASE("Phase G review round 3: a failed directory sync after the install sti
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("Phase G review round 2: two stores over one unreadable file: the second save keeps no copy of the first's") {
+TEST_CASE("two stores over one unreadable file: the second save keeps no copy of the first's") {
   const auto dir = fresh("rackbridge-test-unreadable-two");
   if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
   ConfigStore a(dir), b(dir);
@@ -520,7 +520,7 @@ TEST_CASE("Phase G review round 2: two stores over one unreadable file: the seco
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("Phase G review round 2: a successful save keeps the original under the first free name and installs the setup") {
+TEST_CASE("a successful save keeps the original under the first free name and installs the setup") {
   const auto dir = fresh("rackbridge-test-unreadable-ok");
   if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
   spit(dir / "config.json.unreadable", "an older copy");
@@ -539,14 +539,14 @@ TEST_CASE("Phase G review round 2: a successful save keeps the original under th
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("M7 config store: the first v3 save keeps the v2 file once") {
+TEST_CASE("config store: the first v3 save keeps the v2 file once") {
   const auto dir = fresh("rackbridge-test-config-v3");
   spit(dir / "config.json", R"({"version":2,"deviceName":"Clarett","trimMs":1.5})");
   ConfigStore store(dir);
   const std::string v2text = slurp(dir / "config.json");
   StudioConfig c = store.load();
   CHECK(c.origin == StudioOrigin::Migrated);
-  REQUIRE(store.save(c));                                          // phase B: written as v3, the v2 file kept once
+  REQUIRE(store.save(c));                                          // Written as v3, the v2 file kept once
   CHECK(slurp(dir / "config.v2.json") == v2text);
   CHECK(store.load().origin == StudioOrigin::Explicit);           // the migration happened: its modules are explicit now
   StudioConfig x = explicitStudio();
@@ -554,7 +554,7 @@ TEST_CASE("M7 config store: the first v3 save keeps the v2 file once") {
   REQUIRE(store.save(x));
   CHECK(slurp(dir / "config.v2.json") == v2text);                 // the v2 file, as it was
   CHECK(store.load().origin == StudioOrigin::Explicit);
-  CHECK_FALSE(std::filesystem::exists(dir / "config.v3.json"));   // no other backup (design §5.3)
+  CHECK_FALSE(std::filesystem::exists(dir / "config.v3.json"));   // no other backup
   x.trimMs = 2.0;
   REQUIRE(store.save(x));
   CHECK(slurp(dir / "config.v2.json") == v2text);                 // made once, never replaced
@@ -564,7 +564,7 @@ TEST_CASE("M7 config store: the first v3 save keeps the v2 file once") {
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("M7 config store: a refused studio is never saved over; its draft is the v2 backup's studio, else empty") {
+TEST_CASE("config store: a refused studio is never saved over; its draft is the v2 backup's studio, else empty") {
   const auto dir = fresh("rackbridge-test-config-refused");
   const char* bad = R"({"version":3,"trimMs":3.5,"devices":[{"id":"dev1","uid":"","name":"ES-8"}],"liveDevice":{"name":"ES-8"},
     "modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","outs":[1,1,3,4,5,6,7,8],"ins":[1,2,3,4]}]})";
@@ -575,7 +575,7 @@ TEST_CASE("M7 config store: a refused studio is never saved over; its draft is t
   c.trimMs = 3.0;
   CHECK_FALSE(store.save(c));
   CHECK(slurp(dir / "config.json") == bad);                       // left as it is
-  StudioConfig draft = store.migratedDraft(c);                    // no config.v2.json: Phase G, an empty setup
+  StudioConfig draft = store.migratedDraft(c);                    // no config.v2.json: an empty setup
   CHECK(draft.studioRefused == "");
   CHECK(draft.origin == StudioOrigin::Explicit);
   CHECK(draft.trimMs == 3.0);                                     // the config's own settings stay
@@ -594,7 +594,7 @@ TEST_CASE("M7 config store: a refused studio is never saved over; its draft is t
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("M7 config store review fixes: the backup is published without replacing, and a failed one fails the save (Codex A3, Opus Phase A #5)") {
+TEST_CASE("config store: the backup is published without replacing, and a failed one fails the save") {
   const auto dir = fresh("rackbridge-test-config-backup");
   ConfigStore store(dir);
   CHECK(store.writeBackup("first"));
@@ -616,7 +616,7 @@ TEST_CASE("M7 config store review fixes: the backup is published without replaci
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("M7 config store review fixes: a v3 file that does not parse is refused and left as it is (Opus Phase A #6)") {
+TEST_CASE("config store: a v3 file that does not parse is refused and left as it is") {
   const auto dir = fresh("rackbridge-test-config-v3-broken");
   const char* broken = R"({"version":3,"devices":[{"id":"dev1","uid":"","name":"ES-8"}],, "modules":[]})";
   spit(dir / "config.json", broken);
@@ -628,14 +628,14 @@ TEST_CASE("M7 config store review fixes: a v3 file that does not parse is refuse
   CHECK_FALSE(std::filesystem::exists(dir / "config.json.broken"));
   CHECK_FALSE(store.save(c));
   CHECK(studioEditRefusal(c) == c.studioRefused);   // no v0.1 edit clears it
-  // Any other broken file is still kept aside as M6 did.
+  // Any other broken file is still kept aside as before.
   spit(dir / "config.json", "{not json");
   CHECK(store.load().studioRefused == "");
   CHECK(std::filesystem::exists(dir / "config.json.broken"));
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("M7 Gate F fixes (H6, Note 6): the recovery draft from config.v2.json carries that file's input trims as the migration keeps them") {
+TEST_CASE(" the recovery draft from config.v2.json carries that file's input trims as the migration keeps them") {
   const auto dir = fresh("rackbridge-test-config-draft-input-trims");
   ConfigStore store(dir);
   StudioConfig c = explicitStudio();
@@ -670,7 +670,7 @@ TEST_CASE("M7 Gate F fixes (H6, Note 6): the recovery draft from config.v2.json 
   CHECK(t->referenceScale == doctest::Approx(1.006));
   CHECK(t->date == "2026-11-03");
   CHECK(findInputTrim(draft, "ES8-UID", "es8.in2") != nullptr);
-  // Review of the Gate F fixes #1: the backup's trims are merged by device UID and port, never checked against the
+  // The backup's trims are merged by device UID and port, never checked against the
   // refused studio (here a generic module named es8 whose inputs are 1 V at full scale: es8.in1's gain 10 would not fit).
   StudioConfig odd = c;
   odd.studio.modules[0].type = ModuleType::Generic;
@@ -684,12 +684,12 @@ TEST_CASE("M7 Gate F fixes (H6, Note 6): the recovery draft from config.v2.json 
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("M7 config store review fixes: the recovery draft carries no per-device correction (Opus Phase A #7)") {
+TEST_CASE("config store: the recovery draft carries no per-device correction") {
   const auto dir = fresh("rackbridge-test-config-draft-trims");
   ConfigStore store(dir);
   StudioConfig c = explicitStudio();
   c.deviceTrimMs["dev1"] = 0.4;
-  c.deviceBufferFrames["dev1"] = 128;   // Task 15b: keyed by the refused studio's ids too
+  c.deviceBufferFrames["dev1"] = 128;   // Keyed by the refused studio's ids too
   c.studioRefused = "refused";
   const StudioConfig draft = store.migratedDraft(c);
   CHECK(draft.deviceTrimMs.empty());
@@ -698,7 +698,7 @@ TEST_CASE("M7 config store review fixes: the recovery draft carries no per-devic
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("M7 config store batch B: save refuses a studio studioError refuses, for every caller (Codex batch B #2)") {
+TEST_CASE("config store batch B: save refuses a studio studioError refuses, for every caller") {
   const auto dir = fresh("rackbridge-test-config-invalid-legacy");
   const char* dup = R"({"version":2,"deviceName":"Clarett","es8OutDeviceChannels":[11,11,13,14,15,16,17,18],"inputsAllowed":true})";
   spit(dir / "config.json", dup);
@@ -717,7 +717,7 @@ TEST_CASE("M7 config store batch B: save refuses a studio studioError refuses, f
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("M7 config store batch B: a v2 ES-8 with inputs past its device survives a save and a reload (Codex batch B #1)") {
+TEST_CASE("config store batch B: a v2 ES-8 with inputs past its device survives a save and a reload") {
   const auto dir = fresh("rackbridge-test-config-v2-inputs");
   spit(dir / "config.json", R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8]})");
   ConfigStore store(dir);

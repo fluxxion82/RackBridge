@@ -1,4 +1,4 @@
-# Clarett 8Pre (device A) cycles from the M7 timing spike, run 48k-b256-2 (2026-11-09), cycles 70125-73874
+# Clarett 8Pre (device A) cycles from the timing spike, run 48k-b256-2 (2026-11-09), cycles 70125-73874
 # (374.0-394.0 s; late anchors of 2118, 273 and 1382 us). host_nanos = round(mHostTime * 125 / 3) (24 MHz ticks);
 # ref_offset_nanos = host_nanos - the robust local straight line (+-1 s) of host time on sample time over the whole run.
 sample,host_nanos,frames,rate_scalar,ref_offset_nanos

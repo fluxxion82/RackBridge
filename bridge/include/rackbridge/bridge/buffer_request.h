@@ -1,5 +1,5 @@
 #pragma once
-// M7 Task 15b: setting a device's IO buffer size (kAudioDevicePropertyBufferFrameSize, a per-process HAL setting) before
+// Setting a device's IO buffer size (kAudioDevicePropertyBufferFrameSize, a per-process HAL setting) before
 // the bridge opens it, through one injectable helper: its logic (the range check, the set, the read-back and their five
 // failure texts) is pure and tested (test_buffer_request.cpp); coreaudio_client.mm gives the HAL's BufferHal for a device
 // (deviceBufferHal) and the bridge's fake one from its device record. Main thread (the bridge's start); never real time.

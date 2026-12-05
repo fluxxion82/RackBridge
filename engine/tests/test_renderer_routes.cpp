@@ -1,4 +1,4 @@
-// M4 routes through the Renderer: golden timelines driven by synthetic ES-8 input buffers (design §3, §5, §10).
+// Routes through the Renderer: golden timelines driven by synthetic ES-8 input buffers.
 #include "doctest/doctest.h"
 #include "rackbridge/v01_shape.h"
 #include "rackbridge/es5.h"
@@ -191,7 +191,7 @@ TEST_CASE("routes timeline: calibrated semitones go through the voice's table, r
   CHECK(t.last(1) == doctest::Approx(tableAt(table, 76.0) + 0.98f * 0.05f));
 }
 
-TEST_CASE("routes timeline: on Linear a bound voice with nothing routed is the M2 level bit for bit, then routed") {
+TEST_CASE("routes timeline: on Linear a bound voice with nothing routed is the plain level bit for bit, then routed") {
   Timeline t;
   HardwareMap m = map();
   m.es8OutScale[1] = 1.013f;
@@ -227,8 +227,8 @@ TEST_CASE("routes timeline: on Linear a bound voice with nothing routed is the M
   CHECK(t.last(2) == doctest::Approx(linearPitch(note + 3.3 * 12.0 + 0.5) * 1.013f - 0.0071f));
 }
 
-TEST_CASE("routes timeline: with nothing reaching it a bound output is the M3 value bit for bit, saturated notes included") {
-  // Codex round 1 #6: an empty bank, and a bank whose only route faded out, write what no bank writes, for notes beyond
+TEST_CASE("routes timeline: with nothing reaching it a bound output is the plain value bit for bit, saturated notes included") {
+  // An empty bank, and a bank whose only route faded out, write what no bank writes, for notes beyond
   // Linear's range (192 and -72 clamp to +-1 FS before the trim) through a non-identity trim, and a CV slot's level.
   HardwareMap m = map();
   for (int i = 1; i <= 3; ++i) {
@@ -255,8 +255,8 @@ TEST_CASE("routes timeline: with nothing reaching it a bound output is the M3 va
   t.cycles(1);
   ref.cycles(1);
   for (int ch = 1; ch <= 3; ++ch) CHECK(t.rec[size_t(ch)] == ref.rec[size_t(ch)]);
-  CHECK(t.last(2) == 0.9f + 0.013f);                 // not 0.99 + 0.013: the clamp comes before the trim, as in M3
-  // A route on each, then switched off: once faded out, the M3 values again, bit for bit.
+  CHECK(t.last(2) == 0.9f + 0.013f);                 // not 0.99 + 0.013: the clamp comes before the trim, as without routes
+  // A route on each, then switched off: once faded out, the plain values again, bit for bit.
   b.routes[0] = route(1, RouteDest::VoicePitch, 1);
   b.routes[1] = route(2, RouteDest::VoicePitch, 2, 1, 1.f, 0.f);
   b.routes[1].mode = PitchMode::Raw;
@@ -276,7 +276,7 @@ TEST_CASE("routes timeline: with nothing reaching it a bound output is the M3 va
 }
 
 TEST_CASE("routes timeline: a held output's routes fade out over 10 ms; a raw level after that lands exactly") {
-  // Codex round 1 #10: the io core holds a calibrating voice's pitch output (IoCore::setOutputHeld) and acknowledges
+  // The io core holds a calibrating voice's pitch output (IoCore::setOutputHeld) and acknowledges
   // after the fade; the calibrating bank and the raw calibration level may then arrive in one cycle.
   Timeline t;
   const std::array<float, kTableNotes> table = doubledTable();
@@ -412,7 +412,7 @@ TEST_CASE("routes timeline: a bank adds only where its revision's lease holds th
   t.cycles(2);
   CHECK(t.last(1) == doctest::Approx(0.2));
   CHECK(t.last(2) == 0.f);
-  // A new grant that keeps out 1 (rev3 I2): the bank of grant 3 fades out over 10 ms, never drops in one sample, then
+  // A new grant that keeps out 1: the bank of grant 3 fades out over 10 ms, never drops in one sample, then
   // adds nothing until republished.
   t.r->applyNow(lease(5, 0b01, 4));
   t.cycles(2);
@@ -502,7 +502,7 @@ TEST_CASE("routes timeline: a route keeps its state across banks by its key; a c
   CHECK(t.at(2, 1792) == doctest::Approx(1.0 / 480.0).epsilon(0.01));   // a recall: faded in again from zero
 }
 
-TEST_CASE("routes timeline: an amount or offset edit ramps over 10 ms instead of stepping (M6, fable round 1 #2)") {
+TEST_CASE("routes timeline: an amount or offset edit ramps over 10 ms instead of stepping") {
   // A knob dragged at 30 Hz republishes the route with a new amount each time; the route keeps its key, so its state
   // carries, and the amount in force moves to the new one over kRouteFadeMs: no step on a pitch CV.
   Timeline t;
@@ -557,8 +557,8 @@ TEST_CASE("routes timeline: ES-8 out 7 carrying the ES-5 word never binds; dropI
   CHECK(t.r->routeClips(5) == 0);
 }
 
-TEST_CASE("routes timeline: a pitch level and a bank that disagree on the table write the M3 value, routed or not") {
-  // rev3 I1: the settings and the bank travel on different rings, so while a voice's calibration is switched on or off
+TEST_CASE("routes timeline: a pitch level and a bank that disagree on the table write the plain value, routed or not") {
+  // The settings and the bank travel on different rings, so while a voice's calibration is switched on or off
   // the level (raw: from the table) and the bank's useTable may disagree for a few cycles.
   const std::array<float, kTableNotes> table = doubledTable();
   HardwareMap m = map();
@@ -585,7 +585,7 @@ TEST_CASE("routes timeline: a pitch level and a bank that disagree on the table 
   t.cycles(2);
   ref.cycles(2);
   CHECK(t.last(1) == doctest::Approx(tableAt(table, 69.0 + 0.012)));
-  // The reverse: a Linear level while the bank is on the table: the M3 Linear level with its trim, from its first frame.
+  // The reverse: a Linear level while the bank is on the table: the plain Linear level with its trim, from its first frame.
   for (Timeline* x : {&t, &ref}) x->r->applyNow(pitch(5, 1, 69.0, nullptr));
   t.cycles(1);
   ref.cycles(1);
@@ -594,7 +594,7 @@ TEST_CASE("routes timeline: a pitch level and a bank that disagree on the table 
 }
 
 TEST_CASE("routes timeline: two voices swapping ports in one instance fade in on their new outputs") {
-  // Codex M1: the output fade restarts when the binding's kind or slot changes, not only its instance.
+  // the output fade restarts when the binding's kind or slot changes, not only its instance.
   Timeline t;
   RouteBank b;
   b.voices = 2;
@@ -616,12 +616,12 @@ TEST_CASE("routes timeline: two voices swapping ports in one instance fade in on
   t.r->applyNow(pitch(5, 1, 48.0, nullptr));
   t.cycles(2);
   CHECK(t.at(2, 512) == doctest::Approx(linearPitch(60.0 + 12.0 / 480.0)));   // voice 1's route fades in on out 2
-  CHECK(t.at(1, 512) == linearPitch(48.0));          // voice 2 on out 1: nothing routed, its M3 level
+  CHECK(t.at(1, 512) == linearPitch(48.0));          // voice 2 on out 1: nothing routed, its plain level
   CHECK(t.last(2) == doctest::Approx(linearPitch(72.0)));
 }
 
 TEST_CASE("routes timeline: a clip lights only the routes that add something") {
-  // rev3 M2: a route switched off, or whose input never arrived, reaches the clipped output but adds nothing.
+  // rev3 a route switched off, or whose input never arrived, reaches the clipped output but adds nothing.
   Timeline t;
   RouteBank b;
   b.cv[0].out = 4;                                   // slot 1 on ES-8 out 5, 0..5 V
@@ -643,7 +643,7 @@ TEST_CASE("routes timeline: a clip lights only the routes that add something") {
 }
 
 TEST_CASE("routes timeline: a non-finite input sample counts as 0 V for the routes") {
-  // rev3 M3: a NaN never reaches the quantizer's held note, an infinity never the sum.
+  // rev3 a NaN never reaches the quantizer's held note, an infinity never the sum.
   Timeline t;
   RouteBank b;
   b.voices = 1;
@@ -668,8 +668,8 @@ TEST_CASE("routes timeline: a non-finite input sample counts as 0 V for the rout
 }
 
 TEST_CASE("routes timeline: a stale binding yields to the new grant's commands on its output") {
-  // Codex fix C1: a re-grant keeps out 1 but turns it from a Mixer into the run line of the same instance's clock.
-  // Its ClockPorts and running transport arrive before the empty bank: the run gate is written (M3) from its first
+  // A re-grant keeps out 1 but turns it from a Mixer into the run line of the same instance's clock.
+  // Its ClockPorts and running transport arrive before the empty bank: the run gate is written from its first
   // frame, the stale Mixer sum is dropped (the kind changed), and the output is bit for bit the run gate of a bankless
   // renderer.
   Timeline t, ref;
@@ -717,7 +717,7 @@ TEST_CASE("routes timeline: a stale binding yields to the new grant's commands o
   ref.cycles(1);
   CHECK(std::equal(t.rec[0].begin() + 512, t.rec[0].end(), ref.rec[0].begin() + 512));
 
-  // Without a command of the new grant the stale Mixer fades out, then writes the output's M3 level.
+  // Without a command of the new grant the stale Mixer fades out, then writes the output's plain level.
   Timeline u;
   u.in[0] = [](int64_t) { return 1.0; };
   u.r->applyNow(lease(5, 0b1, 3));
@@ -727,7 +727,7 @@ TEST_CASE("routes timeline: a stale binding yields to the new grant's commands o
   u.cycles(2);
   CHECK(u.at(1, 512) == doctest::Approx(0.1 * (1.0 - 1.0 / 480.0)));
   CHECK(u.at(1, 512 + kFade - 1) == 0.f);
-  u.r->applyNow(cv(5, 1, 0.3f, 0, 4));               // the new grant's level on it: written as M3
+  u.r->applyNow(cv(5, 1, 0.3f, 0, 4));               // the new grant's level on it: written as without routes
   u.cycles(1);
   CHECK(u.last(1) == 0.3f);
 
@@ -756,23 +756,23 @@ TEST_CASE("routes timeline: a stale binding yields to the new grant's commands o
   pref.cycles(2);
   CHECK(p.at(1, 512) == doctest::Approx(linearPitch(48.0 + 12.0 * (1.0 - 1.0 / 480.0))));
   CHECK(p.at(1, 512 + kFade / 2 - 1) == doctest::Approx(linearPitch(54.0)));
-  CHECK(std::equal(p.rec[0].begin() + 512 + kFade, p.rec[0].end(), pref.rec[0].begin() + 512 + kFade));   // then M3
+  CHECK(std::equal(p.rec[0].begin() + 512 + kFade, p.rec[0].end(), pref.rec[0].begin() + 512 + kFade));   // then the plain level
 }
 
 TEST_CASE("routes timeline: a stale Mixer yields only to a level set after its bank's grant") {
-  // Codex fix E1. A stale Mixer binding: its bank (revision B) was built under an older grant of the lease that still
+  // . A stale Mixer binding: its bank (revision B) was built under an older grant of the lease that still
   // holds the output (revision G > B). The output's level carries the revision L of the command that last set it (0 once
   // cleared). The level counts as the new grant's only when L > B: set by a command of a grant after the bank's (G
   // itself, or an earlier re-grant that kept the port while the bank stayed stale); any other level is a leftover.
   //   sequence                                         L vs B, G   stale Mixer writes
   //   level (rev 1), Mixer bank rev 2, re-grant 3      1 < 2       its sum fading to 0 over 10 ms, then 0 (not 0.3)
   //   level then re-grant (level rev 2 = bank rev 2)   2 = 2       the same: a leftover of the bank's own grant
-  //   re-grant 3, then a level of grant 3              3 > 2       that level at once, as M3 (the sum is dropped)
+  //   re-grant 3, then a level of grant 3              3 > 2       that level at once, as without routes (the sum is dropped)
   //   two re-grants (3, 4), no level                   1 < 2       one uninterrupted fade to 0, then 0
   //   re-grant 3, level of grant 3, re-grant 4         3 > 2       the level throughout, bit for bit (no jump at 4)
   //   same kind: republished as a Mixer under G        not stale   fades back in from where the fade left it
-  //   kind change: republished as another kind        new binding the new kind fades in on top of the level (M3 base)
-  //   nothing routed (no bank, an empty bank)          unbound     the M3 value, bit for bit
+  //   kind change: republished as another kind        new binding the new kind fades in on top of the level (base)
+  //   nothing routed (no bank, an empty bank)          unbound     the plain value, bit for bit
   Timeline t, ref;   // ref: the same commands, never a bank
   t.in[0] = [](int64_t) { return 1.0; };
   RouteBank b;
@@ -866,7 +866,7 @@ TEST_CASE("routes timeline: a SetRoutes is never queued and changes nothing when
 }
 
 namespace {
-Command gatePorts(uint32_t id, uint16_t mask, uint32_t revision) {   // phase D fixes E: a grant's gate identity
+Command gatePorts(uint32_t id, uint16_t mask, uint32_t revision) {   // A grant's gate identity
   Command c;
   c.type = CommandType::SetGatePorts;
   c.instanceId = id;
@@ -876,8 +876,8 @@ Command gatePorts(uint32_t id, uint16_t mask, uint32_t revision) {   // phase D 
 }
 }  // namespace
 
-TEST_CASE("phase D fixes F (Codex fixD5 #1): a cut's gate-low through a stale Mixer or Aux bank is the new grant's: the bank yields at once") {
-  // Codex's sequence: a revision-3 bank drives out 1 at 5 V (a Mixer output, or voice 1's Aux); a shrink (revision 4) and
+TEST_CASE("a cut's gate-low through a stale Mixer or Aux bank is the new grant's: the bank yields at once") {
+  // Sequence: a revision-3 bank drives out 1 at 5 V (a Mixer output, or voice 1's Aux); a shrink (revision 4) and
   // a grant making out 1 a voice gate (revision 5) drain before the bank is republished; then the instance is cut (or
   // silenced). The cleanup's low is the ordinary gate-low of grant 5: it records revision 5, so the stale bank yields
   // (before: the level was written without a revision and the sum faded from 4.99 V over 10 ms).
@@ -915,7 +915,7 @@ TEST_CASE("phase D fixes F (Codex fixD5 #1): a cut's gate-low through a stale Mi
   }
 }
 
-TEST_CASE("phase D fixes F (Codex fixD5 #2): with overlapping leases the cleanup leaves the earlier holder's port; the low is owed until its shrink") {
+TEST_CASE("with overlapping leases the cleanup leaves the earlier holder's port; the low is owed until its shrink") {
   // A (5) holds out 2 under revision 3 at 5 V. B's (6) grant making out 2 its gate drains before A's shrink: the leases
   // overlap and every B gate command on out 2 is fenced. B's cut or Silence does exactly what such a command may: nothing
   // on out 2 (A's 5 V, A the owner). Once A's shrink drains (out 2 cleared to 0), the low B owes under its grant applies:
@@ -951,7 +951,7 @@ TEST_CASE("phase D fixes F (Codex fixD5 #2): with overlapping leases the cleanup
   }
 }
 
-TEST_CASE("phase D fixes F (self-review): a retriggered rise does not fire on a port another instance's overlapping lease now holds") {
+TEST_CASE("a retriggered rise does not fire on a port another instance's overlapping lease now holds") {
   // B (6) retriggers its gate on out 2 (low now, high 1 ms later); before the rise, A's (5) grant over out 2 drains while
   // B's lease still holds it: overlapping leases fence both. An ordinary B gate-on would be fenced; so is the rise.
   Timeline t;
@@ -974,7 +974,7 @@ TEST_CASE("phase D fixes F (self-review): a retriggered rise does not fire on a 
   CHECK(t.r->levelOwnerOf(1) == 6u);
 }
 
-TEST_CASE("phase D fixes G (Codex fixD6): a retirement opens the fence: owed lows settle at once, and a fresh note is never cut by an old debt") {
+TEST_CASE("a retirement opens the fence: owed lows settle at once, and a fresh note is never cut by an old debt") {
   // B (6) holds out 2 high; A's (5) grant over out 2 overlaps; B's Silence (or cut) owes the low. Retiring A removes its
   // lease: the low applies then (before: out 2 stayed at 5 V). B's fresh gate-on afterwards sounds, and a later unrelated
   // grant (C, 7) cuts nothing (the debt died with the low, and would die with any accepted gate command of B on out 2).
@@ -1008,7 +1008,7 @@ TEST_CASE("phase D fixes G (Codex fixD6): a retirement opens the fence: owed low
   }
 }
 
-TEST_CASE("phase D fixes G: a restart (reset) ends every debt; an accepted command of the debtor makes its debt obsolete") {
+TEST_CASE("a restart (reset) ends every debt; an accepted command of the debtor makes its debt obsolete") {
   Timeline t;
   t.r->applyNow(gatePorts(6, 0b10, 1));
   t.r->applyNow(lease(6, 0b10, 1));

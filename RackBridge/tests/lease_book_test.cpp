@@ -18,7 +18,7 @@ PortId out(int i) { return {V01Port::Es8Out, uint8_t(i)}; }
 PortId gate(int i) { return {V01Port::Es5Gate, uint8_t(i)}; }
 constexpr uint32_t kGen = 3;
 
-// M7: the state names its ports; the wants resolve them. v0.1's sixteen ports, by name, header-only for this test (the
+// The state names its ports; the wants resolve them. v0.1's sixteen ports, by name, header-only for this test (the
 // plug-in's resolver is the bridge's studio table).
 struct TestPorts final : rackbridge::PortResolver {
   std::optional<PortId> output(const std::string& name, std::string* why) const override {
@@ -52,10 +52,10 @@ TEST_CASE("lease book: a complete pass is current once the renderer reports its 
   CHECK_FALSE(b.shrinkFor(w, kGen).has_value());        // no lease yet: nothing to shrink
   b.applied(w, w);
   CHECK(b.grantDue(kGen));
-  b.granted(w, kGen, 2);                                 // mClaimRevision starts at 1 (Task 13): the first grant is 2
+  b.granted(w, kGen, 2);                                 // mClaimRevision starts at 1: the first grant is 2
   CHECK_FALSE(b.current(w, kGen, 1));                    // the renderer still reports the previous revision
   CHECK(b.current(w, kGen, 2));
-  CHECK(LeaseBook::maskOf(w) == (rackbridge::PortSet::of(0) | rackbridge::PortSet::of(8)));   // M7: a PortSet
+  CHECK(LeaseBook::maskOf(w) == (rackbridge::PortSet::of(0) | rackbridge::PortSet::of(8)));   // A PortSet
   CHECK_FALSE(b.shrinkFor(w, kGen).has_value());        // the same wants again: nothing leaves ...
   CHECK_FALSE(b.grantDue(kGen));                         // ... and no grant is due
 }
@@ -131,11 +131,11 @@ TEST_CASE("lease book: a shrink compares (signal, port) pairs, not ports: two si
 }
 
 TEST_CASE("lease book: muting a voice for calibration (the fence) is a grant of its own, current only once reported") {
-  // M3: the calibrating voice is part of the grant (RackBridge::CalibrationFence). The same ports with another fence
+  // The calibrating voice is part of the grant (RackBridge::CalibrationFence). The same ports with another fence
   // is a new revision, so the renderer fences every command built before the mute (or before its end).
   LeaseBook b;
   const std::vector<Held> w = {{"pitch1", out(1)}, {"gate1", gate(1)}};
-  uint32_t rev = pass(b, w, w, kGen, 1);            // the M2 grant: revision 2, no fence
+  uint32_t rev = pass(b, w, w, kGen, 1);            // the first grant: revision 2, no fence
   CHECK(b.current(w, kGen, rev));
   CHECK_FALSE(b.current(w, kGen, rev, 1));          // a publication under the mute waits for its own grant
   CHECK_FALSE(b.shrinkFor(w, kGen).has_value());    // the same ports: nothing to shrink ...
@@ -193,7 +193,7 @@ TEST_CASE("wants: a port wanted twice fails the later signal; the test level is 
   CHECK(wantedPorts(s, kPorts, 3).errors == w.errors);
 }
 
-TEST_CASE("wants (M4): the Mixer role claims its outputs as mix<n>; the trim run's reference comes last") {
+TEST_CASE("wants: the Mixer role claims its outputs as mix<n>; the trim run's reference comes last") {
   InstanceState s;
   s.role = Role::Mixer;
   s.mixer.outputPorts[0] = "es8.out1";
@@ -208,7 +208,7 @@ TEST_CASE("wants (M4): the Mixer role claims its outputs as mix<n>; the trim run
   CHECK(wantedPorts(s, kPorts, 0, 9).ports == std::vector<Held>{{"mix1", out(1)}, {"mix7", out(7)}});   // out of range: none
 }
 
-TEST_CASE("wants (M5): each active voice's Aux port after its gate; an ES-5 gate is refused") {
+TEST_CASE("wants: each active voice's Aux port after its gate; an ES-5 gate is refused") {
   InstanceState s;
   s.role = Role::Voice;
   s.voice.voices = 3;
@@ -225,7 +225,7 @@ TEST_CASE("wants (M5): each active voice's Aux port after its gate; an ES-5 gate
   CHECK(wantedPorts(s, kPorts, 0).ports.empty());
 }
 
-TEST_CASE("voicePortsDiffer (M4): the trim run's reference claim is not a voice port") {
+TEST_CASE("voicePortsDiffer: the trim run's reference claim is not a voice port") {
   const std::vector<Held> voice = {{"pitch1", out(1)}, {"gate1", gate(1)}};
   std::vector<Held> withReference = voice;
   withReference.push_back({"reference", out(2)});
@@ -233,10 +233,10 @@ TEST_CASE("voicePortsDiffer (M4): the trim run's reference claim is not a voice 
   CHECK(LeaseBook::voicePortsDiffer(voice, {{"pitch1", out(1)}, {"mix2", out(2)}}));
 }
 
-TEST_CASE("wants (M7): a name the studio cannot resolve is an error, not a claim, and the state keeps it") {
+TEST_CASE("wants: a name the studio cannot resolve is an error, not a claim, and the state keeps it") {
   InstanceState s;
   s.role = Role::Voice;
-  s.voice.slots[0].pitchPort = "es3.out2";               // a module this studio does not have (design §6.3)
+  s.voice.slots[0].pitchPort = "es3.out2";               // a module this studio does not have
   s.voice.slots[0].gatePort = gateName(1);
   const Wants w = wantedPorts(s, kPorts, 0);
   CHECK(w.ports == std::vector<Held>{{"gate1", gate(1)}});
@@ -244,13 +244,13 @@ TEST_CASE("wants (M7): a name the studio cannot resolve is an error, not a claim
   CHECK(s.voice.slots[0].pitchPort == "es3.out2");
   s.role = Role::Mixer;
   s.mixer.outputPorts[2] = "es3-2.out4";
-  s.mixer.outputPorts[3] = gateName(2);                   // a Mixer output carries a level (M7: "mix" is continuous)
+  s.mixer.outputPorts[3] = gateName(2);                   // a Mixer output carries a level ("mix" is continuous)
   const Wants m = wantedPorts(s, kPorts, 0);
   CHECK(m.ports.empty());
   CHECK(m.errors == Errors{{"mix3", "es3-2.out4 — not in this studio"}, {"mix4", "needs an ES-8 output"}});
 }
 
-TEST_CASE("phase D fixes E: the gate identity a grant publishes: the ports its current role uses as gates") {
+TEST_CASE("the gate identity a grant publishes: the ports its current role uses as gates") {
   // SetGatePorts (command.h) carries, with the grant's revision, the ports whose signal is a voice gate: every discard
   // cleanup lowers them (Renderer::silenceInstance), whatever they held before (a CV level the new role made a gate).
   const std::vector<Held> held{{"pitch1", rackbridge::PortId(0)}, {"gate1", rackbridge::PortId(1)}, {"velocity", rackbridge::PortId(2)},

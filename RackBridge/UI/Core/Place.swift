@@ -1,6 +1,6 @@
 import Foundation
 
-/// Where the editor is (docs/plans/2026-11-13-instance-and-rack.md §4.1). Two levels: the instance (its role page, and
+/// Where the editor is. Two levels: the instance (its role page, and
 /// for a Voice the calibration page of one voice and the calibration tables) and the rack (shared by every instance in
 /// the process: the overview, one jack's detail, Edit setup, Audio and timing, Diagnostics). `EditorCore` owns the place;
 /// only `go`, `setRole` and `settle` change it.
@@ -58,7 +58,7 @@ enum Place: Hashable {
     }
   }
 
-  /// Edit setup, whatever its focus: Return applies the setup only there (design §2.3).
+  /// Edit setup, whatever its focus: Return applies the setup only there.
   var isSetup: Bool {
     if case .setup = self { return true }
     return false
@@ -116,7 +116,7 @@ enum Place: Hashable {
   /// gives.
   static let labelWidth: Double = 150
 
-  /// Phase E: the place by its path ("Rack › Edit setup › Audio interface"), as texts name places (design §2.3): a
+  /// The place by its path ("Rack › Edit setup › Audio interface"), as texts name places: a
   /// notice's Show says where it leads in its tooltip and its accessibility label.
   var path: String {
     switch self {
@@ -139,7 +139,7 @@ enum Place: Hashable {
     }
   }
 
-  /// Phase E (design §4.2: "Pressing Show on the page it points to scrolls to the row"): the row a Show for `to` brings
+  /// The row a Show for `to` brings
   /// into view without leaving this place, when `to` is this same page (Edit setup or Audio and timing, whatever either
   /// focus) with a focus; nil when Show goes through `go`. Scrolling in place keeps the page (no flush, no rebuild).
   func rowInPlace(for to: Place) -> String? {
@@ -151,7 +151,7 @@ enum Place: Hashable {
   }
 }
 
-/// A row of Edit setup a place brings into view and marks (instance-and-rack §4.2; phase E's notices' Show: the offline
+/// A row of Edit setup a place brings into view and marks (a notice's Show: the offline
 /// notice at the Audio interface, the sample-rate notice at Live plays on, the refused notice at the refused setup's
 /// reason, over Start from a working setup).
 enum SetupFocus: Hashable {
@@ -178,7 +178,7 @@ enum SetupFocus: Hashable {
   }
 }
 
-/// A row of Audio and timing a place brings into view and marks: Playing now's interfaces (phase E: the stopped notice),
+/// A row of Audio and timing a place brings into view and marks: Playing now's interfaces (the stopped notice),
 /// its timing trim, the inputs; an interface's block under Part of the setup (Edit setup's "custom: timing trim, buffer"
 /// mark).
 enum AudioFocus: Hashable {

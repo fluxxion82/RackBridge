@@ -1,4 +1,4 @@
-// M7 Task 23: bridge_cli's studio for one run (--device, --live-device) and its timing line (--status), cli_run.h.
+// bridge_cli's studio for one run (--device, --live-device) and its timing line (--status), cli_run.h.
 #include "doctest/doctest.h"
 #include "nlohmann/json.hpp"
 #include "rackbridge/bridge/cli_run.h"
@@ -51,7 +51,7 @@ const char* kTopologyARun = R"({
 
 }  // namespace
 
-TEST_CASE("bridge_cli run (Task 23): --device renames the instances' device record; its trim and buffer go, Live's device stays") {
+TEST_CASE("bridge_cli run: --device renames the instances' device record; its trim and buffer go, Live's device stays") {
   StudioConfig c = parsedRun(kTopologyARun);
   REQUIRE(c.deviceTrimMs.count("dev1") == 1);
   REQUIRE(c.deviceBufferFrames.count("dev1") == 1);
@@ -74,7 +74,7 @@ TEST_CASE("bridge_cli run (Task 23): --device renames the instances' device reco
   CHECK(notes[0].find("'ES-8' -> 'ES-8 + Clarett'") != std::string::npos);
 }
 
-TEST_CASE("bridge_cli run (Task 22/23 fixes): the same name (any case) is found by name: its UID cleared, its trim and buffer go") {
+TEST_CASE("bridge_cli run: the same name (any case) is found by name: its UID cleared, its trim and buffer go") {
   // resolveStudioDevice (bridge.mm) never falls back from a stored UID to the name: a unit of that name other than the
   // recorded one would read "not connected". A name given explicitly decides, exactly as a new name does.
   StudioConfig c = parsedRun(kTopologyARun);
@@ -120,7 +120,7 @@ struct FailingOps {
 
 }  // namespace
 
-TEST_CASE("bridge_cli run (Task 22/23 fixes): a scratch config that fails at any write step is refused and removed") {
+TEST_CASE("bridge_cli run: a scratch config that fails at any write step is refused and removed") {
   const StudioConfig c = parsedRun(kTopologyARun);
   for (const char* step : {"open", "write", "flush", "close"}) {
     CAPTURE(step);
@@ -141,7 +141,7 @@ TEST_CASE("bridge_cli run (Task 22/23 fixes): a scratch config that fails at any
   std::filesystem::remove_all(*dir);
 }
 
-TEST_CASE("bridge_cli run (Task 23): --live-device sets Live's record by name, its channel kept; the migrated studio gets foreign") {
+TEST_CASE("bridge_cli run: --live-device sets Live's record by name, its channel kept; the migrated studio gets foreign") {
   StudioConfig c = parsedRun(kClarett);
   REQUIRE(c.origin == StudioOrigin::Migrated);
   REQUIRE(c.studio.liveDevice.name == "Clarett 8Pre");
@@ -164,7 +164,7 @@ TEST_CASE("bridge_cli run (Task 23): --live-device sets Live's record by name, i
   CHECK(t.deviceTrimMs.at("dev1") == doctest::Approx(-0.45));
 }
 
-TEST_CASE("bridge_cli run (Task 23): refusals leave the config as it was") {
+TEST_CASE("bridge_cli run: refusals leave the config as it was") {
   StudioConfig c = parsedRun(kTopologyARun);
   const std::string before = toJson(c);
   cli::RunOverrides empty;
@@ -189,7 +189,7 @@ TEST_CASE("bridge_cli run (Task 23): refusals leave the config as it was") {
   CHECK(toJson(r) == rb);
 }
 
-TEST_CASE("bridge_cli run (Task 23): the scratch config.json is v3 without v2 keys and reads back with the overrides") {
+TEST_CASE("bridge_cli run: the scratch config.json is v3 without v2 keys and reads back with the overrides") {
   const auto user = runDir();
   {
     std::ofstream f(user / "config.json", std::ios::binary);
@@ -204,7 +204,7 @@ TEST_CASE("bridge_cli run (Task 23): the scratch config.json is v3 without v2 ke
   const auto dir = cli::writeRunConfig(c, err);
   REQUIRE_MESSAGE(dir.has_value(), err);
   const json written = json::parse(readAll(*dir / "config.json"));
-  CHECK(written["version"] == 4);   // Phase H: the wiring recorded
+  CHECK(written["version"] == 4);   // The wiring recorded
   for (const char* key : {"deviceName", "es8OutDeviceChannels", "es8InDeviceChannels", "es5Enabled", "es8OutScale", "es8OutOffset"}) {
     CAPTURE(key);
     CHECK_FALSE(written.contains(key));
@@ -224,14 +224,14 @@ TEST_CASE("bridge_cli run (Task 23): the scratch config.json is v3 without v2 ke
   std::filesystem::remove_all(user);
 }
 
-TEST_CASE("bridge_cli run (Task 23): loadForRun writes nothing: no file reads the first-run setup, a broken one is refused") {
+TEST_CASE("bridge_cli run: loadForRun writes nothing: no file reads the first-run setup, a broken one is refused") {
   const auto empty = runDir();
   StudioConfig c;
   c.trimMs = 3.0;
   std::string err;
   CHECK(cli::loadForRun(empty, c, err) == 0);
   CHECK(c.trimMs == 0.0);
-  CHECK(c.studio.devices.empty());   // Phase G: as the bridge would write it at its first start, empty
+  CHECK(c.studio.devices.empty());   // As the bridge would write it at its first start, empty
   CHECK(c.origin == StudioOrigin::Explicit);
   CHECK(std::filesystem::is_empty(empty));
   const auto broken = runDir();
@@ -273,7 +273,7 @@ std::filesystem::path readOnlyRunDir(const char* text) {
 
 }  // namespace
 
-TEST_CASE("bridge_cli run (Task 22/23 fixes): the file's bytes parsed with no directory at all") {
+TEST_CASE("bridge_cli run: the file's bytes parsed with no directory at all") {
   StudioConfig c;
   std::string err;
   CHECK(cli::runConfigFromText(kRunMalformed, "config.json", c, err) == 1);
@@ -290,7 +290,7 @@ TEST_CASE("bridge_cli run (Task 22/23 fixes): the file's bytes parsed with no di
   CHECK(cli::applyRunOverrides(c, o).find("config.json's studio is refused (") == 0);
 }
 
-TEST_CASE("bridge_cli run (Task 22/23 fixes): loadForRun in a read-only config directory: every case answers, nothing changes") {
+TEST_CASE("bridge_cli run: loadForRun in a read-only config directory: every case answers, nothing changes") {
   StudioConfig c;
   std::string err;
   const auto missing = readOnlyRunDir(nullptr);
@@ -325,7 +325,7 @@ TEST_CASE("bridge_cli run (Task 22/23 fixes): loadForRun in a read-only config d
   }
 }
 
-TEST_CASE("bridge_cli --status (Task 23): the live line names foreign, Live's device, commonDelay, blocks, residuals, notices") {
+TEST_CASE("bridge_cli --status: the live line names foreign, Live's device, commonDelay, blocks, residuals, notices") {
   BridgeStatus st;
   CHECK(cli::liveStatusLine(st) ==
         "  live: foreign=no liveDevice='' commonDelayMs=0.000 liveBlocksHeld=0 residuals=[] deviceNotices=[]");

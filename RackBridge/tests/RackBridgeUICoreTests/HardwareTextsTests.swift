@@ -2,7 +2,7 @@ import XCTest
 @testable import RackBridgeUICore
 
 /// Hardware page 0.2.1 (step 1): the info texts are constants, one per section that has an info button, each short (at
-/// most three sentences); since the review in Live they open inline under their title.
+/// most three sentences); they open inline under their title.
 final class HardwareTextsTests: XCTestCase {
   /// Sentences: each ends with ".", "?" or "!" followed by a space or the end ("±5.33" or "Settings › Audio" do not end one).
   func sentences(_ text: String) -> Int {
@@ -42,7 +42,7 @@ final class HardwareTextsTests: XCTestCase {
                   "the line beside the greyed field is the info text's last sentence")
     XCTAssertEqual(HardwareInfo.timingTrimNoEffect, "It has no effect while Live plays on this interface (the timing trim under Playing now still applies).")
     XCTAssertTrue(HardwareInfo.timingTrim.contains("on top of the timing trim under Playing now"),
-                  "review round 1: the bridge adds the process-wide trim to an interface's own")
+                  "the bridge adds the process-wide trim to an interface's own")
     XCTAssertEqual(HardwareInfo.advanced, "Rarely needed: the channel of Live's main output when it is not the interface's "
                    + "first. Timing trims and buffers are in Rack › Audio and timing.")
     XCTAssertEqual(sentences(HardwareInfo.timingTrimNoEffect), 1)
@@ -90,7 +90,7 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(HardwareDraft.decode(a.json()).guessed, ["es8"])
   }
 
-  /// Phase H: an ES-6's channels are a guess too (its lightpipe output goes into an ADAT input), and an ES-3 or ES-6 on an
+  /// An ES-6's channels are a guess too (its lightpipe output goes into an ADAT input), and an ES-3 or ES-6 on an
   /// ES-8 on USB gets the ES-8's likely ADAT channels; edited, each is stated plainly.
   func testEs6AndEs8AdatGuessLines() {
     var d = HardwareDraft()
@@ -123,7 +123,7 @@ final class HardwareTextsTests: XCTestCase {
                     + "manual lists them)."], "moved by Connected to: a guess again")
   }
 
-  /// Phase H: the lines under a module's fields in its Edit form, after the sentence of what it uses: the channel captions
+  /// The lines under a module's fields in its Edit form, after the sentence of what it uses: the channel captions
   /// of a base module (not a generic interface: its own form), the pair line of an ES-5 on an ES-8 or ES-3, the data line
   /// of one on an ES-9; nothing for an expander.
   func testFormCaptions() {
@@ -145,7 +145,7 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(captions("generic"), [])
   }
 
-  /// Phase H: the lines under Connected to: "if it has one" for an interface's own ADAT port (RackBridge cannot see one),
+  /// The lines under Connected to: "if it has one" for an interface's own ADAT port (RackBridge cannot see one),
   /// the migration's request to confirm; none for an ES-8's port or a header. An ES-6's form also has its channel lines.
   func testConnectionCaptions() {
     var c = HardwareDraft()
@@ -177,7 +177,7 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertFalse(HardwareText.detectedDevicesLine.lowercased().contains("studio"))
   }
 
-  /// Step 2: the page's names, as the plan words them.
+  /// The page's names, as the plan words them.
   func testThePagesNames() {
     XCTAssertEqual(HardwareTitle.audioInterface, "Audio interface")
     XCTAssertEqual(HardwareTitle.livePlaysOn, "Live plays on")
@@ -194,20 +194,20 @@ final class HardwareTextsTests: XCTestCase {
                    + "change the hardware in Rack › Edit setup.")
   }
 
-  /// The owner's review: plain wording, "setup" not "studio", in every text the page shows (its own lines, recovery
+  /// Plain wording, "setup" not "studio", in every text the page shows (its own lines, recovery
   /// sections, popovers, names) and the busy line of Apply.
   func testThePageSaysSetupNotStudio() {
     XCTAssertEqual(HardwareText.moved, "Another RackBridge applied a setup since you started editing. Applying your unapplied "
                    + "setup changes later replaces the modules and interfaces it applied.")
     XCTAssertEqual(RackBar.keep, "Continue with my changes")
     XCTAssertEqual(RackBar.useApplied, "Use the applied setup")
-    // The recovery is true with and without config.v2.json (Phase G: a new draft, empty without it), said in plain sight.
+    // The recovery is true with and without config.v2.json (a new draft, empty without it), said in plain sight.
     XCTAssertEqual(HardwareText.recover, "Start a new draft")
     XCTAssertEqual(HardwareText.recoverLine, "Uses your settings from before 0.2.0 if they were kept; otherwise the draft starts "
                    + "empty. Nothing is applied until Apply setup.")
     XCTAssertFalse(HardwareText.unreadableHint.contains("earlier settings"))
     XCTAssertEqual(HardwareText.refused("modules[3]: unknown type 'esx8md'"), "config.json: setup refused: modules[3]: unknown type 'esx8md'")
-    // Instance and Rack, phase A: the engine's reason as written, but for the page name it ends with.
+    // The engine's reason as written, but for the page name it ends with.
     XCTAssertEqual(HardwareText.refused("ES-8 over USB … (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels"),
                    "config.json: setup refused: ES-8 over USB … (outs 11–18, ins 13–16): in Rack › Edit setup, use the ES-8's USB channels")
     XCTAssertEqual(EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false).busyText,
@@ -227,7 +227,7 @@ final class HardwareTextsTests: XCTestCase {
   func testDiagnosticsAreShownInPlainWords() {
     XCTAssertEqual(StatusText.plain("config.json: studio refused: device output 1 is mapped twice", refused: "device output 1 is mapped twice"),
                    "config.json: setup refused: device output 1 is mapped twice")
-    XCTAssertEqual(StatusText.plain("config: the studio has no device"), "no audio interface chosen yet", "Phase G: a new install")
+    XCTAssertEqual(StatusText.plain("config: the studio has no device"), "no audio interface chosen yet", "a new install")
     XCTAssertEqual(StatusText.plain("draftFromMigrated: the studio is not refused"), "draftFromMigrated: the setup is not refused")
     XCTAssertEqual(StatusText.plain("setOutputTrim: es9.out1 is not a level output of this studio"),
                    "setOutputTrim: es9.out1 is not a level output of this setup")

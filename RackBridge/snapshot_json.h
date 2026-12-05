@@ -25,13 +25,13 @@ struct SnapshotData {
     std::string role;
     std::string signal;
   };
-  // M7 (schema 7, Decision 37): one entry of studio.ports, in ordinal order (the table's outputs, then its inputs).
+  // Schema 7: one entry of studio.ports, in ordinal order (the table's outputs, then its inputs).
   struct Port {
     std::string name, label;               // "es3.out2", "ES-3 out 2"
     std::string kind;                      // "level", "gate", "cv12", "input"
     std::string module, device;            // "es3", "dev1"
     int channel{0};                        // 1-based device channel; 0 for gates, Cv12 outputs and unmapped ports
-    std::optional<double> voltsFs;         // Decision 56: level outputs and inputs (TableOutput/TableInput::voltsFs); null
+    std::optional<double> voltsFs;         // Level outputs and inputs (TableOutput/TableInput::voltsFs); null
                                            // for gate and Cv12 ports
     bool verified{true};                   // its module type's ModuleTypeInfo::verified
     bool available{true};
@@ -44,14 +44,14 @@ struct SnapshotData {
     std::vector<StudioDevice> devices;
     std::vector<Port> ports;
     std::vector<std::pair<std::string, std::string>> unresolved;   // this instance's references: name -> reason (an object)
-    // The refused studio's recovery draft (Task 18 fills it; null until then), embedded as an object:
-    // {"studio": studioJson(draft.studio), "outputTrims": {port: {scale, offset}}} (Codex item 87: the trims travel with it).
+    // The refused studio's recovery draft (null until the page asks), embedded as an object:
+    // {"studio": studioJson(draft.studio), "outputTrims": {port: {scale, offset}}}.
     std::optional<std::string> recovery;
     std::string refused;                   // StudioConfig::studioRefused; "" is written as null
-    std::optional<std::pair<uint32_t, std::string>> check;   // checkStudio's {serial, error ("" = valid)}; null until Task 18
+    std::optional<std::pair<uint32_t, std::string>> check;   // checkStudio's {serial, error ("" = valid)}; null until
   };
   struct Live { std::string uid, name; int channel{1}; };   // "liveDevice": config.studio.liveDevice
-  // A CoreAudio device; Phase H: its channels' names (bridge::DeviceInfo::channelNames, inputChannelNames).
+  // A CoreAudio device; its channels' names (bridge::DeviceInfo::channelNames, inputChannelNames).
   struct Detected {
     std::string uid, name;
     uint32_t outputs{0}, inputs{0};
@@ -64,8 +64,8 @@ struct SnapshotData {
     std::string label;
     std::string reason;
   };
-  // A route (schema 4, M4) as the instance state keeps it, with the state's stable names (config.h): source
-  // "es8.in1".."es8.in4" and (schema 5, M5) "lfo1", "lfo2", "env1", "env2"; dest "pitch", "fine", "aux" (schema 5),
+  // A route (schema 4) as the instance state keeps it, with the state's stable names (config.h): source
+  // "es8.in1".."es8.in4" and (schema 5) "lfo1", "lfo2", "env1", "env2"; dest "pitch", "fine", "aux" (schema 5),
   // "cvLevel", "mixer"; mode "calibrated" or "raw".
   struct Route {
     int id{0};
@@ -76,10 +76,10 @@ struct SnapshotData {
     bool quantize{false};
     bool on{true};
     double amount{1.0};
-    double offset{0.0};                        // in the destination's unit (design §3)
+    double offset{0.0};                        // in the destination's unit
     double slewMs{0.0};
   };
-  // A role's generators (schema 5, M5 design §4, §5), with the state's keys and names (config.cpp modJson): phase in
+  // A role's generators (schema 5), with the state's keys and names (config.cpp modJson): phase in
   // degrees, width and sustain in percent.
   struct Lfo {
     std::string shape{"sine"};                 // lfoShapeName()
@@ -98,7 +98,7 @@ struct SnapshotData {
     double attackMs{10.0}, decayMs{300.0}, releaseMs{300.0};
     double sustain{70.0};
     double curve{0.0};
-    int input{1};                              // ES-8 in 1..4 (es8.in<n>'s n), else 0 (Codex item 89)
+    int input{1};                              // ES-8 in 1..4 (es8.in<n>'s n), else 0
     std::string inputPort;                     // schema 7: EnvSettings::inputPort by name; "" is written as null
     double thresholdV{1.0};
     std::string division{"1/4"};
@@ -122,7 +122,7 @@ struct SnapshotData {
       std::optional<std::string> pitchPort, gatePort;
       std::string table;
       std::optional<std::string> tableOutput;
-      double tableVoltsFs{10};                 // schema 7: the table's sidecar voltsFs (Task 17a fills it; 10 until then)
+      double tableVoltsFs{10};                 // schema 7: the table's sidecar voltsFs (10 until the sidecar says otherwise)
       std::optional<std::string> auxPort;
     };
     struct Voice {    // instance.voice
@@ -171,15 +171,15 @@ struct SnapshotData {
     bool restartRequested{false};
     uint32_t rewinds{0};
     uint64_t registryRevision{0};          // PortRegistry::revision(): the plug-in re-tries failed claims when it moves
-    // M7 Task 15a (additively in schema 6; Task 16 keeps them in schema 7): how a foreign engine follows Live
-    // (BridgeStatus::foreign, commonDelayMs, deltaMs, liveBlocksHeld: 0 unless foreign), and (v9.12, Decision 61) the
+    // Additively in schema 6, kept in schema 7: how a foreign engine follows Live
+    // (BridgeStatus::foreign, commonDelayMs, deltaMs, liveBlocksHeld: 0 unless foreign), and the
     // instances cut on a destination anomaly and the commands the cut-generation fence dropped, since this start.
     bool foreign{false};
     double commonDelayMs{0};
     double deltaMs{0};
     int liveBlocksHeld{0};
     uint32_t cuts{0}, cutFenced{0};
-    // M7 Task 15c (S12-B, additively in schema 7): the io core's cut record (bridge::CutRecord: every cut by cause, every
+    // The io core's cut record (bridge::CutRecord: every cut by cause, every
     // drop, the undecided gauges; BridgeStatus::cutRecord) and the commands counted unanchored (BridgeStatus::unanchored).
     // Per snapshot dropped == the record's total drops and cuts == its eligible + failing + undecided cuts.
     struct CutRecord {
@@ -189,10 +189,10 @@ struct SnapshotData {
       } failingBy;
       uint32_t overBound{0}, unanchoredOther{0}, cutFenced{0}, rendererDropped{0}, mismatched{0}, rewindDropped{0};
       uint32_t undecidedCuts{0}, undecidedDiscards{0};
-      uint32_t untrackedCuts{0}, untrackedDiscards{0};   // Task 15c fixes: cuts the undecided table had no room for
+      uint32_t untrackedCuts{0}, untrackedDiscards{0};   // Cuts the undecided table had no room for
     } cutRecord;
     uint32_t unanchored{0};
-    // M7 Task 15c (GD-3, additively in schema 7): the newest engine restart attempts with their causes, newest last
+    // The newest engine restart attempts with their causes, newest last
     // (bridge::RestartAttempt, BridgeStatus::restarts).
     struct Restart {
       uint32_t attempt{0};
@@ -201,14 +201,14 @@ struct SnapshotData {
       std::string result;
     };
     std::vector<Restart> restarts;
-    // Schema 7 (Decision 37): Live's device as resolved (BridgeStatus::liveDevice), why its timeline is unknown, its rate
+    // Schema 7: Live's device as resolved (BridgeStatus::liveDevice), why its timeline is unknown, its rate
     // and buffer while the tap runs, the modules' stream-latency residuals and the device's notices.
     std::string liveDevice, liveError;
     double liveRate{0};
     uint32_t liveBufferFrames{0};
     std::vector<std::string> residuals, deviceNotices;
   };
-  // "timeline" (M7 Task 15a; Gate D and the HIL timing case read it): this instance's place on Live's timeline while its
+  // "timeline" (the HIL timing case reads it): this instance's place on Live's timeline while its
   // engine is foreign (FrameLock and the tap's newest record, render thread, mirrored in atomics), and the device-timeline
   // filters' counters (BridgeStatus::timelineFilter, the same in every instance's snapshot). Cumulative counts.
   struct Timeline {
@@ -216,22 +216,22 @@ struct SnapshotData {
     std::string reason{"none"};            // frameLockUnlockName(FrameLock::lastUnlock())
     uint32_t locks{0}, losses{0};          // FrameLock::locks(), losses()
     uint32_t maxBlocksPerCycle{0};         // FrameLock::maxBlocksPerCycle()
-    std::string lastLoss{"none"};          // v9.7: the last loss's reason (TimelineLossTally::last)
+    std::string lastLoss{"none"};          // The last loss's reason (TimelineLossTally::last)
     struct LossesBy { uint32_t noRecord{0}, newTimeline{0}, rewind{0}, stale{0}, dropout{0}, mismatch{0}; } lossesBy;
-    struct Tap { uint32_t before{0}, after{0}; } tap;   // v9.7: TapOrderTally (which side of Live's IOProc the tap runs on)
-    uint32_t liveBreaks{0}, liveGeneration{0}, liveGaps{0};   // v9.7: the newest record's breaks, generation, gaps
-    struct Filter {                        // v9 (Decision 60), v9.7: BridgeStatus::timelineFilter
+    struct Tap { uint32_t before{0}, after{0}; } tap;   // TapOrderTally (which side of Live's IOProc the tap runs on)
+    uint32_t liveBreaks{0}, liveGeneration{0}, liveGaps{0};   // The newest record's breaks, generation, gaps
+    struct Filter {                        // BridgeStatus::timelineFilter
       uint32_t liveReanchors{0}, liveOutliers{0}, deviceReanchors{0}, deviceOutliers{0};
       uint32_t liveLargeOutliers{0}, tapEarlyStarts{0};
-      double livePeriodPpm{0};               // Gate D rerun: the tap filter's period, ppm from nominal (newest value)
-      std::string liveLastRestart{"none"};   // Gate D rerun: the rule of the tap filter's newest line
+      double livePeriodPpm{0};               // The tap filter's period, ppm from nominal (newest value)
+      std::string liveLastRestart{"none"};   // The rule of the tap filter's newest line
     } filter;
   };
   struct Config {     // "config": the studio config's user-facing fields (schema 7: no per-index arrays)
     double trimMs{0};
     std::vector<std::pair<std::string, std::pair<double, double>>> outputTrims;   // port -> {scale, offset} (an object)
     std::vector<std::pair<std::string, double>> deviceTrimMs;                    // devN -> ms (an object)
-    std::vector<std::pair<std::string, uint32_t>> deviceBufferFrames;            // M7 Task 18 (Task 15b's key): devN -> frames
+    std::vector<std::pair<std::string, uint32_t>> deviceBufferFrames;            // devN -> frames
   };
   struct Producer {   // "producer": the render thread's counters (since the plug-in loaded)
     uint32_t overflow{0};               // MIDI events or commands a block could not take
@@ -246,13 +246,13 @@ struct SnapshotData {
   int hostBlockSize{0};       // GetBlockSize() (VST3 maxSamplesPerBlock)
   int lastBlockFrames{0};     // nFrames of the last ProcessBlock (0 before the first)
   int lastCycleOffset{0};     // the cycle offset the last block was stamped with
-  uint32_t stateLoads{0};     // M6: state loads and presets since the plug-in loaded (the editor's undo history ends at one)
-  uint32_t restoreSerial{0};  // M6: the last restoreModulation's serial (applied or refused), read with the state it left
+  uint32_t stateLoads{0};     // State loads and presets since the plug-in loaded (the editor's undo history ends at one)
+  uint32_t restoreSerial{0};  // The last restoreModulation's serial (applied or refused), read with the state it left
   std::string commandError;   // why the last command was refused; "" is written as null
   Instance instance;
   std::vector<std::pair<std::string, std::string>> portErrors;   // signal -> reason ("portErrors" object)
   Bridge bridge;
-  Timeline timeline;   // "timeline" (Task 15a)
+  Timeline timeline;   // "timeline"
   Config config;
   Studio studio;                      // schema 7: "studio" (the top-level "ports" is studio.ports)
   std::string instanceDevice;         // schema 7: the studio device id the instance plays on
@@ -262,7 +262,7 @@ struct SnapshotData {
   std::optional<Test> test;
   std::vector<std::string> calibrations;   // "calibrations": the library's names, sorted
 
-  // "calibration" (schema 3, M3 design §5): the calibration panel of this instance, the process's run holder and the
+  // "calibration" (schema 3): the calibration panel of this instance, the process's run holder and the
   // library table the Calibrate page shows. Always an object; voice null while the panel is closed.
   struct Calibration {
     struct Input { std::string device; std::string uid; std::vector<std::string> channels; };   // an input device
@@ -319,7 +319,7 @@ struct SnapshotData {
     std::optional<Library> library;
   } calibration;
 
-  // "inputs" (schema 4, M4 design §4, §8): the device's inputs as the Device page shows them. The same in every instance's
+  // "inputs" (schema 4): the device's inputs as the Device page shows them. The same in every instance's
   // editor except notice and asking (this instance's microphone request).
   struct Inputs {
     struct Meter {
@@ -356,20 +356,20 @@ struct SnapshotData {
     std::vector<std::string> outputClips;    // schema 7: the outputs (by name) whose routed value clamped within the last second
     int dropped{0};                          // routes the last bank built left out (buildBank, normaliseBank),
                                              // published or not (Busy, the same bank)
-    // Schema 5 (M5 design §8, the value bars): LFO 1, LFO 2, Env 1, Env 2 in volts at the io thread's last cycle
+    // Schema 5 (the value bars): LFO 1, LFO 2, Env 1, Env 2 in volts at the io thread's last cycle
     // (Bridge::modulatorVolts; a Gate envelope shows its highest voice); null when the bridge has none (no bank: the
     // Clock role, no slot, the device stopped).
     std::optional<std::array<double, 4>> values;
-    // Schema 6 (M6 design §6, the shape panels and the output readouts), from the same publication as `values`
+    // Schema 6 (the shape panels and the output readouts), from the same publication as `values`
     // (Bridge::modulatorFrame) and null with it: LFO 1 and LFO 2's output phase (0..1, the offset included), Env 1 and
     // Env 2's linear position u (0..1); the envelopes' stages ("idle", "attack", "decay", "sustain", "release"); LFO 1
-    // and LFO 2's rates in cycles per second (free: the rate; synced: the tempo's; Codex plan round 1 #6: a synced LFO
+    // and LFO 2's rates in cycles per second (free: the rate; synced: the tempo's; a synced LFO
     // can run whole cycles between two snapshots, which two phases cannot show).
     std::optional<std::array<double, 4>> phases;
     std::optional<std::array<std::string, 2>> stages;
     std::optional<std::array<double, 2>> rates;
-    // The publication the positions were read from (ModFrame::seq): the same number again is the same io frame (Codex
-    // plan round 2 #5: a stalled io thread), null with `values`.
+    // The publication the positions were read from (ModFrame::seq): the same number again is the same io frame (a stalled
+    // io thread repeats it), null with `values`.
     std::optional<uint32_t> seq;
     // Schema 7: each level or Cv12 output of the instance's device by name, its volts at the io thread's last cycle
     // (InputsSnapshot::outputVolts: the trim undone), the same in every instance's snapshot (an object); null for an
@@ -377,7 +377,7 @@ struct SnapshotData {
     std::vector<std::pair<std::string, std::optional<double>>> outputVolts;
   } mod;
 
-  // "trim" (schema 4, design §7): this instance's input trim run on the Calibrate page.
+  // "trim" (schema 4): this instance's input trim run on the Calibrate page.
   struct TrimRun {
     struct Result { double gain{10.0}; double offset{0.0}; std::array<double, 2> checkMv{}; };
     std::optional<std::string> inputPort;    // schema 7: the input's port name; null while idle

@@ -1,5 +1,5 @@
 #pragma once
-// M7 phase D (design §8.3): Live's timeline for an engine that runs on another device than Live's. Pure, no
+// Live's timeline for an engine that runs on another device than Live's. Pure, no
 // allocation, no locks: every function and FrameLock's methods are noexcept RB_NONBLOCKING (the render thread calls
 // FrameLock once per block, the io thread hostToDeviceSample once per command).
 //
@@ -17,10 +17,10 @@
 //    offline stretch) or whose offset differs unlocks until the next good window re-locks. A record of another
 //    generation, rate or buffer size, or one going backwards (a rewind), unlocks and starts over from it. A record
 //    whose start is more than kStaleCycles cycles plus kStaleAllowanceNanos older than the block unlocks (the publisher
-//    stopped). Task 15c: while already unlocked, a block stale against the record that closes a window does not confirm
+//    stopped). While already unlocked, a block stale against the record that closes a window does not confirm
 //    it (the record is adopted; one long stall is one loss, never a relock that holds no block and a second loss);
 //    while locked the window is confirmed first, so a Dropout or Mismatch is reported as such. While
-//    unlocked the caller suspends the instance (design §8.3, "loss and recovery").
+//    unlocked the caller suspends the instance ("loss and recovery").
 //  - liveSampleToHost / hostToDeviceSample: the two conversions through host time (exact for one clock; drift
 //    between the two devices never accumulates because each block maps through the newest cycles of both).
 #include <array>
@@ -39,7 +39,7 @@ struct LiveCycle {
   uint32_t frames{0};           // the cycle's frames
   double rate{0.0};             // the device's nominal rate
   double rateScalar{1.0};       // inOutputTime.mRateScalar (actual host ticks per frame / nominal); invalid reads as 1
-  uint32_t breaks{0};           // M7 Task 12a: the publisher's cumulative counts (diagnostics for the status and Gate D;
+  uint32_t breaks{0};           // The publisher's cumulative counts (diagnostics for the status and;
   uint32_t gaps{0};             // FrameLock reads neither): observed sample-time breaks of the device, and cycles whose
                                 // timestamps the HAL did not deliver (a gap is never a break: its samples are unknown)
 };
@@ -63,8 +63,8 @@ class FrameLock {
 public:
   static constexpr int kHistory = 64;      // blocks remembered (render-thread private)
   static constexpr int kStaleCycles = 4;   // a newest record older than this many of its cycles ...
-  // ... plus this is stale (M7 Task 12a): a late anchor period's onset delays the next record by up to its size, so at
-  // small buffers four cycles alone would read a late period as a stopped publisher. The same value as Task 13 Step 3d's
+  // ... plus this is stale: a late anchor period's onset delays the next record by up to its size, so at
+  // small buffers four cycles alone would read a late period as a stopped publisher. The same value as the
   // kLateAnchorAllowanceNanos (alignment.h), the largest late anchor allowed for.
   static constexpr int64_t kStaleAllowanceNanos = 2'500'000;
 
@@ -81,7 +81,7 @@ public:
   // hostNanosNow() of the block), `frames` its length (> 0), `newest` the newest record read this block (nullptr when
   // the read failed: nothing new is learnt, but staleness is still judged from the last record). Offline blocks are
   // never passed (they are not real time); the caller calls reset() after one. The block joins the history before
-  // `newest` is judged (review round 1): a record published between the caller's host-time read and its anchor read
+  // `newest` is judged: a record published between the caller's host-time read and its anchor read
   // starts after this block, and the window it closes must still count this block.
   Result onBlock(uint64_t hostNanos, int frames, const LiveCycle* newest) noexcept RB_NONBLOCKING;
   // Forget the history, the record and the lock (an offline render, the plug-in's reset). R restarts at 0.
@@ -94,12 +94,12 @@ public:
   // two snapshots still shows as an increment.
   uint32_t losses() const noexcept RB_NONBLOCKING { return losses_; }
   Unlock lastUnlock() const noexcept RB_NONBLOCKING { return lastUnlock_; } // why it last lost (or never got) the lock
-  // M7 Task 15a (v8, review F10, Decision 33; Codex items 85, 92, 94): the most real-time blocks a single Live cycle held,
+  // The most real-time blocks a single Live cycle held,
   // counted per cycle (never averaged) in every good window by an anchor-independent identity: a block's Live sample
   // S = R + the window's offset, its cycle cycleStart = K.outputSample + floorDiv(S - K.outputSample, K.frames) x
   // K.frames. The last cycle's identity and count carry into the next window (a cycle is counted once); they are forgotten
   // at every unlock (no record, new timeline, rewind, stale, dropout, mismatch) and at reset(). Cumulative like locks()
-  // (reset() keeps it). Gate D reads it: more than 2 in real Live means the budget's factor 2 is too small.
+  // (reset() keeps it). More than 2 in real Live means the budget's factor 2 is too small.
   uint32_t maxBlocksPerCycle() const noexcept RB_NONBLOCKING { return maxBlocksPerCycle_; }
 
 private:
@@ -110,9 +110,9 @@ private:
   };
   void unlock(Unlock why) noexcept RB_NONBLOCKING;
   void confirm(const LiveCycle& next) noexcept RB_NONBLOCKING;   // the window [prev_.startNanos, next.startNanos)
-  void countCycles(uint64_t endNanos, int64_t off) noexcept RB_NONBLOCKING;   // Task 15a: a good window's blocks per cycle
+  void countCycles(uint64_t endNanos, int64_t off) noexcept RB_NONBLOCKING;   // A good window's blocks per cycle
   bool stale(uint64_t hostNanos) const noexcept RB_NONBLOCKING;   // against prev_
-  // Task 15c: `hostNanos` past record c's stale limit (kStaleCycles of its cycles plus kStaleAllowanceNanos after its start).
+  // `hostNanos` past record c's stale limit (kStaleCycles of its cycles plus kStaleAllowanceNanos after its start).
   static bool staleAgainst(const LiveCycle& c, uint64_t hostNanos) noexcept RB_NONBLOCKING;
 
   std::array<Block, kHistory> hist_{};
@@ -128,7 +128,7 @@ private:
   uint32_t locks_{0};
   uint32_t losses_{0};
   Unlock lastUnlock_{Unlock::NoRecord};
-  // Task 15a: maxBlocksPerCycle()'s carried cycle (lastCycleStart_ is valid while haveCycle_).
+  // maxBlocksPerCycle()'s carried cycle (lastCycleStart_ is valid while haveCycle_).
   bool haveCycle_{false};
   int64_t lastCycleStart_{0};
   uint32_t lastCycleBlocks_{0};
@@ -137,7 +137,7 @@ private:
 
 const char* frameLockUnlockName(FrameLock::Unlock u) noexcept;   // "none", "no record", "new timeline", ...
 
-// The render thread's stamp for a foreign engine (design §8.3): a timed command (hostNanos != 0) at frame cycleOffset of
+// The render thread's stamp for a foreign engine: a timed command (hostNanos != 0) at frame cycleOffset of
 // a block whose first frame plays at Live sample blockLiveSample becomes DueHost at liveSampleToHost(live,
 // blockLiveSample + cycleOffset) + deltaNanos (saturating; never 0), cycleOffset 0. An untimed command (hostNanos 0:
 // Silence, a device-sample stamp) is left alone.

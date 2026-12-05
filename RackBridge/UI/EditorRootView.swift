@@ -1,7 +1,7 @@
 #if os(macOS)
 import AppKit
 
-// Fix E: moved out of RackBridgeViewController.swift (which needs the plug-in) so the layout harness builds it and checks
+// Moved out of RackBridgeViewController.swift (which needs the plug-in) so the layout harness builds it and checks
 // where ⌘Z goes (tests/layout/main.swift).
 /// The editor's root view. Calls `onDetach` when it leaves its superview (removeFromSuperview, as iPlug2's views
 /// watch) or its window; the AUv2 host gives no other sign that the editor closed. Main thread (AppKit).
@@ -19,16 +19,16 @@ import AppKit
 /// (a SwiftUI TextField's field editor) is first responder of this window, Cmd-X, V and A are performed on it and
 /// Cmd-Z / Shift-Cmd-Z are consumed and do nothing: the field editor's undo manager comes through the text field from
 /// the window (the host's, and its delegate's), so it may be the host's own history, and neither the field editor's
-/// delegate nor the window's is ours to give it a private one. M6 (design §10.2): while no editable field of ours is
+/// delegate nor the window's is ours to give it a private one. While no editable field of ours is
 /// edited, Cmd-Z / Shift-Cmd-Z in the editor's window go to `onUndo` (the editor's own history of modulator and route
 /// edits), through the same monitor that takes Escape; when it has nothing to send they pass on to the host. Fix E: only
 /// while the focus is this editor's, or nobody's in a window holding this editor alone (`EditFocus`): an editable text
 /// of the host or of a sibling view, or another editor in the same window, keeps its own Cmd-Z. The key goes to the key
 /// window, and a click in Live's plug-in window does not make it key, so the window is made key whenever the editor
 /// sends an edit (`editorEdited`, from the state's `onEdit` and a knob's drag): Cmd-Z right after a drag, a scroll or a
-/// menu choice is the editor's, not Live's (review 17-18 #2). Cmd-C is
+/// menu choice is the editor's, not Live's. Cmd-C is
 /// performed on any selectable text view inside this view (read-only selectable text included; copying edits nothing).
-/// Every other event passes on untouched, so the host's shortcuts work when no field of ours is edited. Fix I1: Escape
+/// Every other event passes on untouched, so the host's shortcuts work when no field of ours is edited. Escape
 /// outside a box frees a knob's focus of ours first (`EditKeyAction.escapeFreesFocus`), then passes on.
 ///
 /// A mouse-down inside this view that lands outside every text field ends the edit of a field of ours (T37: a click
@@ -37,7 +37,7 @@ import AppKit
 /// This is a click gesture recognizer on this view (it sees clicks on every subview): inside Live neither a local
 /// mouse-down monitor nor `NSApp.currentEvent` in `hitTest` sees the click (checked 2026-11-04). The recognizer
 /// fires at mouse-up; a click into another field has given it the focus by then and is left alone.
-/// Fix H round 3 (Codex confirmation H2): a recognizer that never recognizes: it notes each press (left or right button)
+/// Round 3: a recognizer that never recognizes: it notes each press (left or right button)
 /// on the editor's views, where and when, then fails, so the press reaches its view untouched. A gesture recognizer sees
 /// the editor's clicks inside Live, where a local monitor and `NSApp.currentEvent` do not (see `EditorRootView`).
 final class PointerDownRecorder: NSGestureRecognizer {
@@ -48,7 +48,7 @@ final class PointerDownRecorder: NSGestureRecognizer {
   }
   /// The last press on any editor (main thread only).
   @MainActor static var last: Press?
-  /// Fix I2: the press before `last`.
+  /// The press before `last`.
   @MainActor static var previous: Press?
 
   override init(target: Any?, action: Selector?) {
@@ -76,7 +76,7 @@ final class PointerDownRecorder: NSGestureRecognizer {
     return !view.convert(view.bounds, to: nil).contains(p.location)
   }
 
-  /// Fix I2 (recheck of fix H): whether the press before the one being handled in `view`'s window (`last`) landed on
+  /// Whether the press before the one being handled in `view`'s window (`last`) landed on
   /// `view` within the double-click interval; nil when no editor noted a press in that window (no `EditorRootView`
   /// above `view`). AppKit counts clicks across views, so a click on another knob right after one on this knob arrives
   /// as click 2: only this tells a double-click on one knob from quick clicks on two.
@@ -89,9 +89,9 @@ final class PointerDownRecorder: NSGestureRecognizer {
 
 final class EditorRootView: NSView {
   var onDetach: (() -> Void)?
-  /// M6: ⌘Z (false) or ⇧⌘Z (true) outside a field; true when the editor's history took the key.
+  /// ⌘Z (false) or ⇧⌘Z (true) outside a field; true when the editor's history took the key.
   var onUndo: ((Bool) -> Bool)?
-  /// Fix H round 3 (Codex confirmation H2): records every press in the editor, so a type-in can tell a user's click
+  /// Round 3: records every press in the editor, so a type-in can tell a user's click
   /// elsewhere from SwiftUI's own focus pass (`PointerDownRecorder`).
   private let pressRecorder = PointerDownRecorder()
   private lazy var clickRecognizer: NSClickGestureRecognizer = {
@@ -171,7 +171,7 @@ final class EditorRootView: NSView {
     return true
   }
 
-  /// M6 gate A #7: Escape handed to one of our fields (`performEditKey`) that nothing below took (a field without an
+  /// Escape handed to one of our fields (`performEditKey`) that nothing below took (a field without an
   /// `onExitCommand`) stops here instead of reaching Live's window, which closes on it. Any other cancel goes on up
   /// the responder chain as before.
   override func cancelOperation(_ sender: Any?) {   // not super: forwarded as an unanswered action would be
@@ -179,13 +179,13 @@ final class EditorRootView: NSView {
     nextResponder?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
   }
 
-  /// Fix E (review 17-18 #2): the editor sent an edit; its window becomes key (without activating the host's other
+  /// The editor sent an edit; its window becomes key (without activating the host's other
   /// windows), so the next Cmd-Z reaches this view's monitor.
   func editorEdited() {
     if let w = window, !w.isKeyWindow { w.makeKey() }
   }
 
-  /// Fix E (Codex gate 5 #2): where the window's keyboard focus is, from its first responder.
+  /// Where the window's keyboard focus is, from its first responder.
   func focus() -> EditFocus {
     guard let window else { return .nobody(soleEditor: true) }
     let responder = window.firstResponder
@@ -226,8 +226,8 @@ final class EditorRootView: NSView {
       return onUndo?(action == .redo) ?? false   // false (an empty history): the host's, as before
     }
     if action == .cancel, !(field?.isEditable ?? false) {
-      // Fix I1 (Codex gate I1): a type-in of ours still open while its keyboard is away (SwiftUI's focus pass, a retake
-      // pending) takes Escape as if it had the keyboard: cancelled, both phases consumed, never the host's. Codex gate I2:
+      // A type-in of ours still open while its keyboard is away (SwiftUI's focus pass, a retake
+      // pending) takes Escape as if it had the keyboard: cancelled, both phases consumed, never the host's. :
       // only while the focus is ours or nobody's; a host field or another editor that holds it keeps its Escape (our box
       // then closes through its own blur path).
       let where_ = focus()
@@ -235,7 +235,7 @@ final class EditorRootView: NSView {
       if case .otherEditor = where_ { return false }
       // Hardware page 0.2.1: an info text of ours is open (inline, under its title): Escape closes it first, both phases
       // consumed, so Live does not close the plug-in window.
-      if InfoHelp.shared.closeAll(owner: self) {   // this editor's texts only (review: two editors)
+      if InfoHelp.shared.closeAll(owner: self) {   // this editor's texts only (two editors)
         escapeTaken = true
         return true
       }
@@ -245,7 +245,7 @@ final class EditorRootView: NSView {
         escapeTaken = true
         return true
       }
-      // Fix I1: no box of ours is open, so Escape is the host's. A knob's focus (or selected text) of ours goes first, so
+      // No box of ours is open, so Escape is the host's. A knob's focus (or selected text) of ours goes first, so
       // the window dispatches the key as it does with nothing of ours focused (Live closes on it).
       if EditKeyAction.escapeFreesFocus(where_) { window.makeFirstResponder(nil) }
       return false

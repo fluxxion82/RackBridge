@@ -46,7 +46,7 @@ static Bridge& noDeviceBridge() {
   setenv("RACKBRIDGE_CONFIG_DIR", dir.c_str(), 1);
   setenv("RACKBRIDGE_LOCK_DIR", dir.c_str(), 1);
   Bridge& b = Bridge::shared();
-  // Phase G: a new config directory starts with an empty setup (firstRunConfig). These tests were written against v0.1's
+  // A new config directory starts with an empty setup (firstRunConfig). These tests were written against v0.1's
   // studio (an ES-8 behind the Clarett with an ES-5), which the v2 defaults still migrate to: it is put in place once,
   // and saved, as the first load used to write it.
   static const bool seeded = b.setConfig(StudioConfig{}).empty();
@@ -161,7 +161,7 @@ TEST_CASE("status is a copy, and detach releases the instance's claims") {
   CHECK_FALSE(b.withRegistry([&](PortRegistry& r) { return r.owner(gate4); }).has_value());
 }
 
-TEST_CASE("reservations follow the studio's ES-5 and evictions are reported (M7: the gates of an absent ES-5 do not exist)") {
+TEST_CASE("reservations follow the studio's ES-5 and evictions are reported (the gates of an absent ES-5 do not exist)") {
   Bridge& b = noDeviceBridge();
   const PortId out7{V01Port::Es8Out, 7}, gate1{V01Port::Es5Gate, 1};
   StudioConfig cfg = b.config();
@@ -225,9 +225,9 @@ TEST_CASE("hardware map validation rejects aliases, missing channels and an unma
   CHECK_FALSE(hardwareMapError(m, 2).empty());
 }
 
-// ---- review fix batch A ---------------------------------------------------------------------------------------------
+// ---- Batch A ---------------------------------------------------------------------------------------------
 
-TEST_CASE("M7 review fixes: the studio device by UID, else by the name rule (Decision 18; Opus Tasks 7-9 #3)") {
+TEST_CASE("the studio device by UID, else by the name rule") {
   auto info = [](const char* uid, const char* name) {
     DeviceInfo d;
     d.uid = uid;
@@ -254,7 +254,7 @@ TEST_CASE("M7 review fixes: the studio device by UID, else by the name rule (Dec
   CHECK(r.error == "device 'MOTU' not found");
 }
 
-TEST_CASE("M7 review fixes: an edit that breaks an explicit studio is never saved, and one that mends it clears the refusal (Opus Tasks 7-9 #1, #6)") {
+TEST_CASE("an edit that breaks an explicit studio is never saved, and one that mends it clears the refusal") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   StudioConfig x = saved;
@@ -276,7 +276,7 @@ TEST_CASE("M7 review fixes: an edit that breaks an explicit studio is never save
   REQUIRE(id != 0);
   b.requestHardware(id);
   StudioConfig on = b.config();
-  {                                     // an ES-5 on es8 pair 4 (Task 18: as a Hardware page draft adds it): it needs out 7
+  {                                     // an ES-5 on es8 pair 4 (as a Hardware page draft adds it): it needs out 7
     StudioModule es5;
     es5.id = "es5";
     es5.type = ModuleType::Es5;
@@ -307,7 +307,7 @@ TEST_CASE("M7 review fixes: an edit that breaks an explicit studio is never save
   b.setConfig(saved);
 }
 
-TEST_CASE("M7 review fixes: a claim whose port became unmapped is an eviction (Decision 15; Codex B1)") {
+TEST_CASE("a claim whose port became unmapped is an eviction") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   StudioConfig x = saved;
@@ -339,7 +339,7 @@ TEST_CASE("M7 review fixes: a claim whose port became unmapped is an eviction (D
   b.setConfig(saved);
 }
 
-TEST_CASE("M7 review fixes: an input trim given by number is stored by the port the device's input carries (Opus Tasks 7-9 #5)") {
+TEST_CASE("an input trim given by number is stored by the port the device's input carries") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   StudioConfig x = saved;
@@ -349,7 +349,7 @@ TEST_CASE("M7 review fixes: an input trim given by number is stored by the port 
   es6.label = "ES-6";
   es6.device = "dev1";
   es6.ins = {1, 2, 3, 4, 5, 6};
-  es6.host = "es8";   // Phase H: on the ES-8's header
+  es6.host = "es8";   // On the ES-8's header
   x.studio = migratedStudio(x.legacyKeys());
   x.studio.modules.insert(x.studio.modules.begin(), es6);   // the device's inputs 1-4 are es6.in1..4
   x.origin = StudioOrigin::Explicit;
@@ -371,7 +371,7 @@ TEST_CASE("M7 review fixes: an input trim given by number is stored by the port 
   b.setConfig(saved);
 }
 
-TEST_CASE("M7 review fixes batch B: the input switch never writes a studio studioError refuses (Codex batch B #2)") {
+TEST_CASE("the input switch never writes a studio studioError refuses") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   const std::filesystem::path file = ConfigStore::defaultDir() / "config.json";
@@ -408,7 +408,7 @@ TEST_CASE("clock ports must be distinct where flagged; an unflagged port's value
   CHECK_FALSE(clockPortsValid(c));
   Command d;
   d.type = CommandType::ClockPorts;
-  d.flags = 3;                       // M7: PortId{} is no port at all
+  d.flags = 3;                       // PortId{} is no port at all
   CHECK_FALSE(clockPortsValid(d));
   d.port = d.port2 = PortId{V01Port::Es8Out, 1};   // clock and run on es8.out1: an alias
   CHECK_FALSE(clockPortsValid(d));
@@ -422,7 +422,7 @@ TEST_CASE("clock ports must be distinct where flagged; an unflagged port's value
   CHECK_FALSE(clockPortsValid(d));
 }
 
-TEST_CASE("a failed config save changes nothing and says so (gate F #4; was: kept for the session)") {
+TEST_CASE("a failed config save changes nothing and says so (was: kept for the session)") {
   Bridge& b = noDeviceBridge();
   const StudioConfig before = b.config();
   const auto dir = ConfigStore::defaultDir();
@@ -552,7 +552,7 @@ TEST_CASE("one calibration run per process: the hold, its holder in the status, 
 }
 
 TEST_CASE("an abort invalidates the instance's queued calibration levels: the count moves, per instance, never for id 0") {
-  // M3 (Codex Phase B interleave, item 1): AbortCalibration calls invalidateCalibrationLevels(id) first; a level main
+  // AbortCalibration calls invalidateCalibrationLevels(id) first; a level main
   // stamped (Command::invalidationStamp) before it no longer matches the count the io thread reads at its pop
   // (IoCore's fake-cycle cases cover the discard); a level stamped after it does.
   Bridge& b = noDeviceBridge();
@@ -590,7 +590,7 @@ TEST_CASE("without a device the input capture lists nothing and refuses to start
 }
 
 TEST_CASE("the output client's invalidation token moves with every teardown, a restart's included") {
-  // M3: what the plug-in's Save records at the panel's open and compares at its commit point (the ordering inside a
+  // What the plug-in's Save records at the panel's open and compares at its commit point (the ordering inside a
   // teardown is test_coreaudio_client's case).
   Bridge& b = noDeviceBridge();
   const uint32_t atOpen = b.clientInvalidations();
@@ -598,7 +598,7 @@ TEST_CASE("the output client's invalidation token moves with every teardown, a r
   CHECK(b.clientInvalidations() != atOpen);         // a commit compared after it refuses
 }
 
-TEST_CASE("M4: the inputs latch without a device: no restart, the status says so, the last detach turns it off") {
+TEST_CASE("the inputs latch without a device: no restart, the status says so, the last detach turns it off") {
   Bridge& b = noDeviceBridge();
   const uint32_t a = b.attach();
   const uint32_t c = b.attach();
@@ -625,7 +625,7 @@ TEST_CASE("M4: the inputs latch without a device: no restart, the status says so
   b.detach(d);
 }
 
-TEST_CASE("M4: an input trim is stored in config.json per device and input, without a restart; refusals") {
+TEST_CASE("an input trim is stored in config.json per device and input, without a restart; refusals") {
   Bridge& b = noDeviceBridge();
   const StudioConfig before = b.config();
   const uint32_t gen = b.clientInvalidations();
@@ -668,7 +668,7 @@ TEST_CASE("M4: an input trim is stored in config.json per device and input, with
   b.setConfig(before);
 }
 
-TEST_CASE("M4: route banks, meters and clips through the bridge without a device; a Mixer claims outputs like any role") {
+TEST_CASE("route banks, meters and clips through the bridge without a device; a Mixer claims outputs like any role") {
   Bridge& b = noDeviceBridge();
   const uint32_t m = b.attach();
   const uint32_t v = b.attach();
@@ -704,11 +704,11 @@ TEST_CASE("M4: route banks, meters and clips through the bridge without a device
   b.detach(m);
 }
 
-TEST_CASE("M4: Retry and the holds without a device") {
+TEST_CASE("Retry and the holds without a device") {
   Bridge& b = noDeviceBridge();
   const uint32_t a = b.attach();
   REQUIRE(a != 0);
-  // Requested is not active (Codex round 1 #8): Retry restarts only a running client that reads no input; never here.
+  // Requested is not active: Retry restarts only a running client that reads no input; never here.
   CHECK_FALSE(b.retryInputs());                   // the latch is off
   b.setInputsEnabled(true);
   CHECK_FALSE(b.retryInputs());                   // nothing runs: nothing to restart, and the latch stays requested
@@ -766,8 +766,8 @@ RouteBank mixerBank(uint32_t generation) {
 }
 }  // namespace
 
-TEST_CASE("M4: bank publications race another instance's stop and reclaim on a fake client") {
-  // Codex rounds 1 and 2, #4: the fake client gives a real epoch, so publications are Pushed and acknowledged while
+TEST_CASE("bank publications race another instance's stop and reclaim on a fake client") {
+  // The fake client gives a real epoch, so publications are Pushed and acknowledged while
   // another thread (an AUv2's off-main disposal) stops the device and reclaims every slot. Bridge::publishRoutes takes
   // the mutex the stop holds; without it TSan reports the slot's routePushed race (checked by removing the lock).
   Bridge& b = noDeviceBridge();
@@ -810,8 +810,8 @@ TEST_CASE("M4: bank publications race another instance's stop and reclaim on a f
   b.detach(keep);
 }
 
-TEST_CASE("M4: a trim run's input release waits for its source and a whole round trip, longer than 250 ms") {
-  // Codex round 2 #3: 4096 frames at 48 kHz, a fake round trip of four buffers (16384 frames, 341 ms) plus the fade.
+TEST_CASE("a trim run's input release waits for its source and a whole round trip, longer than 250 ms") {
+  // 4096 frames at 48 kHz, a fake round trip of four buffers (16384 frames, 341 ms) plus the fade.
   Bridge& b = noDeviceBridge();
   const uint32_t x = b.attach();
   const uint32_t keep = b.attach();
@@ -840,8 +840,8 @@ TEST_CASE("M4: a trim run's input release waits for its source and a whole round
   b.detach(keep);
 }
 
-TEST_CASE("M4: a disposed run's release survives a stalled device, then a new run and a restart keep theirs") {
-  // Codex round 2 #1 and #3: the AUv2's disposal detaches while no cycle runs (a zombie); the bounded wait gives up
+TEST_CASE("a disposed run's release survives a stalled device, then a new run and a restart keep theirs") {
+  // The AUv2's disposal detaches while no cycle runs (a zombie); the bounded wait gives up
   // without releasing; the device resumes and the release completes; a new run takes the input; the old run's late
   // calls touch nothing; a restart between the new run's fence and its release discards that release, never a newer hold.
   Bridge& b = noDeviceBridge();
@@ -893,8 +893,8 @@ TEST_CASE("M4: a disposed run's release survives a stalled device, then a new ru
   b.detach(y);
 }
 
-TEST_CASE("M4: a calibration's late output-hold release never shortens a trim run's round-trip fence") {
-  // Codex round 3 #2: an M3 teardown paused after it gave the measurement hold back; another instance trims and ends,
+TEST_CASE("a calibration's late output-hold release never shortens a trim run's round-trip fence") {
+  // A calibration teardown paused after it gave the measurement hold back; another instance trims and ends,
   // its fence posted; the teardown resumes and lifts its output hold (a change with no fence). The trim's release still
   // waits the whole round trip (4 x 512 frames here) and the fade from the fence's own first cycle.
   Bridge& b = noDeviceBridge();
@@ -922,10 +922,10 @@ TEST_CASE("M4: a calibration's late output-hold release never shortens a trim ru
   b.detach(y);
 }
 
-// ---- Fix batch B (T4-T7 reviews, Codex B gate) ----
+// ---- Fix batch B (T4-T7 reviews) ----
 
-TEST_CASE("M4: the release fence counts every buffer at the device maximum: a buffer that grows cannot cut it short") {
-  // Codex B gate: started at 64 frames (device maximum 4096); the fence is posted, then the buffer grows to 4096 with
+TEST_CASE("the release fence counts every buffer at the device maximum: a buffer that grows cannot cut it short") {
+  // Started at 64 frames (device maximum 4096); the fence is posted, then the buffer grows to 4096 with
   // no restart. Sized from the current buffer (4 x 64 + the fade) one 4096-frame cycle would complete it.
   Bridge& b = noDeviceBridge();
   const uint32_t x = b.attach();
@@ -952,8 +952,8 @@ TEST_CASE("M4: the release fence counts every buffer at the device maximum: a bu
   b.detach(keep);
 }
 
-TEST_CASE("M4: an instance's own live trim run refuses its own calibration of a voice") {
-  // T6 review: granted, the trim's release would give the voice's hold back while that calibration still runs.
+TEST_CASE("an instance's own live trim run refuses its own calibration of a voice") {
+  // Granted, the trim's release would give the voice's hold back while that calibration still runs.
   Bridge& b = noDeviceBridge();
   const uint32_t x = b.attach();
   const uint32_t keep = b.attach();
@@ -979,8 +979,8 @@ TEST_CASE("M4: an instance's own live trim run refuses its own calibration of a 
   b.detach(keep);
 }
 
-TEST_CASE("M4: the trim holder asking for the hold again keeps its run, so a late release after a restart gives it back") {
-  // Codex fix C2: a repeated tryBeginCalibration(id, 0) while the run's input hold is live is not a new acquisition.
+TEST_CASE("the trim holder asking for the hold again keeps its run, so a late release after a restart gives it back") {
+  // A repeated tryBeginCalibration(id, 0) while the run's input hold is live is not a new acquisition.
   Bridge& b = noDeviceBridge();
   const uint32_t x = b.attach();
   const uint32_t y = b.attach();
@@ -1001,8 +1001,8 @@ TEST_CASE("M4: the trim holder asking for the hold again keeps its run, so a lat
   b.detach(y);
 }
 
-TEST_CASE("M4: after a restart a run's late release gives back only its own measurement hold") {
-  // T6 review: x's run 1 lost its hold to a restart; x began run 2 (the hold taken again) before run 1's late release.
+TEST_CASE("after a restart a run's late release gives back only its own measurement hold") {
+  // X's run 1 lost its hold to a restart; x began run 2 (the hold taken again) before run 1's late release.
   Bridge& b = noDeviceBridge();
   const uint32_t x = b.attach();
   const uint32_t keep = b.attach();
@@ -1028,7 +1028,7 @@ TEST_CASE("M4: after a restart a run's late release gives back only its own meas
   b.detach(keep);
 }
 
-TEST_CASE("M4: setConfig never takes the input trims from its argument; removeInputTrim reports a failed save, nothing removed") {
+TEST_CASE("setConfig never takes the input trims from its argument; removeInputTrim reports a failed save, nothing removed") {
   Bridge& b = noDeviceBridge();
   const StudioConfig before = b.config();
   StudioConfig stale = b.config();                // a Device page's copy, read before the trim run stored its result
@@ -1054,14 +1054,14 @@ TEST_CASE("M4: setConfig never takes the input trims from its argument; removeIn
   error.clear();
   CHECK_FALSE(b.removeInputTrim("Clarett-UID", 3, error));
   CHECK(error == "could not save config.json: nothing changed");
-  CHECK(findInputTrim(b.config(), "Clarett-UID", 3) != nullptr);   // gate F #4: kept, as config.json still has it
+  CHECK(findInputTrim(b.config(), "Clarett-UID", 3) != nullptr);   // Kept, as config.json still has it
   std::filesystem::remove_all(file);
   CHECK(b.removeInputTrim("Clarett-UID", 3, error));
   b.setConfig(before);
   CHECK(findInputTrim(ConfigStore(dir).load(), "Clarett-UID", 3) == nullptr);
 }
 
-TEST_CASE("M4: a stats source keeps only its own arm's records of its own start; a stale disarm leaves a newer arm") {
+TEST_CASE("a stats source keeps only its own arm's records of its own start; a stale disarm leaves a newer arm") {
   Bridge& b = noDeviceBridge();
   REQUIRE(b.fakeStart(48000.0, 512));
   InputCycleStats rec[64];
@@ -1089,7 +1089,7 @@ TEST_CASE("M4: a stats source keeps only its own arm's records of its own start;
   b.fakeStop();
 }
 
-TEST_CASE("M4: the latch's restart and Retry's restart end an M3 calibration and a trim run (fake client)") {
+TEST_CASE("the latch's restart and Retry's restart end a calibration and a trim run (fake client)") {
   Bridge& b = noDeviceBridge();
   const uint32_t x = b.attach();
   const uint32_t keep = b.attach();
@@ -1103,7 +1103,7 @@ TEST_CASE("M4: the latch's restart and Retry's restart end an M3 calibration and
       CHECK(b.status().inputError == "fake inputs refused");
       b.fakeRefuseInputs(false);
     }
-    // An M3 calibration: its voice output held and settled.
+    // A calibration: its voice output held and settled.
     REQUIRE(b.tryBeginCalibration(x, 1, "Cal"));
     const uint32_t out = b.setOutputHeld(PortId(V01Port::Es8Out, 3), true);
     cycleUntil(b, 512, [&] { return b.holdSettled(out); });
@@ -1146,7 +1146,7 @@ TEST_CASE("M4: the latch's restart and Retry's restart end an M3 calibration and
   b.detach(keep);
 }
 
-TEST_CASE("M4: stored trims apply on the running device, across a restart, and go with removeInputTrim") {
+TEST_CASE("stored trims apply on the running device, across a restart, and go with removeInputTrim") {
   Bridge& b = noDeviceBridge();
   const StudioConfig before = b.config();
   const uint32_t a = b.attach();
@@ -1198,7 +1198,7 @@ TEST_CASE("M4: stored trims apply on the running device, across a restart, and g
   b.setConfig(before);
 }
 
-TEST_CASE("M4: generation 0 while running (a rewind): no new hold, the release waits for the restart, which discards it") {
+TEST_CASE("generation 0 while running (a rewind): no new hold, the release waits for the restart, which discards it") {
   Bridge& b = noDeviceBridge();
   const uint32_t x = b.attach();
   const uint32_t y = b.attach();
@@ -1228,7 +1228,7 @@ TEST_CASE("M4: generation 0 while running (a rewind): no new hold, the release w
   b.detach(y);
 }
 
-TEST_CASE("M4: detaching an instance whose trim run is live hands its release to the bridge, completed by the io thread's cycles") {
+TEST_CASE("detaching an instance whose trim run is live hands its release to the bridge, completed by the io thread's cycles") {
   Bridge& b = noDeviceBridge();
   const uint32_t x = b.attach();
   const uint32_t keep = b.attach();
@@ -1257,7 +1257,7 @@ TEST_CASE("M4: detaching an instance whose trim run is live hands its release to
   b.detach(keep);
 }
 
-TEST_CASE("M4 part 2: the Device page's inputs switch is saved without a restart and gates the latch") {
+TEST_CASE("part 2: the Device page's inputs switch is saved without a restart and gates the latch") {
   Bridge& b = noDeviceBridge();
   const StudioConfig before = b.config();
   const uint32_t a = b.attach();
@@ -1284,7 +1284,7 @@ TEST_CASE("M4 part 2: the Device page's inputs switch is saved without a restart
   b.setConfig(before);
 }
 
-TEST_CASE("M4 part 2: the inputs switch reports a failed save, changes nothing, and clears a stale error") {
+TEST_CASE("part 2: the inputs switch reports a failed save, changes nothing, and clears a stale error") {
   Bridge& b = noDeviceBridge();
   const StudioConfig before = b.config();
   REQUIRE(before.inputsAllowed);
@@ -1296,7 +1296,7 @@ TEST_CASE("M4 part 2: the inputs switch reports a failed save, changes nothing, 
   b.setInputsEnabled(true);
   CHECK_FALSE(b.setInputsAllowed(false, error));
   CHECK(error == "could not save config.json: nothing changed");
-  CHECK(b.config().inputsAllowed);                         // gate F #4: unchanged, as config.json says
+  CHECK(b.config().inputsAllowed);                         // Unchanged, as config.json says
   CHECK(b.inputsEnabled());                                // the latch too
   std::filesystem::remove_all(file);
   CHECK_FALSE(b.setInputsAllowed(false, error));           // saved now: the old error does not stay
@@ -1307,7 +1307,7 @@ TEST_CASE("M4 part 2: the inputs switch reports a failed save, changes nothing, 
   b.setConfig(before);
 }
 
-TEST_CASE("M7 gate F #4: a failed save changes no running configuration and says so; a later save goes through") {
+TEST_CASE("a failed save changes no running configuration and says so; a later save goes through") {
   Bridge& b = noDeviceBridge();
   const StudioConfig before = b.config();
   const auto dir = ConfigStore::defaultDir();
@@ -1367,7 +1367,7 @@ TEST_CASE("M7 gate F #4: a failed save changes no running configuration and says
   b.setConfig(before);
 }
 
-TEST_CASE("M4 part 2: a stale config copy keeps the inputs switch, and the switch restarts a running client with inputs") {
+TEST_CASE("part 2: a stale config copy keeps the inputs switch, and the switch restarts a running client with inputs") {
   Bridge& b = noDeviceBridge();
   const StudioConfig stale = b.config();           // inputsAllowed true
   std::string error;
@@ -1392,7 +1392,7 @@ TEST_CASE("M4 part 2: a stale config copy keeps the inputs switch, and the switc
   b.setConfig(stale);
 }
 
-TEST_CASE("M7: an explicit studio's ports: the registry, the resolver and a level rendered by ordinal") {
+TEST_CASE("an explicit studio's ports: the registry, the resolver and a level rendered by ordinal") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   StudioConfig c = saved;
@@ -1433,7 +1433,7 @@ TEST_CASE("M7: an explicit studio's ports: the registry, the resolver and a leve
   CHECK(b.withRegistry([](PortRegistry& r) { return r.size(); }) == 16);
 }
 
-TEST_CASE("M7: ids come from the bridge's one sequence; a refused studio never starts") {
+TEST_CASE("ids come from the bridge's one sequence; a refused studio never starts") {
   Bridge& b = noDeviceBridge();
   const uint32_t a = b.attach();
   const uint32_t c = b.attach();
@@ -1463,7 +1463,7 @@ TEST_CASE("M7: ids come from the bridge's one sequence; a refused studio never s
 }
 
 namespace {
-// M7 phase D: fake CoreAudio devices and Live cycles.
+// Fake CoreAudio devices and Live cycles.
 DeviceInfo fakeDevice(const char* uid, const char* name, double rate, uint32_t outs = 16, uint32_t ins = 12) {
   DeviceInfo d;
   d.uid = uid;
@@ -1515,7 +1515,7 @@ TEST_CASE("live device at a start: same device, another device (foreign), missin
   b.setConfig(c);
   CHECK(b.generation() != 0);
   CHECK(b.timeline().foreign);
-  CHECK(b.timeline().deltaNanos == 8'000'000);   // the fake's alignment: 3 x 128 frames at 48 kHz, no latencies (Task 13)
+  CHECK(b.timeline().deltaNanos == 8'000'000);   // the fake's alignment: 3 x 128 frames at 48 kHz, no latencies
   const BridgeStatus st = b.status();
   CHECK(st.foreign);
   CHECK(st.liveDevice == "Clarett 8Pre");
@@ -1541,7 +1541,7 @@ TEST_CASE("live device at a start: same device, another device (foreign), missin
   b.setConfig(saved);
 }
 
-TEST_CASE("Phase G: the first-run setup (no interface) opens nothing: attach works, a start says the setup has no device") {
+TEST_CASE("the first-run setup (no interface) opens nothing: attach works, a start says the setup has no device") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0)});   // an interface is connected, but the setup names none
@@ -1597,7 +1597,7 @@ TEST_CASE("the rate rule is the studio's, per device: an ES-3 refuses 96 kHz, an
   b.setConfig(saved);
 }
 
-TEST_CASE("review round 1: a rate that moves between the preflight and the open is checked again (rule text, or one retry)") {
+TEST_CASE("a rate that moves between the preflight and the open is checked again (rule text, or one retry)") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0)});
@@ -1637,7 +1637,7 @@ TEST_CASE("review round 1: a rate that moves between the preflight and the open 
   b.setConfig(saved);
 }
 
-TEST_CASE("review round 1: a timing change of Live's device or a foreign engine's restarts it under a new epoch") {
+TEST_CASE("a timing change of Live's device or a foreign engine's restarts it under a new epoch") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -1662,7 +1662,7 @@ TEST_CASE("review round 1: a timing change of Live's device or a foreign engine'
   const uint32_t g1 = b.generation();
   REQUIRE(g1 != 0);
   REQUIRE(b.timeline().foreign);
-  DeviceLatency liveLat;        // phase D fixes (T11-4): a restart needs a changed fact; Live's buffer grows to 512
+  DeviceLatency liveLat;        // A restart needs a changed fact; Live's buffer grows to 512
   liveLat.rate = 48000.0;
   liveLat.bufferFrames = 512;
   liveLat.streams = {StreamLatency{1, 20, 0}};
@@ -1687,7 +1687,7 @@ TEST_CASE("review round 1: a timing change of Live's device or a foreign engine'
   b.setConfig(saved);
 }
 
-TEST_CASE("review round 2: a lost tap holds the instances with the engine running; Restart audio restarts the tap") {
+TEST_CASE("a lost tap holds the instances with the engine running; Restart audio restarts the tap") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -1724,7 +1724,7 @@ TEST_CASE("review round 2: a lost tap holds the instances with the engine runnin
   b.setConfig(saved);
 }
 
-TEST_CASE("status (v9): the timeline filters' counters come through status, cumulative across a restart") {
+TEST_CASE("status: the timeline filters' counters come through status, cumulative across a restart") {
   Bridge& b = noDeviceBridge();
   const uint32_t x = b.attach();
   b.requestHardware(x);
@@ -1743,7 +1743,7 @@ TEST_CASE("status (v9): the timeline filters' counters come through status, cumu
   b.detach(x);
 }
 
-TEST_CASE("M7 phase D: a foreign engine's alignment: commonDelay, Δ with the device trim, the budget and its refusal") {
+TEST_CASE("a foreign engine's alignment: commonDelay, Δ with the device trim, the budget and its refusal") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -1767,7 +1767,7 @@ TEST_CASE("M7 phase D: a foreign engine's alignment: commonDelay, Δ with the de
   CHECK(st.commonDelayMs == doctest::Approx(8.0));
   CHECK(st.deltaMs == doctest::Approx(8.4));
   CHECK(st.liveBlocksHeld == 10);                // ceil((2.667 + 8 + 0.4 trim + 10.667 Live's lead) / 5.333) = 5, x2 for loop splits
-                                                 // (review round 2: the trim waits too; phase D fixes, T13-1: Live's output lead)
+                                                 //
   CHECK(st.residuals.empty());
   b.detach(id);
   b.fakeStop();
@@ -1784,7 +1784,7 @@ TEST_CASE("M7 phase D: a foreign engine's alignment: commonDelay, Δ with the de
   b.setConfig(saved);
 }
 
-TEST_CASE("v9.5: the late-anchor allowance: a foreign engine at 64 or 32 frames keeps 2.5 ms of margin, a same-device one none") {
+TEST_CASE("the late-anchor allowance: a foreign engine at 64 or 32 frames keeps 2.5 ms of margin, a same-device one none") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -1810,10 +1810,10 @@ TEST_CASE("v9.5: the late-anchor allowance: a foreign engine at 64 or 32 frames 
     b.requestHardware(id);
     REQUIRE(b.generation() != 0);
     CHECK(b.timeline().foreign);
-    CHECK(b.timeline().deltaNanos == row.delta);   // 5.167 ms at 64 frames (4 ms before v9.5), 3.833 ms at 32 (2 ms)
+    CHECK(b.timeline().deltaNanos == row.delta);   // 5.167 ms at 64 frames (4 ms before the late-anchor allowance), 3.833 ms at 32 (2 ms)
     const BridgeStatus st = b.status();
     CHECK(st.commonDelayMs == doctest::Approx(double(row.delta) / 1e6));
-    CHECK(st.liveBlocksHeld == row.blocks);        // with Live's output lead (512 frames, T13-1): ceil((1.333 + 5.167 + 10.667) /
+    CHECK(st.liveBlocksHeld == row.blocks);        // with Live's output lead (512 frames): ceil((1.333 + 5.167 + 10.667) /
                                                    // 5.333) = 4, x2; ceil((0.667 + 3.833 + 10.667) / 5.333) = 3, x2
     b.detach(id);
     b.fakeStop();
@@ -1834,7 +1834,7 @@ TEST_CASE("v9.5: the late-anchor allowance: a foreign engine at 64 or 32 frames 
   b.setConfig(saved);
 }
 
-TEST_CASE("review round 1: a latency-only change of Live's device recomputes the alignment under a new epoch") {
+TEST_CASE("a latency-only change of Live's device recomputes the alignment under a new epoch") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -1870,7 +1870,7 @@ TEST_CASE("review round 1: a latency-only change of Live's device recomputes the
   b.setConfig(saved);
 }
 
-TEST_CASE("review round 2: admission counts the trims; the alignment is recomputed from the timing the device opened with") {
+TEST_CASE("admission counts the trims; the alignment is recomputed from the timing the device opened with") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -1912,7 +1912,7 @@ TEST_CASE("review round 2: admission counts the trims; the alignment is recomput
   b.restart();
   CHECK(b.generation() != 0);
   CHECK(b.status().commonDelayMs == doctest::Approx(16.0));   // 3 x 256 / 48 kHz
-  CHECK(b.epoch().bufferFrames == 256);   // review round 3: the epoch opens with the accepted snapshot's buffer, not the first read's
+  CHECK(b.epoch().bufferFrames == 256);   // The epoch opens with the accepted snapshot's buffer, not the first read's
   b.detach(id);
   b.fakeStop();
   b.fakeLatency("es8-uid", DeviceLatency{});
@@ -1920,7 +1920,7 @@ TEST_CASE("review round 2: admission counts the trims; the alignment is recomput
   b.setConfig(saved);
 }
 
-TEST_CASE("M7: an aggregate's facts at a start: ES-5 data on a resampled sub-device refused, level notices shown") {
+TEST_CASE("an aggregate's facts at a start: ES-5 data on a resampled sub-device refused, level notices shown") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32)});
@@ -1956,7 +1956,7 @@ TEST_CASE("M7: an aggregate's facts at a start: ES-5 data on a resampled sub-dev
   b.setConfig(saved);
 }
 
-TEST_CASE("review round 1: an aggregate's listeners come first; a failed watch or a change during the start refuses its ES-5") {
+TEST_CASE("an aggregate's listeners come first; a failed watch or a change during the start refuses its ES-5") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32)});
@@ -2009,7 +2009,7 @@ TEST_CASE("review round 1: an aggregate's listeners come first; a failed watch o
   b.setConfig(saved);
 }
 
-TEST_CASE("phase D fixes (T13-4): a refusal caused by Live's output latency names it, not the engine's buffer") {
+TEST_CASE("a refusal caused by Live's output latency names it, not the engine's buffer") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -2043,7 +2043,7 @@ TEST_CASE("phase D fixes (T13-4): a refusal caused by Live's output latency name
 }
 
 namespace {
-// Phase D fixes: the ES-8 as the engine's device, Live on the Clarett (a foreign engine).
+// Fixes: the ES-8 as the engine's device, Live on the Clarett (a foreign engine).
 StudioConfig foreignStudio(const StudioConfig& saved) {
   StudioConfig c = saved;
   c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
@@ -2057,7 +2057,7 @@ StudioConfig foreignStudio(const StudioConfig& saved) {
 }
 }  // namespace
 
-TEST_CASE("phase D fixes (T11-4, T13-2, T11-5): a timing notification that changes nothing leaves a foreign engine running") {
+TEST_CASE("a timing notification that changes nothing leaves a foreign engine running") {
   // The fake's events go through the real handlers (onClientEvent, onTapEvent); each re-reads the alignment's inputs and
   // restarts only on a difference.
   Bridge& b = noDeviceBridge();
@@ -2095,7 +2095,7 @@ TEST_CASE("phase D fixes (T11-4, T13-2, T11-5): a timing notification that chang
   b.setConfig(saved);
 }
 
-TEST_CASE("phase D fixes (T14-3, T14-5): an aggregate notification restarts the engine only when the checked facts changed") {
+TEST_CASE("an aggregate notification restarts the engine only when the checked facts changed") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32)});
@@ -2148,7 +2148,7 @@ TEST_CASE("phase D fixes (T14-3, T14-5): an aggregate notification restarts the 
   b.setConfig(saved);
 }
 
-TEST_CASE("phase D fixes (T13-3): the authoritative alignment's HAL reads must agree with the accepted timing snapshot") {
+TEST_CASE("the authoritative alignment's HAL reads must agree with the accepted timing snapshot") {
   DeviceLatency lat;
   lat.bufferFrames = 128;
   lat.safetyOffset = 32;
@@ -2163,8 +2163,8 @@ TEST_CASE("phase D fixes (T13-3): the authoritative alignment's HAL reads must a
   CHECK_FALSE(timingAgrees(lat, t));
 }
 
-TEST_CASE("phase D fixes (T11-2): a failed fake start keeps no UID the name rule found") {
-  // Task 11's review probe: the ES-8 at 96 kHz with an ES-3, the device recorded by name only: the rate rule refuses the
+TEST_CASE("a failed fake start keeps no UID the name rule found") {
+  // the case: the ES-8 at 96 kHz with an ES-3, the device recorded by name only: the rate rule refuses the
   // start, and the UID found by the name rule is not recorded (as with hardware).
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
@@ -2199,7 +2199,7 @@ TEST_CASE("phase D fixes (T11-2): a failed fake start keeps no UID the name rule
   b.setConfig(saved);
 }
 
-TEST_CASE("phase D fixes (T11-1): Live's UID found by the name rule is kept only when the start succeeds") {
+TEST_CASE("Live's UID found by the name rule is kept only when the start succeeds") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -2224,7 +2224,7 @@ TEST_CASE("phase D fixes (T11-1): Live's UID found by the name rule is kept only
   b.setConfig(saved);
 }
 
-TEST_CASE("phase D fixes (T14-2): a start refused after the aggregate gate leaves no notices of it behind") {
+TEST_CASE("a start refused after the aggregate gate leaves no notices of it behind") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -2258,8 +2258,8 @@ TEST_CASE("phase D fixes (T14-2): a start refused after the aggregate gate leave
   b.setConfig(saved);
 }
 
-TEST_CASE("phase D fixes (T15-2): a generic input reads with its own volts, and a stored trim only while it fits them") {
-  // Task 15 Step 3b's bridge wiring (applyInputTrimsLocked: each device input with its port's voltsFs, index-aligned with
+TEST_CASE("a generic input reads with its own volts, and a stored trim only while it fits them") {
+  // the bridge wiring (applyInputTrimsLocked: each device input with its port's voltsFs, index-aligned with
   // the table): a 5 V DC interface input reads 0.2 of full scale as 1.0 V untrimmed; its stored trim applies; once the
   // input is 20 V, the trim no longer fits (10..40) and the input reads untrimmed with its new volts.
   Bridge& b = noDeviceBridge();
@@ -2322,7 +2322,7 @@ TEST_CASE("phase D fixes (T15-2): a generic input reads with its own volts, and 
 }
 
 namespace {
-// Phase D fixes B: topology C on the aggregate "Clarett + ES-8" (the Clarett's 20 outputs, then the ES-8's 16), the
+// Topology C on the aggregate "Clarett + ES-8" (the Clarett's 20 outputs, then the ES-8's 16), the
 // ES-8 module on 21-28 with its ES-5 on pair 4 (27/28), the ES-8 the clock master: its words pass.
 StudioConfig aggregateStudio(const StudioConfig& saved) {
   StudioConfig c = saved;
@@ -2343,7 +2343,7 @@ AggregateFacts passingFacts() {
 }
 }  // namespace
 
-TEST_CASE("phase D fixes B (Codex fixD #4): an aggregate that becomes multi-output while running is refused at its notification") {
+TEST_CASE("an aggregate that becomes multi-output while running is refused at its notification") {
   // The aggregate's own output count is read with the facts at the notification (not the start's cached count): a plain
   // 36-output aggregate whose own count no longer adds up (32: stacked), its sub-devices unchanged, is a change.
   Bridge& b = noDeviceBridge();
@@ -2368,7 +2368,7 @@ TEST_CASE("phase D fixes B (Codex fixD #4): an aggregate that becomes multi-outp
   b.setConfig(saved);
 }
 
-TEST_CASE("phase D fixes B (Codex fixD #5): the watch follows the sub-devices the start accepted, not those it first subscribed to") {
+TEST_CASE("the watch follows the sub-devices the start accepted, not those it first subscribed to") {
   // The active list changes from A/B to A/C between the subscription and the read after it: the start must not accept
   // A/C while its listeners still watch A/B (a later drift change on C would go unseen). The fake's watch subscribes to
   // the list its first read saw; the gate subscribes again when the accepted list differs.
@@ -2403,7 +2403,7 @@ TEST_CASE("phase D fixes B (Codex fixD #5): the watch follows the sub-devices th
   b.setConfig(saved);
 }
 
-TEST_CASE("phase D fixes C (Codex fixD2 #3): a sub-device removed and added again as a new object is a change, though its UID is the same") {
+TEST_CASE("a sub-device removed and added again as a new object is a change, though its UID is the same") {
   // The watch listens to the sub-device objects of the active list; a sub-device re-added under the same UID is a new
   // object (its drift listener is on the old one). Its notification, with otherwise equal facts, restarts the engine so
   // the watch subscribes to the new object.
@@ -2438,7 +2438,7 @@ TEST_CASE("phase D fixes C (Codex fixD2 #3): a sub-device removed and added agai
   b.setConfig(saved);
 }
 
-TEST_CASE("status (Task 15a, v9.12): the cut counters come through status; dropped does not show every cut") {
+TEST_CASE("status: the cut counters come through status; dropped does not show every cut") {
   Bridge& b = noDeviceBridge();
   const uint32_t id = b.attach();
   b.requestHardware(id);
@@ -2479,7 +2479,7 @@ TEST_CASE("status (Task 15a, v9.12): the cut counters come through status; dropp
   b.detach(id);
 }
 
-TEST_CASE("status (Task 15c): the cut record comes through status; dropped and cuts are its totals, per status") {
+TEST_CASE("status: the cut record comes through status; dropped and cuts are its totals, per status") {
   Bridge& b = noDeviceBridge();
   const uint32_t id = b.attach();
   b.requestHardware(id);
@@ -2527,17 +2527,17 @@ TEST_CASE("status (Task 15c): the cut record comes through status; dropped and c
   b.detach(id);
 }
 
-TEST_CASE("status (Task 15a, v9.7): the tap's large outliers and early starts come through status with the filters' counters") {
+TEST_CASE("status: the tap's large outliers and early starts come through status with the filters' counters") {
   Bridge& b = noDeviceBridge();
   const BridgeStatus s = b.status();
   CHECK(s.timelineFilter.liveLargeOutliers == 0);   // no tap runs in the fake
   CHECK(s.timelineFilter.tapEarlyStarts == 0);
-  CHECK(s.timelineFilter.livePeriodPpm == 0.0);      // Gate D rerun: the tap filter's period, and the rule of its line
+  CHECK(s.timelineFilter.livePeriodPpm == 0.0);      // The tap filter's period, and the rule of its line
   CHECK(s.timelineFilter.liveLastRestart == "none");
 }
 
 namespace {
-// Task 15b: topology A's shape in the fake: the ES-8 the engine's device, Live on the Clarett (foreign) unless sameDevice.
+// Topology A's shape in the fake: the ES-8 the engine's device, Live on the Clarett (foreign) unless sameDevice.
 StudioConfig bufferStudio(const StudioConfig& saved, bool sameDevice) {
   StudioConfig c = saved;
   c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
@@ -2555,7 +2555,7 @@ StudioConfig bufferStudio(const StudioConfig& saved, bool sameDevice) {
 }
 }  // namespace
 
-TEST_CASE("Task 15b: a foreign engine opens at the configured buffer; a change restarts it; absent: the device as it is") {
+TEST_CASE("a foreign engine opens at the configured buffer; a change restarts it; absent: the device as it is") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -2614,7 +2614,7 @@ TEST_CASE("Task 15b: a foreign engine opens at the configured buffer; a change r
   b.setConfig(saved);
 }
 
-TEST_CASE("Task 15b: each failure of the setting refuses the start with its text and leaves the bridge stopped") {
+TEST_CASE("each failure of the setting refuses the start with its text and leaves the bridge stopped") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -2655,7 +2655,7 @@ TEST_CASE("Task 15b: each failure of the setting refuses the start with its text
   b.setConfig(saved);
 }
 
-TEST_CASE("Task 15b: the budget refusal (Decision 33) is evaluated against the size in force") {
+TEST_CASE("the budget refusal is evaluated against the size in force") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -2686,7 +2686,7 @@ TEST_CASE("Task 15b: the budget refusal (Decision 33) is evaluated against the s
   b.setConfig(saved);
 }
 
-TEST_CASE("Task 15b: the interleaving: another client changes the size between the setting and the open") {
+TEST_CASE("the interleaving: another client changes the size between the setting and the open") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -2731,7 +2731,7 @@ TEST_CASE("Task 15b: the interleaving: another client changes the size between t
   b.setConfig(saved);
 }
 
-TEST_CASE("Task 15b: on Live's own device the setting is skipped, with a notice; a buffer change republishes, no restart") {
+TEST_CASE("on Live's own device the setting is skipped, with a notice; a buffer change republishes, no restart") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -2760,7 +2760,7 @@ TEST_CASE("Task 15b: on Live's own device the setting is skipped, with a notice;
   b.setConfig(saved);
 }
 
-TEST_CASE("Task 16 (v9.12, T15-1): an input past the device: inputs on, status().inputSkipped says why, inputError empty") {
+TEST_CASE("an input past the device: inputs on, status().inputSkipped says why, inputError empty") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0, 16, 12)});
@@ -2805,7 +2805,7 @@ TEST_CASE("Task 16 (v9.12, T15-1): an input past the device: inputs on, status()
   b.setConfig(saved);
 }
 
-// M7 Task 18 (Step 2): the Hardware page's Apply (studioApplied, then setConfig) and the refused studio's recovery draft.
+// The Hardware page's Apply (studioApplied, then setConfig) and the refused studio's recovery draft.
 namespace {
 StudioConfig refusedStudio(StudioConfig c) {
   c.origin = StudioOrigin::Explicit;
@@ -2820,7 +2820,7 @@ void writeFile(const std::filesystem::path& p, const std::string& text) {
 }
 }  // namespace
 
-TEST_CASE("Task 18: migratedDraft from a refused studio and a config.v2.json naming an ES-8: one ES-8 on USB, valid") {
+TEST_CASE("migratedDraft from a refused studio and a config.v2.json naming an ES-8: one ES-8 on USB, valid") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   const std::filesystem::path backup = ConfigStore::defaultDir() / "config.v2.json";
@@ -2839,7 +2839,7 @@ TEST_CASE("Task 18: migratedDraft from a refused studio and a config.v2.json nam
   b.setConfig(saved);
 }
 
-TEST_CASE("Task 18 (Codex item 87): the recovery draft carries the backup's trims, applied and saved exactly") {
+TEST_CASE("the recovery draft carries the backup's trims, applied and saved exactly") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   const std::filesystem::path dir = ConfigStore::defaultDir();
@@ -2870,7 +2870,7 @@ TEST_CASE("Task 18 (Codex item 87): the recovery draft carries the backup's trim
   b.setConfig(saved);
 }
 
-TEST_CASE("Gate F fixes (H6, Note 6): the recovery's Apply saves the backup's input trims; any other Apply keeps the bridge's") {
+TEST_CASE(" the recovery's Apply saves the backup's input trims; any other Apply keeps the bridge's") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   const std::filesystem::path dir = ConfigStore::defaultDir();
@@ -2908,7 +2908,7 @@ TEST_CASE("Gate F fixes (H6, Note 6): the recovery's Apply saves the backup's in
   b.setConfig(saved, true);   // the test's own trims back
 }
 
-TEST_CASE("Task 18: an applied studio with deviceTrimMs {dev1: -0.3} moves a foreign engine's delta from 8.0 to 7.7 ms") {
+TEST_CASE("an applied studio with deviceTrimMs {dev1: -0.3} moves a foreign engine's delta from 8.0 to 7.7 ms") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -2940,7 +2940,7 @@ TEST_CASE("Task 18: an applied studio with deviceTrimMs {dev1: -0.3} moves a for
   b.setConfig(saved);
 }
 
-// ---- M7 Task 15c (GD-3): why an engine restarted ----
+// ---- Why an engine restarted ----
 
 namespace {
 // The attempts recorded since `before` (the ring keeps the newest kRestartsKept; attempt numbers are cumulative).
@@ -2953,7 +2953,7 @@ std::vector<RestartAttempt> attemptsSince(const BridgeStatus& before, const Brid
 }
 }  // namespace
 
-TEST_CASE("restarts (Task 15c, GD-3): the pure comparisons name the fact that changed") {
+TEST_CASE("restarts: the pure comparisons name the fact that changed") {
   DeviceLatency a;
   a.rate = 48000.0;
   a.bufferFrames = 128;
@@ -3012,7 +3012,7 @@ TEST_CASE("restarts (Task 15c, GD-3): the pure comparisons name the fact that ch
   CHECK(aggregateChange(f, g) == "outputs -1 -> 36");
 }
 
-TEST_CASE("restarts (Task 15c, GD-3): a buffer or latency change of a foreign engine records its cause; nothing changed, nothing recorded") {
+TEST_CASE("restarts: a buffer or latency change of a foreign engine records its cause; nothing changed, nothing recorded") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -3068,11 +3068,11 @@ TEST_CASE("restarts (Task 15c, GD-3): a buffer or latency change of a foreign en
   b.setConfig(saved);
 }
 
-TEST_CASE("Gate F fixes (M2, Note 2): a start the budget refused is tried again, once per change of Live's buffer or rate") {
+TEST_CASE("a start the budget refused is tried again, once per change of Live's buffer or rate") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
-  DeviceLatency live;   // Live on the Clarett at 64 frames, the ES-8 at 512 (M2 step 9)
+  DeviceLatency live;   // Live on the Clarett at 64 frames, the ES-8 at 512
   live.rate = 48000.0;
   live.bufferFrames = 64;
   live.streams = {StreamLatency{1, 20, 0}};
@@ -3117,7 +3117,7 @@ TEST_CASE("Gate F fixes (M2, Note 2): a start the budget refused is tried again,
   CHECK(got[0].cause == "rate");
   CHECK(got[0].detail == "rate 48000 -> 44100 (refused start retried)");
   CHECK(got[0].result.rfind("refused: ES-8 buffer too large for Live's block (512 frames against 128)", 0) == 0);
-  // Live 128 -> 256 at 48 kHz: the retry starts it (22 Live blocks held in M2).
+  // Live 128 -> 256 at 48 kHz: the retry starts it (22 Live blocks held).
   live.rate = 48000.0;
   live.bufferFrames = 256;
   b.fakeLatency("clarett-uid", live);
@@ -3163,7 +3163,7 @@ TEST_CASE("Gate F fixes (M2, Note 2): a start the budget refused is tried again,
   b.setConfig(saved);
 }
 
-TEST_CASE("Gate F fixes (review #2): a change of Live's buffer before the refusal's listener is in place still retries once") {
+TEST_CASE("a change of Live's buffer before the refusal's listener is in place still retries once") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
@@ -3203,7 +3203,7 @@ TEST_CASE("Gate F fixes (review #2): a change of Live's buffer before the refusa
   b.setConfig(saved);
 }
 
-TEST_CASE("Gate F fixes (review #3): the refusal's watch follows Live's device out and back in under a new object id") {
+TEST_CASE("the refusal's watch follows Live's device out and back in under a new object id") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   DeviceInfo clarett = fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20);
@@ -3259,7 +3259,7 @@ TEST_CASE("Gate F fixes (review #3): the refusal's watch follows Live's device o
   b.setConfig(saved);
 }
 
-TEST_CASE("Gate F fixes (confirmation #1): a notification queued before the watch retired retries nothing; the replug still does") {
+TEST_CASE("a notification queued before the watch retired retries nothing; the replug still does") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   DeviceInfo clarett = fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20);
@@ -3300,7 +3300,7 @@ TEST_CASE("Gate F fixes (confirmation #1): a notification queued before the watc
   b.setConfig(saved);
 }
 
-TEST_CASE("Gate F fixes (confirmation #3): Live's device unplugged during the retry's start: the watch comes back with the replug") {
+TEST_CASE("Live's device unplugged during the retry's start: the watch comes back with the replug") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   DeviceInfo clarett = fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20);
@@ -3343,7 +3343,7 @@ TEST_CASE("Gate F fixes (confirmation #3): Live's device unplugged during the re
   b.setConfig(saved);
 }
 
-TEST_CASE("restarts (Task 15c, GD-3): an aggregate's re-added sub-device, a new studio, Restart audio, a rewind, a refused start") {
+TEST_CASE("restarts: an aggregate's re-added sub-device, a new studio, Restart audio, a rewind, a refused start") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   // The aggregate: the ES-8 unplugged and plugged in again (a new object).
@@ -3432,7 +3432,7 @@ TEST_CASE("restarts (Task 15c, GD-3): an aggregate's re-added sub-device, a new 
   b.setConfig(saved);
 }
 
-TEST_CASE("restarts (Task 15c, GD-3): the status keeps the newest 8, newest last, numbered cumulatively") {
+TEST_CASE("restarts: the status keeps the newest 8, newest last, numbered cumulatively") {
   Bridge& b = noDeviceBridge();
   REQUIRE(b.fakeStart(48000.0, 512));
   const uint32_t id = b.attach();
@@ -3447,7 +3447,7 @@ TEST_CASE("restarts (Task 15c, GD-3): the status keeps the newest 8, newest last
   b.fakeStop();
 }
 
-TEST_CASE("status (Task 15c fixes, Codex review of 43aee1c #2): a torn cut-record read after a new start never shows the old run's record") {
+TEST_CASE("status: a torn cut-record read after a new start never shows the old run's record") {
   Bridge& b = noDeviceBridge();
   const uint32_t id = b.attach();
   b.requestHardware(id);

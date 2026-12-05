@@ -135,7 +135,7 @@ TEST_CASE("calibration commands: openCalibration's refusals, first failing check
     f.active = true;
     CHECK(openRefusal(f) == "set a pitch port first");
     f.pitchClaimed = true;
-    CHECK(openRefusal(f) == "voice 2 is calibrating");   // the swept voice itself (Task 13's caption agrees)
+    CHECK(openRefusal(f) == "voice 2 is calibrating");   // the swept voice itself (the caption agrees)
     f.sweepingVoice = 0;
     CHECK(openRefusal(f) == "voice 3 of 'Bass' is calibrating");
     f.holder.reset();
@@ -163,7 +163,7 @@ TEST_CASE("calibration commands: openCalibration's refusals, first failing check
   f = ready();
   f.active = false;
   f.pitchClaimed = false;
-  CHECK(openRefusal(f) == "the instance is deactivated, bypassed or rendering offline");   // design §13: no run while suspended
+  CHECK(openRefusal(f) == "the instance is deactivated, bypassed or rendering offline");   // No run while suspended
   f = ready();
   f.pitchClaimed = false;
   CHECK(openRefusal(f) == "set a pitch port first");
@@ -175,7 +175,7 @@ TEST_CASE("calibration commands: openCalibration's refusals, first failing check
   CHECK(openRefusal(f) == "voice 2 of 'Bass' is calibrating");
   f.holder = Hold{4, 2, "Lead"};   // our own hold (the panel on another voice, listening): we may take it again
   CHECK(openRefusal(f) == "");
-  f.holder = Hold{4, 0, "Lead"};   // M4: our own input trim run holds it: not taken over
+  f.holder = Hold{4, 0, "Lead"};   // Our own input trim run holds it: not taken over
   CHECK(openRefusal(f) == "'Lead' is trimming an input");
   f.holder = Hold{9, 0, "Bass"};
   CHECK(openRefusal(f) == "'Bass' is trimming an input");
@@ -213,7 +213,7 @@ TEST_CASE("calibration commands: a role, voice-port or voice-count edit moves th
   CHECK(epoch == recorded + 2);      // Voice -> Clock -> Voice: the run ends at its next check
   CHECK(std::string(roleEditCause(Role::Voice, Role::Cv)) == kRoleChanged);
   CHECK(roleEditCause(Role::Voice, Role::Voice) == nullptr);   // setRole to the role it has
-  PortRef pitch = outName(1);   // M7: the state's names
+  PortRef pitch = outName(1);   // The state's names
   for (const PortRef& next : {outName(2), outName(1)}) {
     if (portEditCause("pitch1", pitch, next, 1))
       ++epoch;
@@ -231,7 +231,7 @@ TEST_CASE("calibration commands: a role, voice-port or voice-count edit moves th
     CHECK(portEditCause(other, outName(1), outName(2), 1) == nullptr);
   CHECK(voicePortSignal("pitch4"));
   CHECK(voicePortSignal("gate1"));
-  CHECK(voicePortSignal("aux2"));   // M5: a voice's Aux port, like velocity and mod
+  CHECK(voicePortSignal("aux2"));   // A voice's Aux port, like velocity and mod
   CHECK(std::string(portEditCause("aux1", PortRef(), outName(5), 1)) == kVoicesChanged);
   CHECK_FALSE(voicePortSignal("aux5"));
   CHECK_FALSE(voicePortSignal("pitch"));
@@ -241,7 +241,7 @@ TEST_CASE("calibration commands: a role, voice-port or voice-count edit moves th
       ++epoch;
     voices = next;
   }
-  CHECK(epoch == recorded + 6);      // Voices 2 -> 1 -> 2: voice 2 was inactive in between (Codex round 4)
+  CHECK(epoch == recorded + 6);      // Voices 2 -> 1 -> 2: voice 2 was inactive in between
   CHECK(std::string(voiceCountEditCause(2, 1, 2)) == kPortLost);       // lowered below the calibrated voice
   CHECK(std::string(voiceCountEditCause(1, 2, 1)) == kVoicesChanged);  // raised: voice 1's own pitch port is untouched
   CHECK(std::string(voiceCountEditCause(4, 3, 1)) == kVoicesChanged);  // lowered, voice 1 still active
@@ -337,7 +337,7 @@ TEST_CASE("calibration commands: curves, thinning, the date and the output name"
   CHECK_FALSE(outputPortName(0));
   CHECK_FALSE(outputPortName(9));
   CHECK(holderText(2, "Bass") == "voice 2 of 'Bass' is calibrating");
-  CHECK(holderText(0, "Bass") == "'Bass' is trimming an input");   // M4: voice 0 is an input trim run
+  CHECK(holderText(0, "Bass") == "'Bass' is trimming an input");   // Voice 0 is an input trim run
   // tryBeginCalibration's refusal: a holder, or none (the slot is not live: no holder is filled in).
   CHECK(beginRefusal(Hold{4, 0, "Lead"}) == "'Lead' is trimming an input");
   CHECK(beginRefusal(Hold{4, 2, "Bass"}) == "voice 2 of 'Bass' is calibrating");
@@ -355,8 +355,8 @@ TEST_CASE("calibration commands: curves, thinning, the date and the output name"
   CHECK(std::string(kStateLoaded) == "stateLoaded");
 }
 
-TEST_CASE("calibration commands (M7 Task 17a): a 12-bit output is no calibration target; any input channel may listen") {
-  // Design §10: the calibrator drives a level port; a Cv12 port (an ESX-8CV output, 12-bit, updated every 24 samples)
+TEST_CASE("calibration commands: a 12-bit output is no calibration target; any input channel may listen") {
+  // The calibrator drives a level port; a Cv12 port (an ESX-8CV output, 12-bit, updated every 24 samples)
   // is refused after the pitch claim and before the holder checks.
   OpenFacts f = ready();
   f.pitchCv12 = "esx8cv.out3";
@@ -367,7 +367,7 @@ TEST_CASE("calibration commands (M7 Task 17a): a 12-bit output is no calibration
   f.pitchCv12 = "esx8cv.out3";
   f.bridgeRunning = false;
   CHECK(openRefusal(f) == "bridge stopped");
-  // Decision 56 (design §4.5, §10): the listen input is any CoreAudio input channel by device UID. The studio may map
+  // The listen input is any CoreAudio input channel by device UID. The studio may map
   // MOTU-UID's channel 1 to an AC-coupled generic input (unavailable as a route source or trim input): the listen check
   // never reads the studio, so it is accepted (a VCO's audio passes AC coupling).
   const std::vector<Input> inputs = {{"UltraLite-mk5", "MOTU-UID", {"Mic 1", "Mic 2"}}};

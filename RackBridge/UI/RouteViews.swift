@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The Routes section of the Voice and CV pages (M4 design §8; M6 design §8): the active role's routes from the ES-8
-/// inputs and the role's LFOs and envelopes, Add route (a menu of sources, M6) with the count, and a line on the inputs'
+/// The Routes section of the Voice and CV pages: the active role's routes from the ES-8
+/// inputs and the role's LFOs and envelopes, Add route (a menu of sources) with the count, and a line on the inputs'
 /// state while a route reads one. Everything it shows and enables comes from `ModSection` (UI/Core).
 struct ModSectionView: View {
   @EnvironmentObject var state: RackBridgeState
@@ -34,7 +34,7 @@ struct ModSectionView: View {
   }
 }
 
-/// M6 (design §8.1): Add route as a menu of the role's sources, each with its summary ("LFO 1 · Sine 2.00 Hz"). The route
+/// Add route as a menu of the role's sources, each with its summary ("LFO 1 · Sine 2.00 Hz"). The route
 /// is born pointing at that source, onto the role's first destination (`mixerSlot` on the Mixer page), switched off.
 struct AddRouteMenu: View {
   @EnvironmentObject var state: RackBridgeState
@@ -58,25 +58,25 @@ struct AddRouteMenu: View {
   }
 }
 
-/// One route (M6 design §8): on, the source (its summary, and for a modulator an arrow that opens its row), the
+/// One route: on, the source (its summary, and for a modulator an arrow that opens its row), the
 /// destination and remove on the first line; the Depth and Offset knobs in the destination's unit and the slew on the
 /// second (the depth's readout red while the route clipped within the last second); a pitch route's mode and quantize
 /// on a third. A note says why it adds nothing.
 struct RouteRowView: View {
   @EnvironmentObject var state: RackBridgeState
   let row: RouteRow
-  /// The page's role, the slot and the state-load count the row was drawn at: its edits carry it (M6: a draft committed
-  /// after a state load is discarded, Codex plan round 1 #3).
+  /// The page's role, the slot and the state-load count the row was drawn at: its edits carry it (a draft committed
+  /// after a state load is discarded).
   let origin: ModulatorOrigin
   let destinations: [RouteDestination]
-  /// Fix H2: Add route's menu (`ModSection.addSources`: generators first, with their summaries, greyed as there); the
+  /// Add route's menu (`ModSection.addSources`: generators first, with their summaries, greyed as there); the
   /// row's own source stays enabled (`ModSection.rowSources`).
   let sources: [(choice: Choice, enabled: Bool)]
 
   var body: some View {
     let r = row.route
     let d = row.depth
-    // Fix D (Codex gate 4 #1): the knobs' unit: a change drops what they hold in the old one.
+    // The knobs' unit: a change drops what they hold in the old one.
     let unit = "\(r.dest) \(r.mode) \(r.source) \(d.bipolar)"
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 6) {
@@ -86,7 +86,7 @@ struct RouteRowView: View {
           .accessibilityLabel("Route \(r.id) on")
           .help("Off: the route fades out over 10 ms (and in again when switched on). A new route starts off.")
         Menu {
-          // T17b-2: with the snapshot, so a current source the menu lacks reads the studio's reason.
+          // With the snapshot, so a current source the menu lacks reads the studio's reason.
           ForEach(ModSection.rowSources(sources, current: r.source, state.snapshot), id: \.choice.id) { item in
             let c = item.choice
             Button { state.editRoute(id: r.id, RouteFields(source: c.id), origin: origin) } label: {
@@ -95,10 +95,10 @@ struct RouteRowView: View {
             .disabled(!item.enabled)
           }
         } label: {
-          // Task 17b: an unresolved source red (its reason in the row's note).
+          // An unresolved source red (its reason in the row's note).
           Text(row.sourceSummary).lineLimit(1).foregroundStyle(row.unresolved ? Color.red : Color.primary)
         }
-        // Fix G: with no width proposed the menus ask for 110 and 100 pt, not their titles' widths: the line at its ideal
+        // With no width proposed the menus ask for 110 and 100 pt, not their titles' widths: the line at its ideal
         // width stays inside 396 pt (Live laid lines out at that width).
         .frame(minWidth: 0, idealWidth: 110, maxWidth: 190, alignment: .leading)
         .clipped()   // fix H5: nothing drawn past its frame (Live draws text wider than it lays it out)
@@ -180,11 +180,11 @@ struct ClipLight: View {
   }
 }
 
-/// A route box's name in small type above it (M4 fixes). VoiceOver reads the field's own label, not this.
+/// A route box's name in small type above it. VoiceOver reads the field's own label, not this.
 struct FieldCaption<Content: View>: View {
   let caption: String
   let content: Content
-  /// M5 fixes: a disabled field's caption dims with its value (a Text does not on its own).
+  /// A disabled field's caption dims with its value (a Text does not on its own).
   @Environment(\.isEnabled) private var enabled
 
   init(_ caption: String, @ViewBuilder content: () -> Content) {
@@ -200,7 +200,7 @@ struct FieldCaption<Content: View>: View {
   }
 }
 
-/// The Mixer role (M4 design §1, §8; Task 17b: slots): up to eight slots, each claiming a level output of the
+/// The Mixer role: up to eight slots, each claiming a level output of the
 /// instance's device ("Add output" offers the free ones, each with its range), and the routes onto each (four at most).
 /// Each slot's output carries the sum of its routes.
 struct MixerView: View {
@@ -214,13 +214,13 @@ struct MixerView: View {
     let destinations = RouteText.destinations(s)
     let choices = MixerModel.addChoices(s)
     ModulatorScroll { Form {
-      ModulatorsSectionView(snapshot: s, page: "mixer")   // M5: the Mixer's LFOs and envelopes, above its outputs and their routes
+      ModulatorsSectionView(snapshot: s, page: "mixer")   // The Mixer's LFOs and envelopes, above its outputs and their routes
       Section {
         ForEach(outputs) { o in
           HStack(spacing: 8) {
             Text(o.title).fitsWidth(ideal: 140, lines: 1)
             Spacer(minLength: 4)
-            // M6 (design §11, review B1, B3): what the output carries, red while it clipped (the dot went).
+            // What the output carries, red while it clipped (the dot went).
             if let v = o.volts {
               Text(v).monospacedDigit().foregroundStyle(o.clip ? Color.red : Color.secondary)
                 .help(o.clip ? "Clipped: the sum hit the output's limit" : "What the output carries")
@@ -288,9 +288,9 @@ struct MixerView: View {
   }
 }
 
-/// Rack › Audio and timing's Inputs (M4 design §8; instance-and-rack phase D, Playing now): the switch, the inputs' state
+/// Rack › Audio and timing's Inputs (Playing now): the switch, the inputs' state
 /// lines (the microphone permission among them) with Retry or Turn on, and the hint for Live. Each input's meter, volts,
-/// clip light, trim and readers are on its jack's page (design §3).
+/// clip light, trim and readers are on its jack's page.
 struct InputsSectionView: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
@@ -338,7 +338,7 @@ struct InputMeterBar: View {
   }
 }
 
-/// A jack's input trim (M4 design §7; Task 17b: by port; instance-and-rack phase C: on the input's own page, the input
+/// A jack's input trim (by port; on the input's own page, the input
 /// fixed): pick the trimmed reference output patched into it, Start (the plug-in sends −4…+4 V at the ports' volts, fits
 /// and checks at ±3 V, then stores the trim), Cancel; the progress and the result or why it stopped. Start's enabled state
 /// and caption follow the plug-in's refusals (`TrimPanelModel`). Turn inputs on is the Input section's (above it).

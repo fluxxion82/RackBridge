@@ -3,18 +3,18 @@ import Combine
 import ObjectiveC
 import SwiftUI
 
-// Offscreen layout harness for the editor pages (M4, Task 14): renders each page at the plug-in's default (M6: 600 x 560)
-// and minimum (420 x 320) sizes, and tall (2400 pt: the whole page; M6: 600 and 420 wide), to PNGs in the output directory, from the golden
-// snapshot fixtures. M5: the dense Voice page (four modulator rows, eight routes; snapshot-modulators) and the CV and
-// Mixer pages with every trigger's fields. M6 Phase C: the collapsed rows, and each kind of row open (`-lfo1`, `-env1`
+// Offscreen layout harness for the editor pages: renders each page at the plug-in's default (600 x 560)
+// and minimum (420 x 320) sizes, and tall (2400 pt: the whole page; 600 and 420 wide), to PNGs in the output directory, from the golden
+// snapshot fixtures. The dense Voice page (four modulator rows, eight routes; snapshot-modulators) and the CV and
+// Mixer pages with every trigger's fields. The collapsed rows, and each kind of row open (`-lfo1`, `-env1`
 // …: the page with that row expanded, as a click on its line does). Needs
 // AppKit and a window server: run by hand (tests/layout/run_layout.sh), not by check.sh. Look at every PNG: clipped
-// text, a row wider than the page, a control off the edge. M4 fixes, Task 3: after the pages, an interaction check of
-// a jack's output trim (`trimInteraction`; phase C: on the jack's page); it prints `FAIL: <what>` and the harness exits
+// text, a row wider than the page, a control off the edge. After the pages, an interaction check of
+// a jack's output trim (`trimInteraction`; on the jack's page); it prints `FAIL: <what>` and the harness exits
 // non-zero.
 // Usage: layout <output dir> <fixtures dir>
 //
-// Fix H round 2 (review M2, Codex gate H1): this harness runs on the owner's machine and must take no focus. Every window
+// Round 2: this harness runs on the owner's machine and must take no focus. Every window
 // it makes is an `OffscreenPanel` / `OffscreenWindow`: never key, never main; `makeKey` and `makeKeyAndOrderFront` are
 // counted (`keyRequests`), not performed. Key events go to a panel through `panel.sendEvent` (the first responder gets
 // them in a window that is not key). After every section `sectionDone` checks that no window of this app is key, that
@@ -84,10 +84,10 @@ NSApp.setActivationPolicy(.prohibited)
 
 func load(_ name: String) -> Snapshot { try! Snapshot.decode(Data(contentsOf: URL(fileURLWithPath: "\(fixtures)/\(name).json"))) }
 
-/// M7 Task 17b: topology A's pages by module and port (snapshot-studio-a: the ES-8 on USB with the ES-3 and the ES-5, a
+/// Topology A's pages by module and port (snapshot-studio-a: the ES-8 on USB with the ES-3 and the ES-5, a
 /// MOTU on dev2): a Mixer with slots holding ES-3 and ES-8 outputs, a Voice whose table was measured at other volts than
 /// its port's (the "recalibrate" line), a jack's page (ES-3 out 2, held by this instance), the MOTU's 8.5 V output as the
-/// instance's interface, the overview by interface and module (phase C; kinds 2 and 3: `rackPage`).
+/// instance's interface, the overview by interface and module (kinds 2 and 3: `rackPage`).
 func studioAPages() -> [(String, Snapshot, Int)] {
   let a = load("snapshot-studio-a")
   var mixer = a
@@ -111,7 +111,7 @@ func studioAPages() -> [(String, Snapshot, Int)] {
           ("jack-motu", motu, 2), ("overview-a", a, 3), ("overview-one-interface", load("snapshot-running"), 3)]
 }
 
-/// T17b-1, T17b-4, T18-8: topology A grown to a full chain with the longest labels: a generic interface on the instance's
+/// Topology A grown to a full chain with the longest labels: a generic interface on the instance's
 /// device with 12 outputs and 12 inputs labelled with 24 code points ("MOTU UltraLite-mk5 Rack1", the label limit), six
 /// ESX-8CV, and a 34-character CoreAudio name for the device (CoreAudio names have no limit).
 func longChain() -> Snapshot {
@@ -166,7 +166,7 @@ func longChainPages() -> [(String, Snapshot, Int, String?)] {
           ("jack-long-in", cal, 2, nil), ("overview-long", a, 3, nil), ("voice-long", voice, 0, nil)]
 }
 
-/// Phase C: topology A with a 16-output interface on the ES-8's device (two rows of eight on the overview).
+/// Topology A with a 16-output interface on the ES-8's device (two rows of eight on the overview).
 func sixteenOutputs() -> Snapshot {
   var s = load("snapshot-studio-a")
   for n in 1...16 {
@@ -176,7 +176,7 @@ func sixteenOutputs() -> Snapshot {
   return s
 }
 
-/// Phase C: snapshot-running as a Voice with an input trim measuring ES-8 in 1 against ES-8 out 2 (held as the
+/// Snapshot-running as a Voice with an input trim measuring ES-8 in 1 against ES-8 out 2 (held as the
 /// reference by this instance, 7 "Clock A"), no test level.
 func trimRunning() -> Snapshot {
   var s = load("snapshot-running")
@@ -187,14 +187,14 @@ func trimRunning() -> Snapshot {
   return s
 }
 
-/// Phase C: topology A with the inputs switched off (the Device page switch off).
+/// Topology A with the inputs switched off (the Device page switch off).
 func inputsSwitchedOff() -> Snapshot {
   var s = load("snapshot-studio-a")
   s.inputs.allowed = false
   return s
 }
 
-/// Phase C: the port each jack page of the render lists shows (kind 2), by page name.
+/// The port each jack page of the render lists shows (kind 2), by page name.
 let jackPagePorts: [String: String] = [
   "jack": "es8.out3", "jack-refused": "es8.out3", "jack-a": "es3.out2", "jack-motu": "generic.out1",
   "jack-long": "generic-2.out12", "jack-long-in": "generic-2.in12",
@@ -205,7 +205,7 @@ let jackPagePorts: [String: String] = [
   kind == 2 ? AnyView(JackDetailView(port: jackPagePorts[name] ?? "")) : AnyView(RackOverviewView())
 }
 
-/// T16-1: the Live lines in every state (phase D: on Audio and timing and on Diagnostics, kind 1): foreign and held after
+/// The Live lines in every state (on Audio and timing and on Diagnostics, kind 1): foreign and held after
 /// a dropout (the fixture: a residual, a notice, the counters); foreign after the tap failed (Live's error, two residuals,
 /// the long buffer notice, a long CoreAudio name for Live's device); on Live's own device with the buffer notice; a
 /// refused studio (stopped).
@@ -229,11 +229,11 @@ func devicePages() -> [(String, Snapshot)] {
           ("audio-refused", load("snapshot-studio-refused"))]
 }
 
-/// M7 Task 18: the Hardware page's states (name, snapshot, what the editor did): topology A with the MOTU offline and an
+/// The Hardware page's states (name, snapshot, what the editor did): topology A with the MOTU offline and an
 /// edit whose check came back refused; the ES-8's fields open with the ES-3's removal awaiting its confirmation; an NTX-8CV
 /// and a generic interface (the unverified lines, the notes, the cabling warning) with the generic form open; the ES-8
-/// chosen over USB while it is not connected (v9.12); M6's map on a plain ES-8 with the repair offer (v9.12, Step 2b); a
-/// refused config.json with the recovery offer; one the typed draft cannot take, shown as written (gate F #7).
+/// chosen over USB while it is not connected; v0.1's map on a plain ES-8 with the repair offer; a
+/// refused config.json with the recovery offer; one the typed draft cannot take, shown as written.
 @MainActor func hardwarePages() -> [(String, Snapshot, (RackBridgeState) -> Void)] {
   let a = load("snapshot-studio-a")
   var checked = a
@@ -278,11 +278,11 @@ func devicePages() -> [(String, Snapshot)] {
   m6.bridge.error = m6Error
   var refused = a
   refused.studio.refused = "modules[3]: unknown type 'esx8md'"
-  // Gate F #7: a refused studio the typed draft cannot take (a wrong-typed channel): shown as written, one long line.
+  // A refused studio the typed draft cannot take (a wrong-typed channel): shown as written, one long line.
   var unreadable = refused
   unreadable.studio.refused = "modules[0].outs[1]: not a channel"
   unreadable.studio.json = #"{"devices":[{"id":"dev1","uid":"AppleUSBAudioEngine:Expert Sleepers Ltd.:ES-8:14200000:1,2","name":"ES-8"}],"liveDevice":{"name":"Clarett 8Pre","channel":1},"modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","link":"usb","outs":[1,"two",3,4,5,6,7,8],"ins":[1,2,3,4]},{"id":"es5","type":"es5","label":"ES-5","host":"es8","pair":4}]}"#
-  // T18-8: the full chain (ES-8 + ES-3, an ES-5 on each, six expanders on depth-2 rows, an NTX-8CV on a second device)
+  // The full chain (ES-8 + ES-3, an ES-5 on each, six expanders on depth-2 rows, an NTX-8CV on a second device)
   // with 24-code-point labels and a 34-character device name, an expander's fields open.
   var chain = a
   var c = HardwareDraft()
@@ -305,7 +305,7 @@ func devicePages() -> [(String, Snapshot)] {
   chain.devices = [DetectedDeviceStatus(uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev", outputs: 16, inputs: 12, rate: 48000),
                    DetectedDeviceStatus(uid: "CL-UID", name: "Clarett 8Pre", outputs: 26, inputs: 20, rate: 48000)]
   let editEsx: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.editing = "esx8cv-3"; $0.removing = "es5-2" } }
-  // T18-1: a started draft whose studio another instance changed meanwhile (the warning and Continue with my changes).
+  // A started draft whose studio another instance changed meanwhile (the warning and Continue with my changes).
   let moved: (RackBridgeState) -> Void = { st in
     st.setHardwareView { $0.edit { $0.liveDevice = DraftLiveDevice() } }
     var other = a
@@ -314,7 +314,7 @@ func devicePages() -> [(String, Snapshot)] {
     other.studio.json = d.json()
     st.applySnapshot(try! JSONEncoder().encode(other))
   }
-  // T18-3, T18-4: the buffer notice under its device, and the device replaced (the "start afresh" line).
+  // The buffer notice under its device, and the device replaced (the "start afresh" line).
   var notice = a
   notice.bridge.deviceNotices = ["deviceBufferFrames.dev1 is not applied: 'Expert Sleepers ES-8 USB Audio Dev' is Live's device, whose buffer Live sets"]
   let replaced: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.edit { $0.replaceDevice("dev1", uid: "CL-UID", name: "Clarett 8Pre") } } }
@@ -387,7 +387,7 @@ func devicePages() -> [(String, Snapshot)] {
       }
     }
   }
-  // Owner's review: every mark label at once (topology A's trim and buffer: "custom: timing trim, buffer"; the ES-3's
+  // Every mark label at once (topology A's trim and buffer: "custom: timing trim, buffer"; the ES-3's
   // channels; the ES-5's pair; Live's output channel), with 24-code-point labels, Advanced closed.
   let customMarks: (RackBridgeState) -> Void = { st in
     st.setHardwareView {
@@ -400,7 +400,7 @@ func devicePages() -> [(String, Snapshot)] {
       $0.advancedOpen = false
     }
   }
-  // Phase G: a new install (the first-run setup) with an ES-8, an ES-9, a MOTU and the speakers connected, and with
+  // A new install (the first-run setup) with an ES-8, an ES-9, a MOTU and the speakers connected, and with
   // nothing connected; the ES-8 added from its row (its Edit form open, what it assumed); an ES-5 added on an ES-3
   // (host and pair in its form); an ES-8 over ADAT behind the MOTU (the ADAT line); the MOTU added as an interface
   // alone; topology A after Change… to the speakers (the sentence and its two buttons), and with Start this interface
@@ -434,7 +434,7 @@ func devicePages() -> [(String, Snapshot)] {
       p.add { $0.addExpander("es5", host: "es9") }
     }
   }
-  // Phase H: Connected to first in an added module's form: an ES-3 on an ES-8's ADAT out (the ES-8's likely channels), an
+  // Connected to first in an added module's form: an ES-3 on an ES-8's ADAT out (the ES-8's likely channels), an
   // ES-6 with an ES-7 on an ES-8 with an ES-3 (the header, the lightpipe line), the ES-8's removal leaving the ES-6 no
   // header on its interface (the line in the confirmation).
   let connectedEs3: (RackBridgeState) -> Void = { st in
@@ -450,7 +450,7 @@ func devicePages() -> [(String, Snapshot)] {
       p.add { $0.add("es7", device: "dev1") }
     }
   }
-  // Phase H (recorded wiring): a standalone ES-8 on the ES-8's ADAT port; an ES-3 whose wiring the v4 migration chose
+  // (recorded wiring): a standalone ES-8 on the ES-8's ADAT port; an ES-3 whose wiring the v4 migration chose
   // among several (the line asking to confirm it, It is wired so).
   let standaloneEs8: (RackBridgeState) -> Void = { st in
     st.setHardwareView { p in
@@ -505,8 +505,8 @@ func devicePages() -> [(String, Snapshot)] {
 }
 
 /// Hardware page 0.2.1: Advanced's state each of these states must end in once the page has appeared (open by itself on
-/// a custom studio, closed on an ordinary one, the user's choice kept). Phase D: a custom trim or buffer (topology A's)
-/// no longer opens it ("hardware-edit-es8"); Live's channel 3 still does ("hardware-two-interfaces"). Phase G: custom
+/// a custom studio, closed on an ordinary one, the user's choice kept). A custom trim or buffer (topology A's)
+/// no longer opens it ("hardware-edit-es8"); Live's channel 3 still does ("hardware-two-interfaces"). Custom
 /// channels and a pair are in the module's Edit form, so they no longer open it ("hardware-custom-channels").
 let hardwareAdvancedExpected: [String: Bool] = [
   "hardware-empty": false, "hardware-two-interfaces": true, "hardware-advanced-closed": false,
@@ -514,7 +514,7 @@ let hardwareAdvancedExpected: [String: Bool] = [
   "hardware-custom-marks": false, "hardware-help-open": true,
 ]
 
-/// Phase D: the setup draft's states the Rack bar shows, on topology A: an edit (the ES-3 removed, its two held jacks
+/// The setup draft's states the Rack bar shows, on topology A: an edit (the ES-3 removed, its two held jacks
 /// lost) checking, valid, with a long check error, refused by the plug-in, and in `moved` (another editor's setup without
 /// the ES-5). (name, snapshot, what the editor did)
 @MainActor func barStates() -> [(String, Snapshot, @MainActor (RackBridgeState) -> Void)] {
@@ -539,7 +539,7 @@ let hardwareAdvancedExpected: [String: Bool] = [
           ("bar-error", longError, removeEs3), ("bar-refused", refused, removeEs3), ("bar-moved", a, moved)]
 }
 
-/// Phase D: Audio and timing and Diagnostics in their states: topology A (two interfaces, Live elsewhere), its draft
+/// Audio and timing and Diagnostics in their states: topology A (two interfaces, Live elsewhere), its draft
 /// with a trim and a buffer edited and Live moved to the ES-8, the running fixture (Live on RackBridge's interface, a
 /// timing trim not yet applied), two interface records, the foreign tap failed. (name, snapshot, what the editor did, the
 /// page)
@@ -560,7 +560,7 @@ let hardwareAdvancedExpected: [String: Bool] = [
           ("Diagnostics, tap failed", failed, { _ in }, { AnyView(DiagnosticsView()) })]
 }
 
-/// Phase E: snapshot-running (instance 7 "Clock A", a Clock; the ES-8 behind the Clarett, "dev1") playing with no notice
+/// Snapshot-running (instance 7 "Clock A", a Clock; the ES-8 behind the Clarett, "dev1") playing with no notice
 /// (its command refusal, rewind, bridge warning, test level, trim run and aborted panel cleared), then `edit`.
 func problemFixture(_ edit: (inout Snapshot) -> Void) -> Snapshot {
   var s = load("snapshot-running")
@@ -574,7 +574,7 @@ func problemFixture(_ edit: (inout Snapshot) -> Void) -> Snapshot {
   return s
 }
 
-/// Phase E: the setup's interface not connected (a first use's default setup, a cable out): its record offline, the
+/// The setup's interface not connected (a first use's default setup, a cable out): its record offline, the
 /// bridge stopped with the start error RackBridge's bridge gives then.
 func goOffline(_ s: inout Snapshot) {
   s.bridge.state = .stopped
@@ -582,7 +582,7 @@ func goOffline(_ s: inout Snapshot) {
   s.studio.devices[0].status = "offline"
 }
 
-/// Phase E: the rack's problems and the running notices with Show: the interface not connected; failed (an error at its
+/// The rack's problems and the running notices with Show: the interface not connected; failed (an error at its
 /// start); lost; Live on another interface at another rate (44.1 kHz against the Clarett's 48); three notices (the
 /// rewind, Live elsewhere, the bridge's warning); the header crowded (the offline notice, then a refused command over four lines at 420 pt, the
 /// rewind, the bridge's warning: "and 2 more" at the cap), and crowded while playing (the long command and the rewind above
@@ -614,9 +614,9 @@ func crowdedFixture() -> Snapshot {
     s.bridge.warning = "silence not confirmed before stop"
   }
 }
-/// Review round 1 of phase E: the setup with no record of the instance's interface (the bridge stopped with "config: the
+/// Review round 1 of the setup with no record of the instance's interface (the bridge stopped with "config: the
 /// setup has no device"): the draft has no interface either, so Edit setup offers its Add rows.
-/// Phase G: what a new install's plug-in sends (its first-run setup: no interface, no module; the bridge's start refused
+/// What a new install's plug-in sends (its first-run setup: no interface, no module; the bridge's start refused
 /// for want of a device), from snapshot-no-device, with `detected` connected.
 func firstRunFixture(_ detected: [DetectedDeviceStatus] = [
   DetectedDeviceStatus(uid: "ES8-UID", name: "ES-8", outputs: 16, inputs: 12, rate: 48000),
@@ -675,7 +675,7 @@ MainActor.assumeIsolated {
                                                 quantize: false, on: true, amount: 2, offset: -10, slewMs: 10000)]
   mixer.portErrors["mix7"] = "ES-5 data"
   let denied = load("snapshot-routes")
-  // M5: the dense Voice page as the plug-in sends it; a CV page with a Grid and an Input envelope and a square LFO; a
+  // The dense Voice page as the plug-in sends it; a CV page with a Grid and an Input envelope and a square LFO; a
   // Mixer with a Loop and a Gate envelope (hand-edited: the note shows) and generator routes.
   let dense = load("snapshot-modulators")
   var cvMod = cv
@@ -693,13 +693,13 @@ MainActor.assumeIsolated {
   mixerMod.instance.mixer.routes += [RouteSettings(id: 14, source: "lfo2", dest: "mixer", index: 2, mode: "calibrated",
                                                    quantize: false, on: true, amount: 1, offset: 0, slewMs: 0)]
   mixerMod.mod.values = [0, 5, 0, 0]
-  // M6 Phase C: a square free LFO (Width shows) and a synced one, a Gate (Trigger button), an Input (threshold and
+  // A square free LFO (Width shows) and a synced one, a Gate (Trigger button), an Input (threshold and
   // button), a Grid and a Loop envelope, a hand-edited Gate envelope outside a Voice (the note).
   var squareFree = dense
   squareFree.instance.voice.mod.lfo[0].shape = "square"
   squareFree.instance.voice.mod.lfo[0].rateMode = "free"
   squareFree.instance.voice.mod.lfo[0].width = 25
-  // M7 Task 16 (schema 7): the Device page while the engine is foreign (the timing lines: aligned, the Live timeline held
+  // Schema 7: the Device page while the engine is foreign (the timing lines: aligned, the Live timeline held
   // after a dropout, the cut counters) and with an input the device cannot carry (the note under the meters).
   var skipped = voice
   skipped.inputs.skipped = "ES-8 in 2: device input 100 does not exist"
@@ -719,7 +719,7 @@ MainActor.assumeIsolated {
     for (w, h, tag) in [(600.0, 560.0, "600"), (420.0, 320.0, "420"), (600.0, 2400.0, "tall600"), (420.0, 2400.0, "tall420")] {
       let size = CGSize(width: w, height: h)
       switch kind {
-      case 1:   // phase D: the 0.2.1 Device page's content, on Audio and timing and on Diagnostics
+      case 1:   // The 0.2.1 Device page's content, on Audio and timing and on Diagnostics
         render(AudioTimingView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
         render(DiagnosticsView().environmentObject(st),
                "\(out)/\(name.replacingOccurrences(of: "audio", with: "diagnostics"))-\(tag).png", size: size)
@@ -735,7 +735,7 @@ MainActor.assumeIsolated {
       }
     }
   }
-  // M7 Task 18: the Hardware page's states, alone at the four sizes and in the whole editor at 600 and 420.
+  // The Hardware page's states, alone at the four sizes and in the whole editor at 600 and 420.
   for (name, snap, configure) in hardwarePages() {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -747,7 +747,7 @@ MainActor.assumeIsolated {
 }
 print("rendered")
 
-// MARK: - M4 fixes, Task 3: the Output trim rows' readings and the scroll on focus / Return
+// MARK: - The Output trim rows' readings and the scroll on focus / Return
 
 var failures = 0
 func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
@@ -772,7 +772,7 @@ func notCheckedOffscreen(_ what: String) { print("NOT CHECKED offscreen (Live it
 
 // MARK: - Instance and Rack, phases A and B: the two levels' renders (render only, both modes)
 
-/// Phase B: what a voice's calibration page shows for `st` ("panel", "opening", "refused"), from the state's own request.
+/// What a voice's calibration page shows for `st` ("panel", "opening", "refused"), from the state's own request.
 @MainActor func calibratePageKind(_ st: RackBridgeState, voice: Int) -> String {
   switch CalibratePage.of(voice: voice, request: st.calibrationRequest, snapshot: st.snapshot ?? Snapshot()) {
   case .panel: return "panel"
@@ -782,13 +782,13 @@ func notCheckedOffscreen(_ what: String) { print("NOT CHECKED offscreen (Live it
 }
 
 MainActor.assumeIsolated {
-  // Phase D: a focus's scroll without its animation, which never advances in a window that is never on screen.
+  // A focus's scroll without its animation, which never advances in a window that is never on screen.
   HardwareView.animatesScroll = false
   defer { HardwareView.animatesScroll = true }
   // Each place of the two levels in the whole editor at 600 x 560 and 420 x 320, reached through the adapter
   // (`RackBridgeState.go`) as the buttons do: the hub's pages through the hub. snapshot-running: instance 7 "Clock A",
   // an aborted calibration panel on voice 1 with no holder, a test level armed on ES-8 out 3, an input trim shown on
-  // ES-8 in 1, voice 1's pitch on ES-8 out 3. Phase B: a voice's calibration page in its three states (the default
+  // ES-8 in 1, voice 1's pitch on ES-8 out 3. A voice's calibration page in its three states (the default
   // sendCommand answers nothing, so the plug-in's answer is applied after `go`: `answer`) and the tables.
   var voice = load("snapshot-running")
   voice.instance.role = "voice"
@@ -815,7 +815,7 @@ MainActor.assumeIsolated {
   var longTable = result   // a 60-byte name (the library allows 64): shortened in the middle, Delete beside it
   longTable.calibrations = ["Cwejman VCO-6 green, left case, after a long warm-up, run 12"]
   let answer: (Snapshot) -> (@MainActor (RackBridgeState) -> Void) = { s in { $0.applySnapshot(try! JSONEncoder().encode(s)) } }
-  // Phase C: the overview empty, with the ES-8 alone, with ES-8, ES-5, ES-3 and a 16-output module, with jacks held by
+  // The overview empty, with the ES-8 alone, with ES-8, ES-5, ES-3 and a 16-output module, with jacks held by
   // this and other instances, with a test level; a jack's page free, held by another instance and by this one, with the
   // test level armed, an input during a trim run, the first and the last jack of a module, the ES-5's data jack, a jack
   // of another interface.
@@ -845,7 +845,7 @@ MainActor.assumeIsolated {
   var noInputs = studioA   // no module in the setup has an input: Audio and timing's Inputs is one grey line
   noInputs.studio.ports.removeAll { $0.kind == StudioPort.input }
   noInputs.inputs.ports = []
-  // Phase D: Edit setup, Audio and timing, Diagnostics; the Rack bar (barStates) on Edit setup, Audio and timing, the
+  // Edit setup, Audio and timing, Diagnostics; the Rack bar (barStates) on Edit setup, Audio and timing, the
   // overview and a jack; a focus on each page; Audio and timing with Live on another interface, on RackBridge's own with
   // a timing trim not applied, with the draft's rows changed, with the inputs switched off, with the interface stopped.
   let bar = Dictionary(uniqueKeysWithValues: barStates().map { ($0.0, ($0.1, $0.2)) })
@@ -905,7 +905,7 @@ MainActor.assumeIsolated {
     ("voice-tables-empty", noTables, .tables, nil, nil),
     ("voice-tables-long-name", longTable, .tables, nil, nil),
     ("voice-status-wrapping", wrapping, .role, nil, nil),
-    // Phase E: the notices with Show on the instance level (each kind, three, the header crowded) and the rack's; the
+    // The notices with Show on the instance level (each kind, three, the header crowded) and the rack's; the
     // overview's recovery in each state; each Show's place with its focus (scrolled and flashed in the render).
     ("notice-offline", offlineFixture(), .role, nil, nil), ("notice-refused", load("snapshot-studio-refused"), .role, nil, nil),
     ("notice-failed", failedFixture(), .role, nil, nil), ("notice-elsewhere", elsewhereFixture(), .role, nil, nil),
@@ -920,14 +920,14 @@ MainActor.assumeIsolated {
     ("rack-setup-crowded", crowdedFixture(), .setup(focus: nil), nil, nil),
     ("rack-setup-no-interface", noInterfaceFixture(), .setup(focus: .audioInterface), nil, nil),
     ("jack-failed", failedFixture(), .jack(port: "es8.out3"), nil, nil),   // the rack header says why on a jack too
-    // Phase G: a new install, on the instance, the overview and Edit setup (where the notice's Show leads).
+    // A new install, on the instance, the overview and Edit setup (where the notice's Show leads).
     ("notice-first-run", firstRunFixture(), .role, nil, nil), ("rack-overview-first-run", firstRunFixture(), .rack, nil, nil),
     ("rack-setup-first-run", firstRunFixture(), .setup(focus: .audioInterface), nil, nil),
     ("rack-setup-first-run-nothing", firstRunFixture([]), .setup(focus: .audioInterface), nil, nil),
     // Review round 1: the ES-5 moved to the pair whose output 3 "Bass" holds: the bar lists the loss before Apply.
     ("rack-setup-es5-takes-jack", es5TakesJack, .setup(focus: nil),
      { st in st.setHardwareView { p in p.edit { $0.setPair("es5", 2) }; p.showModule("es5") } }, nil),
-    // Phase G review: the ES-5 moved onto an ES-3 on the other interface (the MOTU): "Gates" on its gate 1 no longer
+    // Review: the ES-5 moved onto an ES-3 on the other interface (the MOTU): "Gates" on its gate 1 no longer
     // reaches it from the ES-8 the instance plays on, so the bar lists that loss like the others.
     ("rack-setup-es5-elsewhere", es5Elsewhere, .setup(focus: nil),
      { st in st.setHardwareView { p in p.edit { d in let es3 = d.addBase("es3", device: "dev2"); d.setHost("es5", es3) }; p.showModule("es5") } }, nil),
@@ -969,7 +969,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the two levels rendered") }
 
-// MARK: - 0.3.0 Live pass: rows inside their sections' boxes, render only
+// MARK: - Rows inside their sections' boxes, render only
 
 /// Two sections of a grouped Form whose first rows carry the same explicit id get mixed up (`SectionRow`): Audio and
 /// timing's Playing now drew its last row, Restart audio, below its box. Here a page's controls (buttons by title, menus
@@ -1090,7 +1090,7 @@ MainActor.assumeIsolated { sectionDone("rows inside their sections' boxes checke
 /// depend on the machine's accent colour.
 let probeAccent = Color(red: 0.0, green: 0.35, blue: 1.0)
 
-/// Phase D: the top of the band a jump's flash draws (`JumpTarget`: the accent colour behind a row, across most of the
+/// The top of the band a jump's flash draws (`JumpTarget`: the accent colour behind a row, across most of the
 /// page's width), in points from the top of `host`; nil when no such band is drawn. A pixel row counts when at least 60 %
 /// of its samples between 10 % and 90 % of the width are tinted (blue above red by 0.12: the accent at 25 % over a light
 /// or dark row); a control's accent (a switch, a caption) is far narrower.
@@ -1109,7 +1109,7 @@ let probeAccent = Color(red: 0.0, green: 0.35, blue: 1.0)
   return nil
 }
 
-/// Phase D: the instance header's Rack button with its dot drawn (`InstanceHeader`: an orange disc over the button's top
+/// The instance header's Rack button with its dot drawn (`InstanceHeader`: an orange disc over the button's top
 /// right corner): orange pixels in a 14 pt square around that corner; nil when the button is not found.
 @MainActor func rackDotShown(_ host: NSView) -> Bool? {
   guard let ring = focusRingFrame(host, title: "Rack") else { return nil }
@@ -1172,7 +1172,7 @@ MainActor.assumeIsolated {
     if w > width + 0.5 { fail("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(width)) (420 pt in Live)") }
     checked += 1
   }
-  // Phase C: the overview with one interface (no interface heading) and two ("On <interface>").
+  // The overview with one interface (no interface heading) and two ("On <interface>").
   for (name, snap) in [("Overview, two interfaces", load("snapshot-studio-a")), ("Overview, one interface", load("snapshot-running"))] {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -1193,7 +1193,7 @@ MainActor.assumeIsolated {
     if w > width + 0.5 { fail("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(width))") }
     checked += 1
   }
-  // Phase D: Audio and timing and Diagnostics in their states, and the Rack bar in each of its states, alone as it sits
+  // Audio and timing and Diagnostics in their states, and the Rack bar in each of its states, alone as it sits
   // under the rack header: nothing past 396 pt, and no more than 396 pt asked for.
   let barPage: @MainActor (RackBridgeState) -> AnyView = { st in AnyView(st.rackBar.map { RackBarView(bar: $0, place: .setup(focus: nil)) }) }
   let phaseD: [(String, Snapshot, @MainActor (RackBridgeState) -> Void, @MainActor (RackBridgeState) -> AnyView)] =
@@ -1239,7 +1239,7 @@ MainActor.assumeIsolated {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(load("snapshot-studio-a")))
     st.setHardwareView { p in
-      p.edit { $0.liveDevice.channel = 3 }   // Phase G: Live's channel is the field Advanced holds
+      p.edit { $0.liveDevice.channel = 3 }   // Live's channel is the field Advanced holds
       p.advancedOpen = open
     }
     let host = NSHostingView(rootView: AnyView(HardwareView().environmentObject(st).environment(\.menusInert, true)
@@ -1262,12 +1262,12 @@ MainActor.assumeIsolated {
     win.contentView = nil
   }
 
-  // Phase D: a place's focus brings its row into view and flashes it, as a mark's jump does: Edit setup at Live plays on
+  // A place's focus brings its row into view and flashes it, as a mark's jump does: Edit setup at Live plays on
   // (two interface records, a short window: the row is below the fold), Audio and timing at the second interface's block
   // (where Edit setup's "custom: timing trim, buffer" mark leads), Edit setup at the Audio interface (near the top: the
   // row comes to the window's top edge, its section title above it), and a focus naming no row (an interface the setup lacks: no scroll, no flash drawn). The page alone in a
   // window never ordered in; the flash is looked at while it lasts (1.2 s): the requested row is the one tinted
-  // (`JumpTarget`), and the tint must be drawn inside the window (review round 1: a scroll to another row failed nothing).
+  // (`JumpTarget`), and the tint must be drawn inside the window (a scroll to another row failed nothing).
   let two = hardwarePages().first { $0.0 == "hardware-two-interfaces" }!.1
   let focusCases: [(String, Snapshot, @MainActor () -> AnyView, String, Bool?, Bool)] = [   // (…, row, scrolls, drawn)
     ("Edit setup at Live plays on", two, { AnyView(HardwareView(focus: .livePlaysOn)) }, SetupFocus.livePlaysOn.row, true, true),
@@ -1358,7 +1358,7 @@ MainActor.assumeIsolated {
   win.contentView = nil
 }
 MainActor.assumeIsolated { sectionDone("the Hardware page's widths checked (render only)") }
-// MARK: - Instance and Rack, phase A: the Rack button and Back keep their place (render only, both modes)
+// MARK: - The Rack button and Back keep their place (render only, both modes)
 
 /// The one AppKit button titled `title` (or so labelled for accessibility) under `host`, in window coordinates; nil
 /// when there is none or several.
@@ -1417,7 +1417,7 @@ MainActor.assumeIsolated {
   var wide = short
   wide.instance.label = "鍵盤とシンセサイザーのリード音色トラック名"   // 20 CJK characters, inside the 64-byte label
   let unreadable: @MainActor (RackBridgeState) -> Void = { $0.applySnapshot(Data("{}".utf8)) }
-  // Phase D: the Rack button's mark while a setup draft is not applied must not move it.
+  // The Rack button's mark while a setup draft is not applied must not move it.
   let draft: @MainActor (RackBridgeState) -> Void = { st in
     st.setHardwareView { $0.edit { $0.liveDevice = DraftLiveDevice() } }
     if st.rackBar == nil { fail("the header's draft fixture shows no Rack bar") }
@@ -1474,7 +1474,7 @@ MainActor.assumeIsolated {
   }
   if compared == 0 { fail("the header place check compared no frame") }
   print("header places: \(found) buttons found, \(compared) frames compared")
-  // Phase D (review round 1): the Rack button's dot as drawn, at 420 pt: absent with no draft, drawn with a pending draft,
+  // The Rack button's dot as drawn, at 420 pt: absent with no draft, drawn with a pending draft,
   // absent again after Revert setup and after a completed Apply setup (the plug-in's answer, as RackBridge.mm sends it).
   let applied: @MainActor (RackBridgeState) -> Void = { st in
     st.setHardwareView { p in p.edit { $0.liveDevice = DraftLiveDevice() }; _ = p.nextCheck() }
@@ -1503,7 +1503,7 @@ MainActor.assumeIsolated {
     }
   }
   print("the Rack button's dot checked in \(dots) states")
-  // Phase E: a notice's Show stays in view and the list keeps 0.2.1's height (72 pt; past it a text is cut short, its
+  // A notice's Show stays in view and the list keeps 0.2.1's height (72 pt; past it a text is cut short, its
   // tooltip whole): one notice, three, the header crowded (the offline notice above a four-line command refusal, two more
   // under it: the cut leaves some out, shown as "and N more", counted inside the 72 pt) and crowded while playing (the command and the rewind above Live elsewhere's Show), at 396, 420 and 600 pt,
   // on both headers. The one Show button (a small push button) must lie inside the notice area, above the header's bottom
@@ -1576,7 +1576,7 @@ if renderOnly {
   exit(failures == 0 ? 0 : 1)
 }
 
-/// The page's scroll view (the Form's) and its one +T reading field (phase C: a jack's page has one output trim; no other field
+/// The page's scroll view (the Form's) and its one +T reading field (a jack's page has one output trim; no other field
 /// on the page has that placeholder). SwiftUI builds its accessibility tree only for an accessibility client, so the
 /// field is found by its placeholder, not its label.
 @MainActor func findField(in host: NSView) -> (NSScrollView, NSTextField)? {
@@ -1604,7 +1604,7 @@ if renderOnly {
   return (panel, host)
 }
 
-/// M4 fixes, Task 3, moved to the jack's page in phase C: the stored reading shows in the V+ field; typing, three
+/// Moved to the jack's page: the stored reading shows in the V+ field; typing, three
 /// snapshot pushes and Return keep the page where it was and store the typed text; another editor on the same store sees
 /// an edit at its next push, the snapshot identical.
 @MainActor func trimInteraction(_ base: Snapshot) {
@@ -1709,7 +1709,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("trim interaction checked") }
 
-// MARK: - Codex review (M4 fixes): a slider's typed draft reaches the host when the editor closes
+// MARK: - A slider's typed draft reaches the host when the editor closes
 
 /// RackBridge::CloseEditor's order on a real ParamSlider: a draft typed into the readout (no Return, still focused),
 /// then flushPendingEdits, then the delegate dropped (sends stop), then the view torn down (onDisappear). The value
@@ -1811,7 +1811,7 @@ struct RangeSlider: View {
 MainActor.assumeIsolated { sliderCloseFlushAfterRangeChange() }
 MainActor.assumeIsolated { sectionDone("slider close flush after a range change checked") }
 
-// MARK: - M6 fix A: the knob's wheel, its first click, its type-in, its column; the numeric field's draft tint
+// MARK: - the knob's wheel, its first click, its type-in, its column; the numeric field's draft tint
 
 /// A knob's snapshot value; `send` records each edit and, as `RackBridge::OnMessage` does, answers with a snapshot
 /// showing it before it returns.
@@ -1879,7 +1879,7 @@ struct KnobHost: View {
 
 @MainActor func knobChecks() {
   let size = CGSize(width: 200, height: 120)
-  // 1. Codex gate 1 #1, review 1-5 #1: ten wheel lines, one at a time, each answered by a snapshot before the next.
+  // 1. Ten wheel lines, one at a time, each answered by a snapshot before the next.
   //    Each must step on from the last (a monitor that kept the value from when the pointer arrived repeats one step).
   let attack = KnobModel(10)
   var (panel, host) = offscreenPanel(KnobHost(model: attack, title: "Attack", scale: .envTime(default: 10), format: .milliseconds), size: size)
@@ -1929,7 +1929,7 @@ struct KnobHost: View {
     panel.sendEvent(up)
     spin(0.2)
     if sustain.value != 81 { print("NOT REPRODUCIBLE or FAILED: ↑ after a click left Sustain at \(sustain.value), not 81 (key focus offscreen)") }
-    // 4. Codex gate 1 #3, review 1-5 #6: double-click, type 50, Return: the value goes and the type-in closes.
+    // 4. Double-click, type 50, Return: the value goes and the type-in closes.
     sustain.sent = []
     spin(0.5)   // past the double-click interval from the drag
     mouse(panel, .leftMouseDown, c, clicks: 1)
@@ -1949,7 +1949,7 @@ struct KnobHost: View {
       if sustain.sent != [50] { fail("typing 50 and Return sent \(sustain.sent), not [50]") }
       let open = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.isEditable }.count
       if open != 0 { fail("Return left the knob's type-in open") }
-      // 4b. Fix C, gate A #7: Escape handed to the field editor as EditorRootView hands it (its keyDown, the event
+      // 4b. Fix C, Escape handed to the field editor as EditorRootView hands it (its keyDown, the event
       //     never reaching the window) drops the typed text and closes the type-in.
       sustain.sent = []
       spin(0.5)
@@ -1973,7 +1973,7 @@ struct KnobHost: View {
       } else {
         print("NOT REPRODUCIBLE: the reopened type-in has no field editor offscreen; Escape is unverified")
       }
-      // 4c. Fix C, gate A #6: Option-click resets from the click's own flags (a synthetic event's; the keyboard here
+      // 4c. Fix C, Option-click resets from the click's own flags (a synthetic event's; the keyboard here
       //     holds no key), dispatched as the app dispatches it, so it is NSApp.currentEvent.
       sustain.sent = []
       spin(0.6)
@@ -1981,7 +1981,7 @@ struct KnobHost: View {
       mouseThroughApp(panel, .leftMouseUp, c, flags: .option)
       spin(0.6)
       if sustain.sent.last != 70 { fail("Option-click on Sustain sent \(sustain.sent), not the default 70") }
-      // 4d. Fix C, gate A #2: a Shift-drag is fine from the drag's own flags: 20 pt up moves 70 % by 1, not 10.
+      // 4d. Fix C, a Shift-drag is fine from the drag's own flags: 20 pt up moves 70 % by 1, not 10.
       spin(0.6)
       mouseThroughApp(panel, .leftMouseDown, c, flags: .shift)
       for i in 1...5 { mouseThroughApp(panel, .leftMouseDragged, NSPoint(x: c.x, y: c.y + Double(i) * 4), flags: .shift) }
@@ -2059,9 +2059,9 @@ struct KnobHost: View {
 MainActor.assumeIsolated { knobChecks() }
 MainActor.assumeIsolated { sectionDone("knob wheel, first click, type-in, column and draft tint checked") }
 
-// MARK: - Codex gate D 4 (M5 fixes): a Modulators draft and a change of role
+// MARK: - A Modulators draft and a change of role
 
-/// The dense Voice page in an off-screen panel, Env 2's row open (M6: an Input envelope; its threshold is the row's only
+/// The dense Voice page in an off-screen panel, Env 2's row open (an Input envelope; its threshold is the row's only
 /// field, "Threshold"), and "7" typed into it without Return. `then` gets the state; afterwards the panel goes. The
 /// commands the editor sent, as JSON objects, are returned; nil when there is no field editor offscreen.
 @MainActor func modulatorDraft(_ base: Snapshot, then: (RackBridgeState) -> Void) -> [[String: Any]]? {
@@ -2127,7 +2127,7 @@ MainActor.assumeIsolated {
   } else {
     print("NOT REPRODUCIBLE: no field editor; the Modulators draft before a role switch is unverified offscreen")
   }
-  // 3. Codex plan round 2 #2: a same-role recall (the state-load count moves, the field stays) drops the open draft;
+  // 3. A same-role recall (the state-load count moves, the field stays) drops the open draft;
   //    a new one typed after it applies at the editor's close flush, through the field's current commit.
   var recalled = voice
   recalled.stateLoads += 1
@@ -2154,7 +2154,7 @@ MainActor.assumeIsolated {
   } else {
     print("NOT REPRODUCIBLE: no field editor; the Modulators draft after a recall is unverified offscreen")
   }
-  // 4. Codex plan round 3 #4: an unmounted page keeps none of its fields' and knobs' close-flush callbacks alive.
+  // 4. An unmounted page keeps none of its fields' and knobs' close-flush callbacks alive.
   final class WeakBox { weak var box: LatestCallback?; init(_ b: LatestCallback) { box = b } }
   var made: [WeakBox] = []
   LatestCallback.made = { made.append(WeakBox($0)) }
@@ -2167,7 +2167,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("modulator drafts across a role change checked") }
 
-// MARK: - Instance and Rack, phase A: navigation through the adapter (RackBridgeState.go, design §4.1)
+// MARK: - Navigation through the adapter (RackBridgeState.go)
 
 /// Holds the state for a `sendCommand` closure made before it.
 final class StateBox { weak var st: RackBridgeState? }
@@ -2230,7 +2230,7 @@ MainActor.assumeIsolated {
   box.st = st
   st.applySnapshot(try! JSONEncoder().encode(s))
   st.go(.rack)
-  st.go(.jack(port: "es8.out2"))   // phase C: the rack's maintenance place
+  st.go(.jack(port: "es8.out2"))   // The rack's maintenance place
   seen = []
   st.go(.rack)
   let names = seen.map { $0.0 }
@@ -2241,7 +2241,7 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated { sectionDone("go while busy and a re-entrant cleanup snapshot checked") }
 
 MainActor.assumeIsolated {
-  // 3. A restart sent from a jack's page (phase C; phase A: the hub's Calibrate page), through the adapter: the label
+  // 3. A restart sent from a jack's page (the hub's Calibrate page), through the adapter: the label
   //    and the cleanups go out after busy is stored (sentAt nil); each one's answer re-enters and neither clears busy nor
   //    completes the outstanding Apply (HardwarePage.follow); the restart goes out after the delay with sentAt set, and
   //    its answer completes both.
@@ -2535,7 +2535,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("Escape and ⌘Z on each place checked") }
 
-// MARK: - Instance and Rack, phase B: the calibration page and the tables through the adapter
+// MARK: - The calibration page and the tables through the adapter
 
 /// A `RackBridgeState` on a scripted plug-in: each command's name goes into `sent`; `answer` (by command name) gives the
 /// snapshot the plug-in pushes inside the send, as RackBridge.mm's OnMessage does; nil pushes none.
@@ -2768,7 +2768,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the panel's Close back to the Voice page checked") }
 
-// MARK: - Instance and Rack, phase C: the overview and a jack's page through the adapter
+// MARK: - The overview and a jack's page through the adapter
 
 /// The focus rings of the overview's jack buttons (26 pt circles), the top row first, each row left to right, in window
 /// coordinates (y grows upwards).
@@ -2842,7 +2842,7 @@ MainActor.assumeIsolated {
   //     at the same level (±5 V), so only the page's identity per place (`ContentView`'s `.id(place)`) can drop a fit when
   //     the page changes jack: the readings' handlers see no change. On out 2: +5 V arms (the command's port and volts
   //     asserted; the plug-in's answer built from them); Fit; Apply output trim sends the release and the two closes as
-  //     busy is raised, then the trim after the delay (design §4.1); the plug-in refuses the trim, so the fit stays
+  //     busy is raised, then the trim after the delay; the plug-in refuses the trim, so the fit stays
   //     pending, and Apply output trim, pressed again, sends it again: Apply is enabled right before the move. +5 V again;
   //     Next sends the release and the closes, arrives on out 3 with no level; Apply output trim there sends nothing (no
   //     fit came along); Previous sends the closes only; Apply output trim on out 2 sends nothing (its fit went with the
@@ -3018,9 +3018,9 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("a role change under a jack checked") }
 
-// MARK: - Instance and Rack, phase D: the Rack bar, Edit setup and Audio and timing through the adapter
+// MARK: - The Rack bar, Edit setup and Audio and timing through the adapter
 
-/// Phase D: a `RackBridgeState` on a scripted plug-in that answers as RackBridge.mm does, inside the send: checkStudio
+/// A `RackBridgeState` on a scripted plug-in that answers as RackBridge.mm does, inside the send: checkStudio
 /// with a valid check of its serial; setStudio by taking the draft and its maps (or refusing it: `refuse`); every other
 /// command with the snapshot as it is. Each command's name goes into `sent`, its object into `objects`, and whether busy
 /// was raised ("raised"), sent ("sent") or not ("idle") as it went out into `busyWhen`.
@@ -3251,7 +3251,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("Apply timing trim, Revert setup's reach and Restart audio checked") }
 
-// 0.3.0 Live pass: a click into Part of the setup's last Timing trim field, the page scrolled to its bottom, focused it
+// A click into Part of the setup's last Timing trim field, the page scrolled to its bottom, focused it
 // and scrolled the page up (Live: about 100 pt; here 270 pt, the field below the window), so a double-click's second
 // click missed it. The Form scrolls a newly focused row into view; the field's row shared its id with Playing now's
 // UltraLite row (`SectionRow`), and the scroll landed elsewhere. Each page below at 600 x 560 and 420 x 320, each of its
@@ -3392,9 +3392,9 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the bar's moved state and its two choices checked") }
 
-// MARK: - Instance and Rack, phase E: the notices' Show and the overview's recovery through the adapter
+// MARK: - The notices' Show and the overview's recovery through the adapter
 
-/// Phase E (review round 1): a typed draft as a field registers it (`PendingDrafts`). When the adapter's flush runs it,
+/// A typed draft as a field registers it (`PendingDrafts`). When the adapter's flush runs it,
 /// it writes "flush" into the editor's `sent` (so its order against the commands shows) and notes the place it ran in.
 @MainActor final class FlushWatch {
   var places: [Place] = []
@@ -3412,7 +3412,7 @@ MainActor.assumeIsolated { sectionDone("the bar's moved state and its two choice
   func stop() { st?.pendingDrafts.unregister(token) }
 }
 
-/// Phase E: the header's Show button under `host` clicked at its focus ring: the topmost ring as wide as a small push
+/// The header's Show button under `host` clicked at its focus ring: the topmost ring as wide as a small push
 /// button titled "Show" (a page may hold another small button as wide: the calibration panel's Close); false (and a
 /// FAIL naming `check`) when there is none.
 @MainActor func pressShow(_ check: String, _ panel: NSPanel, _ host: NSView, _ st: RackBridgeState) -> Bool {
@@ -3451,8 +3451,8 @@ MainActor.assumeIsolated {
   // 22. Show from the instance level to each kind of place: Edit setup at the Audio interface (the interface not
   //     connected: the numbered lines), at the refused setup's reason, at Live plays on (Live elsewhere); Audio and timing
   //     at Playing now (the interface failed); Edit setup at its Add rows (no interface in the setup); and from the
-  //     crowded header at 420 x 320. Each: a typed draft applied first, on the place left (the adapter's flush, review
-  //     round 1), then nothing sent (no maintenance place left), the place and its focus reached, the row's flash drawn
+  //     crowded header at 420 x 320. Each: a typed draft applied first, on the place left (the adapter's flush),
+  //     then nothing sent (no maintenance place left), the place and its focus reached, the row's flash drawn
   //     in the window, gone after 1.2 s.
   HardwareView.animatesScroll = false
   defer { HardwareView.animatesScroll = true }
@@ -3491,7 +3491,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("Show from the instance level to each place checked") }
 
-/// Check 23 (design §4.2): a notice's Show on the page it points to is drawn only while its row is off screen.
+/// Check 23: a notice's Show on the page it points to is drawn only while its row is off screen.
 @MainActor func checkShowOnItsOwnPage() {
   // A notice's Show on the page it points to: no button while its row is on screen (the text stays); with the row off
   // screen the button is there, and a click scrolls the row into view and flashes it without leaving. Edit setup with no
@@ -3542,7 +3542,7 @@ MainActor.assumeIsolated { checkShowOnItsOwnPage() }
 MainActor.assumeIsolated { sectionDone("Show on the page it points to checked") }
 
 MainActor.assumeIsolated {
-  // 29. A Show pressed on its own page, then the page left within the jump's 0.15 s delay (review round 1 and the plan's
+  // 29. A Show pressed on its own page, then the page left within the jump's 0.15 s delay (and the
   //     confirmation): the old page's callback neither takes the request through its gone scroll view nor flashes a row
   //     for the page arrived at; the request is dropped with the page (none waits for a later Edit setup). Three ways
   //     on: another page (Audio and timing); Edit setup again with no focus (the same place, a new page: a place
@@ -3632,7 +3632,7 @@ MainActor.assumeIsolated { sectionDone("two editors' jumps checked") }
 
 MainActor.assumeIsolated {
   // 24. Show while busy (an audio restart under way, no answer yet): refused: disabled, and a click on it or the
-  //     adapter's own call moves nothing and sends nothing (design §2.3: no navigation under the busy overlay).
+  //     adapter's own call moves nothing and sends nothing.
   let ed = ScriptedEditor(offlineFixture())
   let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
   defer {
@@ -3690,7 +3690,7 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated { sectionDone("Show from a jack with a test level armed checked") }
 
 MainActor.assumeIsolated {
-  // 26. Between calibration places (no notice leads to one, design §4.2): on voice 1's calibration page a Show into
+  // 26. Between calibration places (no notice leads to one): on voice 1's calibration page a Show into
   //     voice 2's is refused (disabled; the adapter's call moves nothing, applies no draft, sends nothing, as go refuses
   //     it); Live elsewhere's Show (the instance header) applies the typed draft on the calibration page, closes the
   //     panel, then goes to Edit setup.
@@ -3756,7 +3756,7 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated { sectionDone("a notice whose condition ends on its place checked") }
 
 MainActor.assumeIsolated {
-  // 28. The overview's recovery (design §2.2). A refused setup: Start from a working setup opens Edit setup at the reason
+  // 28. The overview's recovery. A refused setup: Start from a working setup opens Edit setup at the reason
   //     and asks for the recovery draft (the plug-in's answer carries it: the recovered draft opens, its check follows);
   //     with a draft of this editor's own it opens Edit setup and asks nothing (a held draft is never replaced from
   //     outside Edit setup). The interface not connected: Edit setup opens at the Audio interface; failed: Audio and
@@ -3813,10 +3813,10 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the overview's recovery checked") }
 
-// MARK: - M6 Task 14 (fix A carry-forward): the Trigger button takes the click that would activate the window
+// MARK: - The Trigger button takes the click that would activate the window
 
 /// The Trigger button alone, centred in a non-key panel (the plug-in window that is not key): a press and a release
-/// must send `triggerEnvelope` on, then off. A plain gesture on a Text loses that first click (review 1-5 #2).
+/// must send `triggerEnvelope` on, then off. A plain gesture on a Text loses that first click.
 MainActor.assumeIsolated {
   var sent: [[String: Any]] = []
   let st = RackBridgeState(sendCommand: { data in
@@ -3834,7 +3834,7 @@ MainActor.assumeIsolated {
   let all = sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" }
   if pressed != ["triggerEnvelope true"] { fail("a press on Trigger in a window not key sent \(pressed), not [triggerEnvelope true]") }
   if all != ["triggerEnvelope true", "triggerEnvelope false"] { fail("a press and release on Trigger sent \(all), not on then off") }
-  // Fix D (Codex gate 3): the mouse leaves the button while held and lets go outside it: released.
+  // The mouse leaves the button while held and lets go outside it: released.
   sent = []
   spin(0.3)
   mouse(panel, .leftMouseDown, c)
@@ -3850,7 +3850,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("trigger button in a window not key checked") }
 
-// MARK: - Codex confirmation of fix D #1: a state load lets the Trigger button's press go
+// MARK: - A state load lets the Trigger button's press go
 
 /// The Trigger button under the page root's `editEpoch` (as `ContentView` sets it from the snapshot).
 struct TriggerUnderEpoch: View {
@@ -3941,10 +3941,10 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("trigger button across a state load checked") }
 
-// MARK: - M6 Task 14 (fix A carry-forward: 60 pt knob columns): LFO 1's open row keeps its lines' places
+// MARK: - 60 pt knob columns: LFO 1's open row keeps its lines' places
 
 /// The dense Voice page with LFO 1 open in an off-screen panel: where each knob named `title` sits (window points, top
-/// down). Fix D (Codex gate 4 #2): picked by name; the route rows' Depth and Offset knobs are on the page too.
+/// down). Fix D: picked by name; the route rows' Depth and Offset knobs are on the page too.
 @MainActor func lfo1Knobs(_ snap: Snapshot, _ title: String) -> [NSRect] {
   let st = RackBridgeState()
   st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -3961,8 +3961,8 @@ MainActor.assumeIsolated { sectionDone("trigger button across a state load check
 }
 
 MainActor.assumeIsolated {
-  // Design §9.2: Width appearing (Square) must not move the timing line, and the Rate knob and the division menu swap in
-  // one place. Fix D (review 13-14 #5): nor sideways, whatever the division's name.
+  // Width appearing (Square) must not move the timing line, and the Rate knob and the division menu swap in
+  // one place. Fix D: nor sideways, whatever the division's name.
   let dense = load("snapshot-modulators")   // LFO 1: a synced triangle, 1/8.
   var square = dense
   square.instance.voice.mod.lfo[0].shape = "square"
@@ -3989,7 +3989,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("LFO 1's lines keep their places") }
 
-// MARK: - Fix D (Codex gate 4 #1): the Depth knob's held value across a change of its conversion
+// MARK: - The Depth knob's held value across a change of its conversion
 
 /// The editRoute amounts sent for route `id`, in order.
 func amounts(_ sent: [[String: Any]], id: Int) -> [Double] {
@@ -4034,7 +4034,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the Depth knob across a change of its unit checked") }
 
-// MARK: - Fix D (review 13-14 #1): only the open panel animates; the thumbnails are static
+// MARK: -: only the open panel animates; the thumbnails are static
 
 MainActor.assumeIsolated {
   for open in [nil, "lfo1", "env1"] as [String?] {
@@ -4052,7 +4052,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the panels' animation checked") }
 
-// MARK: - Codex confirmation of fix D #2: a window uncovered after the dot's horizon shows the dot where it stopped
+// MARK: - A window uncovered after the dot's horizon shows the dot where it stopped
 
 MainActor.assumeIsolated {
   // Covered (here: off every screen, so no timer runs) while the dot still moved; uncovered after its horizon passed: the
@@ -4072,7 +4072,7 @@ MainActor.assumeIsolated {
   NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: panel)
   spin(0.05)
   let after = v.dotFrame?.minX ?? -1
-  // x = 1: 4 pt inset, 92 pt across, less the dot's radius (fix H7: the dot is a sublayer).
+  // x = 1: 4 pt inset, 92 pt across, less the dot's radius (the dot is a sublayer).
   let end = 4 + 92 - PanelDotNSView.radius
   if v.dotFrame == nil || abs(after - end) > 1 { fail("the dot uncovered after its horizon sits at x \(after) (was \(before)), not \(end)") }
   if v.animating { fail("the dot animates past its horizon") }
@@ -4081,7 +4081,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the panel's dot after an uncover checked") }
 
-// MARK: - Fix E (review 17-18 #1, gate C step 4): no row state lays a page out wider than the window
+// MARK: - no row state lays a page out wider than the window
 
 /// `snap` with its active role's generators changed by `f`.
 func withMod(_ snap: Snapshot, _ f: (inout ModulatorSettings) -> Void) -> Snapshot {
@@ -4154,7 +4154,7 @@ MainActor.assumeIsolated {
   var found: [String] = []
   var states = 0
   // The Raw routes' page differs from the dense one in its routes only: its rows collapsed suffice. The whole editor: Voice.
-  // T17b-1: the CV page on the long chain: every envelope trigger with its input on the 24-code-point label.
+  // The CV page on the long chain: every envelope trigger with its input on the 24-code-point label.
   var cvLong = longChainPages()[0].1
   cvLong.instance.cv.mod.env[1].inputPort = "generic-2.in12"
   for (page, base, everyRow) in [("Voice", load("snapshot-modulators"), true), ("Voice, Raw routes", voiceRaw, false), ("CV", cv, true),
@@ -4192,7 +4192,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("page widths across the row states checked") }
 
-// MARK: - Fix E (gate C step 3): a press anywhere in an open row's body leaves the row open; Trigger fires in the page
+// MARK: - a press anywhere in an open row's body leaves the row open; Trigger fires in the page
 
 /// A click at `p` (window points). On an AppKit control (a checkbox, the segmented picker, a field) its mouse-up waits in
 /// the app's queue, where the control's own tracking loop takes it; anywhere else (SwiftUI's views) both go to the window,
@@ -4221,8 +4221,8 @@ MainActor.assumeIsolated { sectionDone("page widths across the row states checke
 }
 
 MainActor.assumeIsolated {
-  // Gate C (an older build, in Live): holding Trigger did not fire and the mouse-up collapsed Env 1's row. The line's
-  // button is an overlay of the line alone (fix E), so nothing in the body can reach it: clicks on a grid over each open
+  // Holding Trigger did not fire and the mouse-up collapsed Env 1's row. The line's
+  // button is an overlay of the line alone, so nothing in the body can reach it: clicks on a grid over each open
   // row's body (the panel, every menu, knob, checkbox, field, the Trigger button and the gaps between) must leave the row
   // open; a click on the line itself must close it (the grid would otherwise prove nothing). Then Trigger, held two
   // seconds in the page right after a click on it, sends on, and off only at the release, and the row stays open. The
@@ -4316,7 +4316,7 @@ MainActor.assumeIsolated {
       x += 6
     }
     guard let at else { fail("\(name): no Trigger button on the trigger line"); continue }
-    // Fix F (gate E: in Live a hold never fired and its mouse-up collapsed the row): the window delivers the press to
+    // (in Live a hold never fired and its mouse-up collapsed the row): the window delivers the press to
     // Trigger's own AppKit view, which nothing in the page covers, across the button (`at` is within 6 pt of its left end).
     let ons = { sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" } }
     if let frame = panel.contentView?.superview {   // the window's own view: its hitTest takes window points, as AppKit's
@@ -4357,7 +4357,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("open rows' bodies and the Trigger button in the page checked") }
 
-// MARK: - Fix E (review 17-18 #2, Codex gate 5 #2, #3): who gets ⌘Z, the window made key by an edit, a drag that ends unseen
+// MARK: -: who gets ⌘Z, the window made key by an edit, a drag that ends unseen
 
 /// LFO 1's Rate as a knob sending through the state (`setModulator`), as the rows send; `off` disables it.
 final class RateKnobModel: ObservableObject { @Published var off = false }
@@ -4445,7 +4445,7 @@ MainActor.assumeIsolated {
   // 2. ⌘Z with the focus in the editor (or nobody's, the editor alone in the window) goes to the history.
   panel.makeFirstResponder(nil)
   if !root.performEditKey(commandZ(panel)) || undos != [false] { fail("⌘Z with the focus nobody's went \(undos), not to the history") }
-  // 3. Codex gate 5 #2: an editable field beside the editor (the host's) keeps its ⌘Z.
+  // 3. An editable field beside the editor (the host's) keeps its ⌘Z.
   undos = []
   panel.makeFirstResponder(sibling)
   spin(0.1)
@@ -4468,7 +4468,7 @@ MainActor.assumeIsolated {
   panel.makeFirstResponder(nil)
   if root.performEditKey(commandZ(panel)) || other.performEditKey(commandZ(panel)) { fail("⌘Z with two editors and the focus nobody's was taken") }
   other.removeFromSuperview()
-  // 5. Codex gate 5 #3: a drag SwiftUI cancels (no onEnded; its gesture state resets) ends its undo grouping, so a later
+  // 5. A drag SwiftUI cancels (no onEnded; its gesture state resets) ends its undo grouping, so a later
   //    edit is a step of its own. The one way found to have SwiftUI cancel a press offscreen: after a click delivered
   //    through the app's queue (this harness's app is never active), it cancels the next press about 1.4 s in (seen first
   //    on the Trigger button: its gesture state reset without onEnded). The knob held still for two seconds.
@@ -4507,7 +4507,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("⌘Z ownership, the key window after an edit and a cut-off drag checked") }
 
-// MARK: - Fix E (review 17-18 #4): an applied undo drops the value a knob holds after its last edit
+// MARK: -: an applied undo drops the value a knob holds after its last edit
 
 /// A knob whose edits no snapshot answers (the value stays), under `restoreEpoch`.
 final class HeldKnobModel: ObservableObject {
@@ -4545,9 +4545,9 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("a knob's held value across an applied undo checked") }
 
-// MARK: - Fix F (gate E): every section of every page fits 420 pt as Live lays it out
+// MARK: - every section of every page fits 420 pt as Live lays it out
 
-/// A LabeledContent as Live's plug-in window laid it out (gate E's AX frames at 420 pt: Voice 1's Gate menu at x = 421,
+/// A LabeledContent as Live's plug-in window laid it out (the AX frames at 420 pt: Voice 1's Gate menu at x = 421,
 /// its readout clipped at the left): the label and the content side by side, each at its one-line width, where this
 /// harness's Form stacks them under each other once they do not fit.
 struct LiveLabeledContent: LabeledContentStyle {
@@ -4564,12 +4564,12 @@ MainActor.assumeIsolated {
   // Every page, whole (each of its sections), alone at 396 pt with Live's LabeledContent: Live draws text about 6 % wider
   // than this harness (memory note: live-swiftui-layout-debugging), so each row's one-line width must stay within 94 % of
   // what 420 pt gives it. (The page alone: the editor's root holds 420 pt at least. The header alone for the same reason.)
-  // The fix E check above covers the modulator rows' states; here each page shows its modulators' section open.
+  // The check above covers the modulator rows' states; here each page shows its modulators' section open.
   let running = load("snapshot-running")   // a Clock
   var voice = running
   voice.instance.role = "voice"
   voice.instance.voice.voices = 2
-  var entries = voice   // phase B: no panel (a calibration page opening or refused)
+  var entries = voice   // No panel (a calibration page opening or refused)
   entries.calibration.voice = nil
   var noTables = entries
   noTables.calibrations = []
@@ -4657,7 +4657,7 @@ MainActor.assumeIsolated {
       panel.orderOut(nil)
     }
   }
-  // M7 Task 18: every Hardware page state.
+  // Every Hardware page state.
   for (name, snap, configure) in hardwarePages() {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -4677,7 +4677,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("every page's sections at 420 pt with Live's widths checked") }
 
-// MARK: - Fix G (gate F): no page or row state asks for more width than the window gives it
+// MARK: - no page or row state asks for more width than the window gives it
 
 /// One hosting view for every measurement: a fresh one per row state left its graphs behind until AttributeGraph ran
 /// out of room (abort after ~130 pages).
@@ -4685,7 +4685,7 @@ MainActor.assumeIsolated { sectionDone("every page's sections at 420 pt with Liv
 
 /// The width `view` asks for when nothing is proposed (SwiftUI's ideal size: the hosting view's intrinsic content size,
 /// what `sizeThatFits(.unspecified)` gives). Each text counts at its one-line width unless its frame caps its ideal width.
-/// With Live's LabeledContent (fix F): a grouped Form asks for 490 pt for any row with a label (a Toggle, a Stepper, a
+/// With Live's LabeledContent a grouped Form asks for 490 pt for any row with a label (a Toggle, a Stepper, a
 /// Picker, a LabeledContent) whatever it holds, which would hide every other row; with the label and the content side
 /// by side, each at its one-line width (as Live laid them out), each row asks for what it holds.
 @MainActor func idealWidth<V: View>(_ view: V) -> CGFloat {
@@ -4706,14 +4706,14 @@ MainActor.assumeIsolated { sectionDone("every page's sections at 420 pt with Liv
 }
 
 MainActor.assumeIsolated {
-  // Gate F (Live, 420 pt): the page was laid out about 25 pt wider than the window and centred, the Routes and Modulators
+  // The page was laid out about 25 pt wider than the window and centred, the Routes and Modulators
   // footers on one line clipped at both ends, with every row collapsed; the checks above passed. Those place the page at
   // a width this harness proposes; a line Live lays out at its one-line width (a footer, a summary in a row) is never
   // seen by them. So each page, alone, with the modulators' section open and every row collapsed, and each role page in
-  // every row state of the fix E check, must ask for no more than 396 pt (420 / 1.06, Live's wider text) when nothing
+  // every row state of the check above, must ask for no more than 396 pt (420 / 1.06, Live's wider text) when nothing
   // is proposed, with Live's LabeledContent: then no line at its one-line width can push the page past 420 pt. (Not the
   // header: its status line is a ViewThatFits, whose ideal width is its longest candidate's by design; Live lays it out
-  // at the window's width, gate F.) No click, so no menu can open; the guard counts any that does.
+  // at the window's width.) No click, so no menu can open; the guard counts any that does.
   var menusOpened = 0
   let menuGuard = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { n in
     menusOpened += 1
@@ -4729,7 +4729,7 @@ MainActor.assumeIsolated {
   var voice = running
   voice.instance.role = "voice"
   voice.instance.voice.voices = 2
-  var entries = voice   // phase B: no panel (a calibration page opening or refused)
+  var entries = voice   // No panel (a calibration page opening or refused)
   entries.calibration.voice = nil
   var noTables = entries
   noTables.calibrations = []
@@ -4818,7 +4818,7 @@ MainActor.assumeIsolated {
       renderIdeal(view.labeledContentStyle(LiveLabeledContent()), name, width: w)
     }
   }
-  // M7 Task 18: every Hardware page state.
+  // Every Hardware page state.
   for (name, snap, configure) in hardwarePages() {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -4830,9 +4830,9 @@ MainActor.assumeIsolated {
       renderIdeal(view.labeledContentStyle(LiveLabeledContent()), name, width: w)
     }
   }
-  // Every row state of the role pages (fix E's), each in a page built afresh so its ideal width is the state's own.
+  // Every row state of the role pages, each in a page built afresh so its ideal width is the state's own.
   var states = 0
-  // T17b-1: the long input label's two Input states (every state of that page is placed by the fix E check above; all
+  // The long input label's two Input states (every state of that page is placed by the check above; all
   // of them here outgrew AttributeGraph's table in one process).
   var cvLong = longChainPages()[0].1
   cvLong.instance.cv.mod.env[1].inputPort = "generic-2.in12"
@@ -4858,7 +4858,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("every page's ideal width checked") }
 
-// MARK: - Fix H5 (the Live checklist, Note 3): a collapsed line's summary never paints over its routing caption
+// MARK: - A collapsed line's summary never paints over its routing caption
 
 /// `view` drawn at `size` in `appearance` to a bitmap.
 @MainActor func bitmap<V: View>(_ view: V, size: CGSize, dark: Bool) -> NSBitmapImageRep {
@@ -4942,7 +4942,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the collapsed lines' summaries checked") }
 
-// MARK: - Fix H6 (the Live checklist, Note 1): a knob's type-in takes the keyboard on a double-click
+// MARK: - A knob's type-in takes the keyboard on a double-click
 // The panel never becomes key (it takes no focus from the owner): the type-in's request for the key window is counted
 // (`keyRequests`), its first responder is checked in the panel, keys go to the panel (`panel.sendEvent`), and the clicks
 // through the app's queue (so the knob's taps see them as the current event).
@@ -5142,7 +5142,7 @@ MainActor.assumeIsolated {
       if page.name != "Bass" || !page.fineSent.isEmpty { fail("H6: the quick sequence reached the name or Fine") }
     }
   }
-  // 3. A finished type-in never takes the keyboard back (Codex gate H1, confirmation H2): a type-in field put in the window,
+  // 3. A finished type-in never takes the keyboard back: a type-in field put in the window,
   //    finished (Return) and the name field given the keyboard, all before the main queue runs the opening's queued
   //    retry; once it has run, the name field still has the keyboard. (Before 356c8d0 the retry took it back.)
   if let name = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.placeholderString == "Name" }) {
@@ -5242,7 +5242,7 @@ MainActor.assumeIsolated {
     }
   }
   // 9. SwiftUI's focus pass right after the opening (the keyboard taken away before any key): the box stays open and
-  //    takes it back (review m5); later, a loss of the keyboard closes it.
+  //    takes it back; later, a loss of the keyboard closes it.
   a.sent = []
   if open(faces[0], "Attack (early focus loss)", settle: 0.08) {   // well inside the type-in's grace after its opening
     panel.makeFirstResponder(nil)
@@ -5253,7 +5253,7 @@ MainActor.assumeIsolated {
     spin(0.2)
     if a.sent != [47] { fail("H6: after an early focus loss a typed 47 sent \(a.sent)") }
   }
-  // 9a. Fix I1 (Codex gate I1): Escape while an untouched box is open but the keyboard is on a view of the editor that is
+  // 9a. Escape while an untouched box is open but the keyboard is on a view of the editor that is
   //     no text (SwiftUI's focus pass, its retake still queued): the box is cancelled and both Escape phases are taken
   //     (never Live's, which would close the window), nothing sent, and the queued retake takes nothing back.
   a.sent = []
@@ -5271,7 +5271,7 @@ MainActor.assumeIsolated {
     panel.makeFirstResponder(nil)
     spin(0.1)
   }
-  // 9a2. Codex gate I2: the box's deferred blur pending while a host field outside the editors, or another editor in the
+  // 9a2. The box's deferred blur pending while a host field outside the editors, or another editor in the
   //      window, holds the keyboard: Escape is theirs (passed on), the box is not cancelled by it and then closes through
   //      its own blur path, nothing sent.
   for (label, target) in [("a host field", "host"), ("another editor", "other")] {
@@ -5294,7 +5294,7 @@ MainActor.assumeIsolated {
     spin(0.1)
   }
   // 9b. A user's click on an empty part of the editor right after the opening (within 0.1 s, before any key) is a blur, not
-  //     SwiftUI's focus pass: the box closes and does not take the keyboard back (Codex confirmation H2).
+  //     SwiftUI's focus pass: the box closes and does not take the keyboard back.
   a.sent = []
   if open(faces[0], "Attack (an early click elsewhere)", settle: 0.02) {
     let empty = NSPoint(x: 250, y: 6)   // the left editor's bottom-right corner: no control there
@@ -5305,7 +5305,7 @@ MainActor.assumeIsolated {
     if !a.sent.isEmpty { fail("H6: an early click elsewhere sent \(a.sent) with nothing typed") }
   }
   // 9c. The window resigns key before the opening's queued retake runs (SwiftUI's focus pass took the keyboard first):
-  //     no retake, and the box closes (Codex confirmation H3).
+  //     no retake, and the box closes.
   if let name = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.placeholderString == "Name" }) {
     _ = name
     panel.seemsKey = false
@@ -5332,7 +5332,7 @@ MainActor.assumeIsolated {
     spin(0.1)
   }
   // 9d. An early click (within 0.1 s of the opening) on a host control beside the editor, outside its root: the box
-  //     closes, applies, and does not take the keyboard back from that control (Codex confirmation H3).
+  //     closes, applies, and does not take the keyboard back from that control.
   a.sent = []
   if open(faces[0], "Attack (an early click on a host control)", settle: 0.02) {
     let r = hostControl.convert(hostControl.bounds, to: nil)
@@ -5346,7 +5346,7 @@ MainActor.assumeIsolated {
     panel.makeFirstResponder(nil)
     spin(0.1)
   }
-  // 9e. Re-parenting (Codex confirmation H4): an ended type-in that re-enters a window asks for nothing; an open one that
+  // 9e. Re-parenting: an ended type-in that re-enters a window asks for nothing; an open one that
   //     re-enters never asks for the key window again (at most the keyboard, under the retake rules).
   do {
     let model = KnobTypeInModel()
@@ -5378,7 +5378,7 @@ MainActor.assumeIsolated {
     panel.makeFirstResponder(nil)
     spin(0.1)
   }
-  // 9f. A window closed while both it and the field are still held (Codex confirmation H4): the box ends with its typed
+  // 9f. A window closed while both it and the field are still held: the box ends with its typed
   //     value applied, no monitor or observer is left, and nothing asks for the key window.
   do {
     var sent: [Double] = []
@@ -5428,7 +5428,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the knobs' type-in keyboard checked") }
 
-// MARK: - Fix H7 (the Live checklist, Note 2): a tick of the open panel's dot costs no layout or redraw of the page
+// MARK: - A tick of the open panel's dot costs no layout or redraw of the page
 // Near the end: it swaps NSView's and CALayer's draw, invalidation and display methods for counting ones. Its panel never becomes key (InertPanel). Before the fix (the dot an
 // NSView): 25 ticks drew the dot 25 times, no hosting-view layout (scratchpad/m6/fixh/h7-before.log).
 
@@ -5558,7 +5558,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the panel dot's tick cost checked") }
 
-// MARK: - Fix H8 (the Live checklist, Note 4): a held Trigger button lets go when its view leaves the window
+// MARK: - A held Trigger button lets go when its view leaves the window
 // This proves the release cleanup (the VST3 window closing on Escape while Trigger is held), not that Escape reaches Live
 // while the button is held: that stays the by-hand check (E9 step 2).
 
@@ -5592,7 +5592,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the Trigger button's release on leaving the window checked") }
 
-// MARK: - Fix I1 (the Live checklist, recheck of fix H): Escape after a knob took a drag or a click is Live's
+// MARK: - Escape after a knob took a drag or a click is Live's
 // In Live, after a knob took a drag (Env 1 Attack) Escape no longer closed the plug-in window (VST3 and AU), and a click on
 // an empty spot did not bring it back. The drag's press gives the knob SwiftUI's focus (its key proxy becomes the window's
 // first responder) and nothing took it away. Before any knob drag Escape reaches the window with the window itself as
@@ -5723,7 +5723,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("Escape after a knob's drag or click checked") }
 
-// MARK: - Fix I2 (the Live checklist, recheck of fix H): quick Option-clicks on different knobs each reset their knob
+// MARK: - Quick Option-clicks on different knobs each reset their knob
 // In Live, Option-clicks on different knobs with no pause reset only the first: AppKit counts clicks across views, so a
 // click on another knob within the double-click interval arrives as click 2 (or 3), and the knob took it for the second
 // click of a double-click. A genuine double-click on one knob still opens its type-in once and is not a second tap.
@@ -5817,7 +5817,7 @@ func withLongEnvelopes(_ s: Snapshot) -> Snapshot {
   return t
 }
 
-// MARK: - Phase G (setup for anyone's rig): the first run's Add rows, Change… under modules, Remove interface on its row
+// MARK: - (setup for anyone's rig): the first run's Add rows, Change… under modules, Remove interface on its row
 
 MainActor.assumeIsolated {
   // 30. A new install's Edit setup: nothing is added by itself; an ES-8's row adds the interface with its module, whose
@@ -5905,7 +5905,7 @@ MainActor.assumeIsolated { sectionDone("check 31: Change… under modules checke
 
 MainActor.assumeIsolated {
   // 32. Remove interface sits on the interface's row (Audio interface section): its button opens the confirmation there,
-  //     whose own Remove interface removes the interface with its modules (Phase G: it was at the bottom of Advanced).
+  //     whose own Remove interface removes the interface with its modules (it was at the bottom of Advanced).
   let ed = ScriptedEditor(load("snapshot-running"))
   let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
   defer {
@@ -5951,7 +5951,7 @@ MainActor.assumeIsolated { sectionDone("check 32: Remove interface on its row ch
     .sorted { $0.minY > $1.minY }
 }
 
-// MARK: - Phase H ("Connected to"): one flat Add a module list; Connected to first in every module's form
+// MARK: - ("Connected to"): one flat Add a module list; Connected to first in every module's form
 
 MainActor.assumeIsolated {
   // 33. Each enabled entry of Add a module (its action run as the menu item runs it: real menus are never clicked here)
@@ -5960,7 +5960,7 @@ MainActor.assumeIsolated {
   //     setups between them enable every entry but the generic one (its own form): an ES-8 on USB with an ES-3, an ES-6
   //     and an ES-5; a MOTU alone; a MOTU with an ES-3. In the whole editor, 600 pt wide and tall enough for the form.
   //     Review h3: the entry runs `addFromMenu` with the editor's detected devices, as the menu does; a fourth setup's MOTU
-  //     names an ADAT bank each way, which a module on its own ADAT port then takes (Task 5); the fields Connected to sets
+  //     names an ADAT bank each way, which a module on its own ADAT port then takes; the fields Connected to sets
   //     (its steppers, an ES-5's Pair, an expander's Header) are each there once, between Connected to and Label.
   var namedMotu = firstRunFixture()
   if let k = namedMotu.devices.firstIndex(where: { $0.uid == "MOTU-UID" }) {
@@ -5976,7 +5976,7 @@ MainActor.assumeIsolated {
       d.addExpander("es5", host: "es8")
     }),
     ("a MOTU alone", firstRunFixture(), { d in _ = d.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5") }),
-    // Phase H: the plain ES-8's one ADAT input is the first setup's ES-6's; an ES-6 on a MOTU's ES-3 sends its
+    // The plain ES-8's one ADAT input is the first setup's ES-6's; an ES-6 on a MOTU's ES-3 sends its
     // lightpipe to the MOTU's own ADAT input.
     ("a MOTU with an ES-3", firstRunFixture(), { d in
       _ = d.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5")
@@ -6049,7 +6049,7 @@ MainActor.assumeIsolated {
       for (what, f) in dependent where !(f.maxY <= menu.minY && f.minY >= label.maxY) {
         fail("check 33, \(name), \(c.title): \(what) (y \(Int(f.minY))) is not between Connected to (y \(Int(menu.minY))) and Label (y \(Int(label.maxY)))")
       }
-      // Task 5 through the menu's path: on an interface that names an ADAT bank, a module on its own ADAT port takes it.
+      // Through the menu's path: on an interface that names an ADAT bank, a module on its own ADAT port takes it.
       if names, ["es3", "es6", "es8"].contains(m.type), m.adatPort == nil, m.type != "es8" || m.link == "adat",
          !d.onNamedAdatChannels(id, detected: detected) {
         fail("check 33, \(name), \(c.title): \(m.label) is not on the banks the interface names ADAT (outs \(m.outs ?? []), ins \(m.ins ?? []))")

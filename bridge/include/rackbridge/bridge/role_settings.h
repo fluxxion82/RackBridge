@@ -1,6 +1,6 @@
 #pragma once
 // What the main thread hands the render thread through the plug-in's settings ring (SpscRing<RoleSettings, 4>,
-// RackBridge.mm, design §4.3): the role, the ports this instance HOLDS (a failed claim is "no port"), the Voice
+// RackBridge.mm): the role, the ports this instance HOLDS (a failed claim is "no port"), the Voice
 // and CV settings and the chosen tables, filled in. Trivially copyable: the ring copies it on the render thread.
 #include <array>
 #include <cstdint>
@@ -23,9 +23,9 @@ struct RoleSettings {
     std::optional<PortId> pitchPort, gatePort;
     bool useTable{false};
     std::array<float, kTableNotes> table{};  // CalibrationTable::filled().cv when useTable
-    bool calibrating{false};                 // M3: the calibrator drives the pitch port; the producer emits nothing
+    bool calibrating{false};                 // The calibrator drives the pitch port; the producer emits nothing
                                              // for this voice (voice_producer.h, "Calibrating voices")
-    std::optional<PortId> auxPort;           // M5: the voice's Aux output as held ("aux<n>"). The producers never read
+    std::optional<PortId> auxPort;           // The voice's Aux output as held ("aux<n>"). The producers never read
                                              // it; the route bank does (RackBridge PushRoutes, route_commands.h buildBank)
   };
   int voices{1};
@@ -44,7 +44,7 @@ struct RoleSettings {
 };
 static_assert(std::is_trivially_copyable_v<RoleSettings>, "RoleSettings rides an SpscRing");
 
-// Field-wise equality except serial (main: push only what changed; Voice::calibrating and, M5, Voice::auxPort
+// Field-wise equality except serial (main: push only what changed; Voice::calibrating and Voice::auxPort
 // included). Not memcmp: the struct has padding and optionals.
 bool sameSettings(const RoleSettings& a, const RoleSettings& b);
 

@@ -10,7 +10,7 @@ struct Choice: Equatable, Identifiable {
 enum Choices {
   static let roles = [Choice(id: "clock", title: "Clock"), Choice(id: "voice", title: "Voice"), Choice(id: "cv", title: "CV"),
                       Choice(id: "mixer", title: "Mixer")]
-  /// M4: a pitch route's mode (config.cpp pitchModeName).
+  /// A pitch route's mode (config.cpp pitchModeName).
   static let pitchModes = [Choice(id: "calibrated", title: "Calibrated"), Choice(id: "raw", title: "Raw")]
   static let voiceModes = [Choice(id: "mono", title: "Mono"), Choice(id: "poly", title: "Poly")]
   static let velocityRanges = [Choice(id: "5v", title: "0–5 V"), Choice(id: "8v", title: "0–8 V")]

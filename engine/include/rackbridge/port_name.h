@@ -1,5 +1,5 @@
 #pragma once
-// M7 (design §5.4, §6.3): a port's persisted name ("es8.in1", "es3-2.out4") in a fixed, trivially copyable field, for
+// A port's persisted name ("es8.in1", "es3-2.out4") in a fixed, trivially copyable field, for
 // the records that ride in a RouteBank (Route, EnvSettings): the instance state keeps the name a route reads or an
 // envelope listens to, resolved or not; main resolves it per studio epoch. Generated names are at most 15 characters
 // ("esx8gt-99.gate8"). from() of anything longer (or empty) gives the empty name.

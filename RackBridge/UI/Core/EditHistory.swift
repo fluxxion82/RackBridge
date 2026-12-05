@@ -1,6 +1,6 @@
 import Foundation
 
-/// M6 (owner decision 9, review C1; fable round 1 #3): what the editor's undo puts back: the active role's generators and
+/// What the editor's undo puts back: the active role's generators and
 /// routes as the snapshot showed them (a few hundred bytes). An entry holds the state before an edit, and once undone the
 /// state the undo replaced; undo and redo send it whole (`EditorCommand.restoreModulation`), so no inverse command, route
 /// id or normalisation has to be known in the editor.
@@ -18,7 +18,7 @@ struct ModulationState: Equatable {
 
   /// The four generators as `restoreModulation` carries them: `kind`, `index` and every field, as setModulator names them.
   /// An envelope's input goes by name (`EnvSettings.inputName`, left out when it has none): v0.1's `input` number would
-  /// rebind a port that is not an ES-8 jack, or an unresolved one, to es8.in1 (T16-2).
+  /// rebind a port that is not an ES-8 jack, or an unresolved one, to es8.in1.
   var generatorObjects: [[String: Any]] {
     var out: [[String: Any]] = []
     for (n, l) in mod.lfo.enumerated() {
@@ -32,7 +32,7 @@ struct ModulationState: Equatable {
       var o: [String: Any] = ["kind": ModulatorKind.env.rawValue, "index": n + 1]
       ModulatorFields(division: e.division, divisionKind: e.divisionKind, resetOnTransport: e.resetOnTransport, trigger: e.trigger,
                       attackMs: e.attackMs, decayMs: e.decayMs, releaseMs: e.releaseMs, sustain: e.sustain, curve: e.curve,
-                      inputPort: e.inputName, thresholdV: e.thresholdV).write(into: &o)   // T16-2: by name, never input
+                      inputPort: e.inputName, thresholdV: e.thresholdV).write(into: &o)   // By name, never input
       out.append(o)
     }
     return out
@@ -64,7 +64,7 @@ struct EditHistory: Equatable {
     let key: String?
     /// The gesture the edit came from (`EditorCore.beginGesture`: one knob drag); nil for a discrete edit.
     var gesture: Int?
-    /// Fix H4: a snapshot arrived since the entry's last edit went out (`settle`), so the current state includes it; an
+    /// A snapshot arrived since the entry's last edit went out (`settle`), so the current state includes it; an
     /// entry whose edit is still in flight is never taken for a no-op.
     var settled = false
   }
@@ -88,19 +88,19 @@ struct EditHistory: Equatable {
     if done.count > EditHistory.limit { done.removeFirst(done.count - EditHistory.limit) }
   }
 
-  /// The same steps, done and undone, whatever their `settled` marks (fix H round 2: the refused-restore check).
+  /// The same steps, done and undone, whatever their `settled` marks (the refused-restore check).
   func sameSteps(as other: EditHistory) -> Bool {
     func plain(_ e: [Entry]) -> [Entry] { e.map { var x = $0; x.settled = false; return x } }
     return plain(done) == plain(other.done) && plain(undone) == plain(other.undone)
   }
 
-  /// A snapshot arrived: every recorded edit has reached the state the editor reads (fix H4).
+  /// A snapshot arrived: every recorded edit has reached the state the editor reads.
   mutating func settle() {
     for i in done.indices where !done[i].settled { done[i].settled = true }
   }
 
-  /// ⌘Z with the state now `current`: the state to restore (nil: nothing to undo). Fix H4 (the Live checklist, E14
-  /// step 3): a settled entry whose state before equals `current` would change nothing (a drag that came back to where
+  /// ⌘Z with the state now `current`: the state to restore (nil: nothing to undo).
+  /// A settled entry whose state before equals `current` would change nothing (a drag that came back to where
   /// it started); it is dropped and the next one tried, so ⌘Z never seems to do nothing while a real step is left. An
   /// all-no-op stack is drained and nil returned.
   mutating func undo(current: ModulationState) -> ModulationState? {
@@ -113,7 +113,7 @@ struct EditHistory: Equatable {
     return nil
   }
 
-  /// ⇧⌘Z with the state now `current`: the state the undo replaced (nil: nothing to redo). Fix H4: entries that would
+  /// ⇧⌘Z with the state now `current`: the state the undo replaced (nil: nothing to redo). Entries that would
   /// change nothing are dropped, as for undo.
   mutating func redo(current: ModulationState) -> ModulationState? {
     while var e = undone.popLast() {

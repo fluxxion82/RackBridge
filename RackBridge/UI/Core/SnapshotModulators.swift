@@ -1,6 +1,6 @@
 import Foundation
 
-// Schema 5 (M5): a role's LFOs and envelopes (`instance.voice.mod`, `instance.cv.mod`, `instance.mixer.mod`), with the
+// Schema 5: a role's LFOs and envelopes (`instance.voice.mod`, `instance.cv.mod`, `instance.mixer.mod`), with the
 // keys and names of the saved state (engine/src/config.cpp modJson, RackBridge/snapshot_json.h `Modulators`). Lenient
 // like the rest of the snapshot: a missing or wrong-typed key keeps the plug-in's default (modulators.h), an unknown
 // name stays as sent (the models show it and offer the known ones).
@@ -43,10 +43,10 @@ struct EnvSettings: Codable, Equatable {
   var sustain: Double = 70
   /// −1 (log) ... 0 (linear) ... +1 (exp).
   var curve: Double = 0
-  /// Input: the ES-8 jack 1...4 the plug-in derives from `inputPort` (0 for any other port: T16-2 keeps it 0). Read,
-  /// never edited or restored: `inputPort` is the selection (Task 17b).
+  /// Input: the ES-8 jack 1...4 the plug-in derives from `inputPort` (0 for any other port). Read,
+  /// never edited or restored: `inputPort` is the selection.
   var input: Int = 1
-  /// Schema 7 (Codex item 89): the input's port by name ("es8.in2"); nil when none (missing or null). Task 17b: the
+  /// Schema 7: the input's port by name ("es8.in2"); nil when none (missing or null). The
   /// envelope's selection, sent and restored by name.
   var inputPort: String? = nil
   /// Input: −10...+10 V (falls 0.2 V below it).
@@ -61,7 +61,7 @@ struct EnvSettings: Codable, Equatable {
     case trigger, attackMs, decayMs, releaseMs, sustain, curve, input, inputPort, thresholdV, division, divisionKind, resetOnTransport
   }
 
-  /// Task 17b: the input the envelope reads, by name (config.cpp `envInputName`): `inputPort`, else ES-8 in `input` (an
+  /// The input the envelope reads, by name (config.cpp `envInputName`): `inputPort`, else ES-8 in `input` (an
   /// older state without a name); nil when neither names one.
   var inputName: String? { inputPort ?? ((1...4).contains(input) ? "es8.in\(input)" : nil) }
 }
@@ -107,7 +107,7 @@ extension EnvSettings {
     sustain = c.lenientDouble(.sustain, sustain)
     curve = c.lenientDouble(.curve, curve)
     let n = c.lenientInt(.input, input)
-    input = (0...4).contains(n) ? n : 0   // T16-2: 0 (not an ES-8 jack) stays 0
+    input = (0...4).contains(n) ? n : 0   // 0 (not an ES-8 jack) stays 0
     inputPort = c.lenientOptionalString(.inputPort)
     thresholdV = c.lenientDouble(.thresholdV, thresholdV)
     division = c.lenientString(.division, division)

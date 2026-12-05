@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Analysis of the M7 timing spike (docs/plans/2026-11-06-m7-module-chains.md, Task 9b; design section 13).
+"""Analysis of the timing spike.
 
 Two modes, both pure Python 3.9 (no device; `capture` needs the scope and imports it only when it runs):
 
@@ -9,7 +9,7 @@ Two modes, both pure Python 3.9 (no device; `capture` needs the scope and import
       appends `edge_a_s,edge_b_s` per pulse. Run it with the rigol-mcp virtualenv's python (README.md).
 
   analyse.py timeline LOG1.log LOG2.log ...
-      Task 9d: from `timing_spike --no-pulses` logs (inNow and the IOProc's entry time per cycle; no edges, no scope) prints
+      From `timing_spike --no-pulses` logs (inNow and the IOProc's entry time per cycle; no edges, no scope) prints
       the evidence statistics and `INNOW OUTCOME: 1 (no shift) | 2 (now and entry together) | 3 (now without entry)` or
       `NO EVIDENCE (...)`. Exit 0 outcomes 1 and 2, 1 outcome 3 (a plan revision), 3 NO EVIDENCE, 2 bad input.
 
@@ -22,10 +22,10 @@ Two modes, both pure Python 3.9 (no device; `capture` needs the scope and import
       For each log (timing_spike's CSV) reads RUN.edges.csv beside it (or a hand-made CSV of the same shape, for replay),
       prints the per-run statistics, the decision line and the diagnostic line. Exit 0 KEEP, 1 FALL BACK, 2 bad input.
 
-The decision rule (design section 13: "if the disagreement is not constant to about 0.5 ms"): keep Tasks 10-13 when, in
+The decision rule ("if the disagreement is not constant to about 0.5 ms"): keep the design when, in
 every run, the peak-to-peak of d = edge_B - edge_A is at most 0.5 ms and, over the runs, the spread of mean(d) - L is at
 most 0.5 ms, L being the reported jack-latency difference. The diagnostic line (RMS <= 25 us and peak-to-peak <= 50 us in
-every run) decides nothing in M7.
+every run) decides nothing.
 
 A run is INCONCLUSIVE (exit 3), never KEEP or FALL BACK, when its data is not clean. The principle: any capture that was
 armed and did not yield a checked edge pair counts against the run (a failed arm, a trigger that did not come within the
@@ -94,10 +94,10 @@ class Log:
         self.run = {}
         self.summary = {"A": {}, "B": {}}
         self.complete = False
-        self.end = {"A": {}, "B": {}}    # Task 9d footer: `# end,A,records,N,dropped,M`
+        self.end = {"A": {}, "B": {}}    # footer: `# end,A,records,N,dropped,M`
         self.end_complete = None         # `# end,complete,1|0`; None without a footer
         self.rows = {"A": [], "B": []}
-        self.has_now = False             # the header has Task 9d's now_valid, now_host_time, entry_host_time columns
+        self.has_now = False             # the header has the now_valid, now_host_time, entry_host_time columns
         self.has_overrun = False         # the header has the overrun experiment's last column, `overrun`
 
 
@@ -388,12 +388,12 @@ def decide(stats):
     keep = not why
     figures = "largest peak-to-peak %.3f ms <= %.2f ms; spread of mean(d) - L %.3f ms <= %.2f ms over %d run%s" % (
         worst * 1e3, P2P_LIMIT_S * 1e3, spread * 1e3, SPREAD_LIMIT_S * 1e3, len(stats), "" if len(stats) == 1 else "s")
-    decision = ("DECISION: KEEP Tasks 10-13 as written (%s)" % figures if keep
+    decision = ("DECISION: KEEP the design as written (%s)" % figures if keep
                 else "DECISION: FALL BACK to the fallback design: %s" % "; ".join(why))
     rms = max(s["rms"] for s in stats)
     dp2p = max(s["p2p"] for s in stats)
     met = rms <= DIAG_RMS_S and dp2p <= DIAG_P2P_S
-    diag = "DIAGNOSTIC: %s (largest RMS %.1f us %s %.0f us, largest peak-to-peak %.1f us %s %.0f us; decides nothing in M7)" % (
+    diag = "DIAGNOSTIC: %s (largest RMS %.1f us %s %.0f us, largest peak-to-peak %.1f us %s %.0f us; decides nothing)" % (
         "met" if met else "missed", rms * 1e6, "<=" if rms <= DIAG_RMS_S else ">", DIAG_RMS_S * 1e6, dp2p * 1e6,
         "<=" if dp2p <= DIAG_P2P_S else ">", DIAG_P2P_S * 1e6)
     return decision, diag, "KEEP" if keep else "FALL BACK"
@@ -445,10 +445,10 @@ def report(paths, out=None, replay=False):
     return verdict
 
 
-# ---- Task 9d: inNow and the IOProc's own entry (the `timeline` subcommand) ----
+# ---- inNow and the IOProc's own entry (the `timeline` subcommand) ----
 #
 # From a `timing_spike --no-pulses` log (no edges, no scope): is `inNow` shifted with the output stamps' late anchors, and does
-# the IOProc's own wake follow it? Evidence, never a safety verdict (docs/plans/2026-11-06-m7-module-chains.md, Task 9d).
+# the IOProc's own wake follow it? Evidence, never a safety verdict.
 
 EXCURSION_US = 25.0          # an output residual beyond this is an outlier (the evidence document's section 1)
 EPISODE_PEAK_US = 50.0       # an excursion with a peak beyond this is a late period (an episode)
@@ -623,7 +623,7 @@ def _step(res, k0, back):
 
 
 def timeline_device(rows, rate, buffer_frames, tps):
-    """The Task 9d statistics of one device, or an {"error": reason} when the run cannot support them."""
+    """The statistics of one device, or an {"error": reason} when the run cannot support them."""
     n = len(rows)
     ref, ores, h0, breaks = timeline_reference(rows, tps)
     ana = [i for i in range(n) if ref[i] is not None]
@@ -778,7 +778,7 @@ def timeline_log(log):
         n_eps = sum(len(d["episodes"]) for d in devs.values())
         r = "no late period with valid inNow"
         if n_eps == 0:
-            r += ": none in %g s; run 900 s, or repeat; Task 9b saw one every 33 s on average" % seconds
+            r += ": none in %g s; run 900 s, or repeat; an earlier run saw one every 33 s on average" % seconds
         return {"reasons": [r], "notes": notes}
     for dev in ("A", "B"):
         if "error" in devs[dev]:
@@ -869,13 +869,13 @@ def timeline_log(log):
         if worst is not None:
             if worst > d["buffer_us"]:
                 lines.append("  %s FrameLock risk at this run's own buffer (%.0f us): inNow or the entry steps back up to %.0f us at a "
-                             "late period's end (%d of %d inNow end steps above): Gate D at this buffer size" % (
+                             "late period's end (%d of %d inNow end steps above): the timing run at this buffer size" % (
                                  dev, d["buffer_us"], worst, above, len(measured)))
             for frames in LIVE_BUFFERS:
                 period = frames / rate * 1e6
                 if worst > period:
                     lines.append("  %s FrameLock risk at Live buffer %d frames (%.0f us at %g Hz): inNow or the entry steps back up to "
-                                 "%.0f us at a late period's end, more than one buffer (%d of %d inNow end steps above): Gate D at "
+                                 "%.0f us at a late period's end, more than one buffer (%d of %d inNow end steps above): the timing run at "
                                  "this buffer size" % (dev, frames, period, rate, worst, sum(1 for x in measured if x > period),
                                                        len(measured)))
     return {"outcome": outcome, "devices": devs, "lines": lines, "notes": notes}
@@ -935,7 +935,7 @@ def overrun_log(log):
     """Evaluates one overrun log: {"reasons": [...]} when it cannot, otherwise the per-cycle measurements, the counts per class,
     the exclusions and the verdict line."""
     if not log.has_now:
-        return {"reasons": ["inNow not logged (a Task 9b log)"]}
+        return {"reasons": ["inNow not logged (an older log)"]}
     if not log.has_overrun:
         return {"reasons": ["overrun not logged (a log without the overrun column)"]}
     try:
@@ -1202,7 +1202,7 @@ def main(argv=None):
     r = sub.add_parser("report", help="statistics, decision and diagnostic over timing_spike logs")
     r.add_argument("logs", nargs="+", help="RUN.log files; RUN.edges.csv must sit beside each")
     r.add_argument("--replay", action="store_true", help="the edges files are hand-made CSVs without capture's status footer")
-    t = sub.add_parser("timeline", help="Task 9d: inNow and the IOProc's entry time against the late anchors, from --no-pulses logs")
+    t = sub.add_parser("timeline", help="inNow and the IOProc's entry time against the late anchors, from --no-pulses logs")
     t.add_argument("logs", nargs="+", help="timing_spike --no-pulses logs (no edges, no scope)")
     o = sub.add_parser("overrun", help="is inNow the scheduled start or the actual wake? From a --no-pulses --overrun-pct log")
     o.add_argument("log", help="timing_spike --no-pulses --overrun-pct log")

@@ -475,7 +475,7 @@ TEST_CASE("calibration library: a sidecar without its table keeps its name: save
 }
 
 TEST_CASE("calibration library: a save in two steps: prepare writes only temporaries, commit places both, discard leaves nothing") {
-  // The plug-in's Save (M3 design §13): the files are prepared outside its state mutex and placed under it.
+  // The plug-in's Save: the files are prepared outside its state mutex and placed under it.
   const auto dir = fresh("rb-cal");
   CalibrationLibrary lib(dir / "lib");
   std::string err;

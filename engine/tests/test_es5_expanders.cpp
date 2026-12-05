@@ -65,7 +65,7 @@ struct Rig {
 };
 }  // namespace
 
-TEST_CASE("ES-5 (design §7.2): six header bytes, the left word always, the right word while a header 4-6 is in use") {
+TEST_CASE("ES-5: six header bytes, the left word always, the right word while a header 4-6 is in use") {
   Rig g;
   CHECK(g.table.outputs()[7].reserved == kEs5DataReason);   // ES-8 out 8: the right word's
   g.gate("es5.gate1", true);         // header 1 bit 0
@@ -119,7 +119,7 @@ TEST_CASE("ES-5: a level on the right word's output is never written; without he
 }
 
 
-TEST_CASE("ES-5 review fixes: headers 3, 4 and 6 carry their bytes; an ES-5 on an ES-3 (Opus Tasks 7-9 #9)") {
+TEST_CASE("ES-5: headers 3, 4 and 6 carry their bytes; an ES-5 on an ES-3") {
   Studio s = expanders();
   s.modules[2].header = 3;           // esx8gt: the left word's low byte
   s.modules[3].header = 6;           // esx8gt-2: the right word's low byte

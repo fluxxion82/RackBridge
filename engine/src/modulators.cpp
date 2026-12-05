@@ -57,7 +57,7 @@ void normaliseEnv(EnvSettings& e) noexcept RB_NONBLOCKING {
   e.releaseMs = boundedOr(e.releaseMs, kEnvMinMs, kEnvMaxMs, def.releaseMs);
   e.sustainPct = boundedOr(e.sustainPct, 0.0, 100.0, def.sustainPct);
   e.curve = boundedOr(e.curve, -1.0, 1.0, def.curve);
-  if (e.input > kMaxDeviceInputs) e.input = def.input;   // M7: 0 is an unresolved input (reads low)
+  if (e.input > kMaxDeviceInputs) e.input = def.input;   // 0 is an unresolved input (reads low)
   e.thresholdV = boundedOr(e.thresholdV, -kEnvMaxThresholdV, kEnvMaxThresholdV, def.thresholdV);
   normaliseDivision(e.division);
 }
@@ -192,13 +192,13 @@ double stepLfo(LfoState& s, const LfoSettings& l, const ModClock& c, bool noteOn
     s.cycle = cycle;
     s.start = reset ? y : 0.0;   // a reset glides from here over what is left of the cycle: never a step
   }
-  s.y = y;   // M6: the editor's phase cursor
+  s.y = y;   // The editor's phase cursor
   const double w = lfoWave(s, l, y);
   const double volts = l.polarity == LfoPolarity::Unipolar ? 5.0 * w + 5.0 : 5.0 * w;
   // On one frame (synced and running, the next frame reads the song position again; the step matters when it stops).
   const double inc = synced ? c.beatsPerFrame / div : double(l.rateHz) / c.sampleRate;
   s.p += std::isfinite(inc) && inc > 0.0 ? inc : 0.0;
-  s.hz = std::isfinite(inc) && inc > 0.0 ? inc * c.sampleRate : 0.0;   // M6: the editor's cursor speed (Codex plan round 1 #6)
+  s.hz = std::isfinite(inc) && inc > 0.0 ? inc * c.sampleRate : 0.0;   // The editor's cursor speed
   if (s.p >= 1.0) {
     const double whole = std::floor(s.p);
     s.p -= whole;
@@ -248,21 +248,21 @@ double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvIn
       break;
     case EnvTrigger::Gate:
     case EnvTrigger::Input: {
-      bool high = in.gate || in.manual;   // M6: the Trigger button holds a Gate envelope high
+      bool high = in.gate || in.manual;   // The Trigger button holds a Gate envelope high
       if (e.trigger == EnvTrigger::Input && in.manual) {
-        high = true;      // M6: held high by the button; released, the input's level counts as usual (a lost one at once)
+        high = true;      // Held high by the button; released, the input's level counts as usual (a lost one at once)
         s.inputRun = 0;
       } else if (e.trigger == EnvTrigger::Input) {
         const bool ok = in.inputValid && std::isfinite(in.inputVolts);
         const bool wasHigh = s.high && !changed;   // a change reads the input afresh: above the threshold
         const bool level = ok && (wasHigh ? in.inputVolts >= double(e.thresholdV) - kEnvHysteresisV : in.inputVolts > double(e.thresholdV));
         if (!ok || changed || level == s.high) {
-          // Lost or not finite: low at once (design §9); a trigger change reads the level at once (decision 8); the same
+          // Lost or not finite: low at once; a trigger change reads the level at once (decision 8); the same
           // level: the debounce starts over.
           high = level;
           s.inputRun = 0;
         } else if (++s.inputRun >= envInputDebounceFrames(c.sampleRate)) {
-          high = level;   // the other level for kEnvInputDebounceMs: it counts (M6 Phase 0, L9)
+          high = level;   // the other level for kEnvInputDebounceMs: it counts
           s.inputRun = 0;
         } else {
           high = s.high;  // not yet: a converter's ringing after a step lasts a few samples

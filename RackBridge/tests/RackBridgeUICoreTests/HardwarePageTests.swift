@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M7 Task 18 (design §11.1, Decision 40): the Hardware page's draft against the snapshots: checkStudio by serial, Apply
+/// The Hardware page's draft against the snapshots: checkStudio by serial, Apply
 /// only for a checked, valid, changed draft, Revert, the refused studio's recovery draft.
 final class HardwarePageTests: XCTestCase {
   func snapshot() throws -> Snapshot {
@@ -101,7 +101,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(p.state(s), .unchanged)
   }
 
-  /// Gate F #4: config.json could not be written (an unwritable directory): the plug-in applies nothing and refuses
+  /// config.json could not be written (an unwritable directory): the plug-in applies nothing and refuses
   /// setStudio; the page keeps the draft, still valid, and the same Apply can be sent again.
   func testAnApplyWhoseSaveFailedKeepsTheDraftForARetry() throws {
     var s = try snapshot()
@@ -145,7 +145,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertNil(q.recoveredTrims)
   }
 
-  /// Gate F #7: a refused studio whose JSON the typed draft cannot take (a wrong-typed channel) is shown as written,
+  /// A refused studio whose JSON the typed draft cannot take (a wrong-typed channel) is shown as written,
   /// with why, never silently as an empty draft; a device record without the optional UID decodes (UID "").
   func testARefusedStudioTheDraftCannotTypeIsShownAsWrittenNotAsAnEmptyDraft() throws {
     var s = try snapshot()
@@ -203,7 +203,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev2", uid: "", name: "ES-9"), s), "not connected: plug it in, or choose another with Change…")
   }
 
-  /// T18-1: a started draft whose studio another instance changed meanwhile never applies over it silently: the state
+  /// A started draft whose studio another instance changed meanwhile never applies over it silently: the state
   /// says the studio moved and Apply stays off, even with a valid check; Continue with my changes rebases (a new check is due), Revert
   /// takes the new studio.
   func testAStudioAppliedElsewhereStopsApplyUntilRebasedOrReverted() throws {
@@ -243,7 +243,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(r.state(s), .unchanged)
   }
 
-  /// T18-2: recovered output trims go out only for outputs the draft still has (a removed module's would refuse Apply).
+  /// Recovered output trims go out only for outputs the draft still has (a removed module's would refuse Apply).
   func testRecoveredTrimsFollowTheDraftsOutputs() throws {
     var s = try snapshot()
     s.studio.refused = "modules[1]: unknown type 'esx8md'"
@@ -262,7 +262,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(trims, ["es8.out1": OutputTrim(scale: 1.02, offset: 0)])
   }
 
-  /// T18-3: the bridge's device notices under the device they concern: a buffer size not applied under the device it
+  /// The bridge's device notices under the device they concern: a buffer size not applied under the device it
   /// names, any other under the running device.
   func testDeviceNoticesUnderTheirDevice() throws {
     var s = try snapshot()
@@ -276,7 +276,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(HardwarePage.notices(es8, s), [])
   }
 
-  /// T18-4: a device record replaced (another interface, the ES-8 moved) keeps its id but not the trim and buffer size
+  /// A device record replaced (another interface, the ES-8 moved) keeps its id but not the trim and buffer size
   /// measured for the old one: they read 0 / the device's own and Apply sends the maps without them; an edit made after
   /// the replacement counts; replaced back, the config's values return.
   func testAReplacedDeviceStartsWithoutTheOldTrimAndBuffer() throws {
@@ -300,7 +300,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(p.bufferFrames("dev1", s), 128, "the config's again")
   }
 
-  /// Gate F #5: editing a generic interface's volts (or label, or DC flag) keeps its per-jack channels exactly: outputs
+  /// Editing a generic interface's volts (or label, or DC flag) keeps its per-jack channels exactly: outputs
   /// [1, 3] stay [1, 3] (a rebuild from the first channel and count would send out 2 to channel 2). Only an explicit
   /// change of a count or a first channel rebuilds that side.
   func testEditingAGenericInterfaceKeepsItsChannelMapUnlessItsLayoutChanges() {
@@ -345,7 +345,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(p.draft.modules[0].ins, [5, 6, 7])
   }
 
-  /// T18-6: the generic form's volts: a finite number 1-20, else not given (the check then asks for one).
+  /// The generic form's volts: a finite number 1-20, else not given (the check then asks for one).
   func testGenericVoltsMustBeFiniteAndInRange() {
     XCTAssertEqual(HardwarePage.volts("8.5"), 8.5)
     XCTAssertEqual(HardwarePage.volts(" 1,5 "), 1.5)

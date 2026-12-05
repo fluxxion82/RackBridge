@@ -1,19 +1,19 @@
 import SwiftUI
 
-/// M6 (review D1): the editor's one numeric field. A value's readout with its unit (`NumericFormat`); type a value, with
+/// The editor's one numeric field. A value's readout with its unit (`NumericFormat`); type a value, with
 /// or without a unit, and press Return (leaving the field and the editor closing apply it too; text that is not a number
 /// restores the value); ↑ / ↓ step it when `step` is given (Shift: ten steps; held, they repeat; a step while typing steps
 /// from the typed value); Escape drops the typed text. Text typed and not applied yet shows under an accent tint, not
-/// orange (review B3: orange is for warnings). An optional caption sits above the field. The close flush applies a typed
+/// orange (orange is for warnings). An optional caption sits above the field. The close flush applies a typed
 /// value before the plug-in drops the editor's delegate (`PendingDrafts`). A state load drops the typed text unapplied
 /// (`editEpoch`: it was typed against the settings before the load).
-/// M6 (Codex plan round 2 #2): a callback registered once (the close flush) that runs the view's current closure: a
+/// A callback registered once (the close flush) that runs the view's current closure: a
 /// SwiftUI view's closure keeps the view value it was made from, so the view refreshes `run` when what it sends with
 /// changes (a state load's new edit origin). Main thread only.
 final class LatestCallback {
   var run: (() -> Void)?
   /// Test hook (the layout harness only; nil otherwise): told of each box made, so the harness can hold it weakly and
-  /// check that none outlives an unmounted page (Codex plan round 3 #4: `run` captures the view, whose state holds the
+  /// check that none outlives an unmounted page (`run` captures the view, whose state holds the
   /// box, so the view clears it on disappear).
   @MainActor static var made: ((LatestCallback) -> Void)?
 
@@ -39,7 +39,7 @@ struct NumericFieldView: View {
   @Environment(\.editEpoch) private var epoch
   @State private var draft: String?
   @State private var draftToken: Int?
-  /// The close flush's apply (Codex plan round 2 #2): refreshed when the state-load count moves, so a draft typed after
+  /// The close flush's apply: refreshed when the state-load count moves, so a draft typed after
   /// a same-role recall (the field stays) is applied through the current `commit`, whose origin the editor accepts.
   @State private var flush = LatestCallback()
   @FocusState private var focused: Bool
@@ -58,11 +58,11 @@ struct NumericFieldView: View {
         .multilineTextAlignment(.trailing)
         .frame(width: width)
         .overlay(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(draft == nil ? 0 : 0.18))
-          .allowsHitTesting(false))   // fix A, review 1-5 #4: over the field (a rounded-border field paints its own fill)
+          .allowsHitTesting(false))   // over the field (a rounded-border field paints its own fill)
         .focused($focused)
         .onSubmit {
           apply()
-          onEnd?()   // fix A, Codex gate 1 #3: Return closes a knob's type-in
+          onEnd?()   // Return closes a knob's type-in
         }
         .onExitCommand {
           draft = nil
@@ -103,7 +103,7 @@ struct NumericFieldView: View {
       apply()
       if let token = draftToken { state.pendingDrafts.unregister(token) }
       draftToken = nil
-      flush.run = nil   // the closure holds this view, whose state holds the box: break the cycle (Codex plan round 3 #4)
+      flush.run = nil   // the closure holds this view, whose state holds the box: break the cycle
     }
   }
 
@@ -122,7 +122,7 @@ struct NumericFieldView: View {
   }
 }
 
-/// Fix H6 (the Live checklist, Note 1): a knob's type-in, an AppKit field that takes the keyboard itself. In Live the
+/// A knob's type-in, an AppKit field that takes the keyboard itself. In Live the
 /// SwiftUI field's focus request (`NumericFieldView`'s autofocus) lost the race with the knob's own focus on the same
 /// double-click, and the keys went to the instance name field, the Fine field or nowhere. This field makes its window
 /// key and itself first responder as it enters the window, and again whenever the window becomes key while it is open.
@@ -200,7 +200,7 @@ final class KnobTypeInModel {
   private(set) var ended = false
   /// A key or a click reached the box (a later loss of the keyboard is the user's: it applies and closes).
   var touched = false
-  /// Fix H round 5 (Codex confirmation H4): the opening has happened (its one request for the key window made). It lives
+  /// Round 5: the opening has happened (its one request for the key window made). It lives
   /// on the model, so a field that re-enters a window (a re-parent) never asks again.
   var activated = false
   /// The window resigned key or a press landed elsewhere in it since the opening: the keyboard is the user's to move.
@@ -309,7 +309,7 @@ private struct KnobTypeInRepresentable: NSViewRepresentable {
   }
 }
 
-/// The type-in's AppKit field. Fix H6, simplified in fix H round 4 (Codex confirmations H2, H3): it asks for its window to
+/// The type-in's AppKit field. Simplified: it asks for its window to
 /// become key once, as it opens (the double-click was the user's), and takes the keyboard. After that it may only take
 /// the keyboard back (never ask for the key window again), and only while all of these hold: the window is key, the box
 /// is still open in this opening (`generation`), the window has not resigned key since, and no press has landed
@@ -351,7 +351,7 @@ final class KnobTypeInNSTextField: NSTextField, NSTextFieldDelegate {
       [weak self] _ in MainActor.assumeIsolated { self?.interrupt() }
     }
     // A window closed while something still holds it and this field (no detach follows): the close ends the box as the
-    // editor's close does, its typed value applied (Codex confirmation H4).
+    // editor's close does, its typed value applied.
     closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) {
       [weak self] _ in MainActor.assumeIsolated { self?.windowClosing() }
     }
@@ -460,7 +460,7 @@ final class KnobTypeInNSTextField: NSTextField, NSTextFieldDelegate {
     end(model)
   }
 
-  /// Fix I1 (Codex gate I1): the box is open (its keyboard possibly away for a moment, SwiftUI's focus pass with a retake
+  /// The box is open (its keyboard possibly away for a moment, SwiftUI's focus pass with a retake
   /// pending).
   var isOpen: Bool { model.map { !$0.ended } ?? false }
 

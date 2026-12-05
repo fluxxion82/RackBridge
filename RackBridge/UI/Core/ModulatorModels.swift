@@ -1,7 +1,7 @@
 import Foundation
 
-// M5's editor logic, pure (design §3-§5, §8): the Modulators section of the Voice, CV and Mixer pages: four rows (LFO 1,
-// LFO 2, Env 1, Env 2), each with its settings and which fields apply. M6 (its design §7, §9): each row collapses to one
+// The editor logic, pure: the Modulators section of the Voice, CV and Mixer pages: four rows (LFO 1,
+// LFO 2, Env 1, Env 2), each with its settings and which fields apply. Each row collapses to one
 // line (its summary, where it is routed), the controls that do not apply are hidden or swapped, the section is titled
 // with the role; the shape panels' parts are in ModulatorPanels.swift. Every rule follows the plug-in's: modulators.h
 // (the ranges), config.cpp (the names), route_commands.h setModulator (the Gate trigger only in a Voice),
@@ -14,9 +14,9 @@ enum ModulatorChoices {
                        Choice(id: "square", title: "Square"), Choice(id: "random", title: "Random"),
                        Choice(id: "smoothRandom", title: "Smooth random")]
   static let rateModes = [Choice(id: "free", title: "Free"), Choice(id: "sync", title: "Sync")]
-  /// M6 (design §9.1): the concept and the range.
+  /// The concept and the range.
   static let polarities = [Choice(id: "bipolar", title: "Bipolar ±5 V"), Choice(id: "unipolar", title: "Unipolar 0–10 V")]
-  /// Fix E (review 17-18 #1): the polarity menu's own label, the range alone (its caption says "Polarity"; the items keep
+  /// The polarity menu's own label, the range alone (its caption says "Polarity"; the items keep
   /// the full names): the long names left the LFO's Shape line wider than the page at 420 pt.
   static let polarityLabels = ["bipolar": "±5 V", "unipolar": "0–10 V"]
   static let triggers = [Choice(id: "loop", title: "Loop"), Choice(id: "gate", title: "Gate"),
@@ -47,11 +47,11 @@ enum ModulatorLimits {
 }
 
 /// The role and instance slot a Modulators row was drawn for. Its edits carry it: a field's typed draft commits when
-/// the field goes (M6: `NumericFieldView`'s onDisappear, or the close flush), which can be after a state load changed the role
+/// the field goes (`NumericFieldView`'s onDisappear, or the close flush), which can be after a state load changed the role
 /// or the slot, and `EditorCore.setModulator` then discards it instead of editing the new role's generator of the same
-/// index (Codex gate D 4). The role is the page's (`ModulatorsSection(_:page:)`), not the snapshot's: a page reads the
+/// index. The role is the page's (`ModulatorsSection(_:page:)`), not the snapshot's: a page reads the
 /// live snapshot, and SwiftUI can draw the outgoing page once more with the new snapshot before it removes it (the
-/// layout harness saw a Voice row commit with a CV origin that way). M6 (Codex plan round 1 #3): and the state-load
+/// layout harness saw a Voice row commit with a CV origin that way). And the state-load
 /// count the row was drawn at (`Snapshot.stateLoads`): a draft typed, or a drag's last value sent, after a preset or a set
 /// loaded over the instance is discarded too, instead of overwriting the loaded value; route rows carry one as well
 /// (`EditorCore.editRoute`).
@@ -76,11 +76,11 @@ struct LfoRow: Equatable, Identifiable {
   var id: String { "lfo\(index)" }
   var title: String { "LFO \(index)" }
   let settings: LfoSettings
-  /// M6 (design §7, §9): the knobs' default ticks, the role's (`ModulatorDefaults`).
+  /// The knobs' default ticks, the role's (`ModulatorDefaults`).
   let defaults: LfoSettings
-  /// Free: the Rate knob; synced: the division menu, in the same place (design §9.2).
+  /// Free: the Rate knob; synced: the division menu, in the same place.
   let free: Bool
-  /// Square only (design §9.2: shown only then).
+  /// Square only.
   let widthShown: Bool
   /// Free only: a synced LFO's phase is the song position's while Live plays (part 1 decision 5).
   let resetOnPlayEnabled: Bool
@@ -98,7 +98,7 @@ struct LfoRow: Equatable, Identifiable {
 
 /// One envelope row: its settings, which controls show, what its trigger needs, the collapsed line.
 struct EnvRow: Equatable, Identifiable {
-  /// The trigger's own line, of a fixed height (design §9.2): Loop: Reset on play; Input: the input, its threshold and the
+  /// The trigger's own line, of a fixed height: Loop: Reset on play; Input: the input, its threshold and the
   /// Trigger button; Grid: the division; Gate (in a Voice): the Trigger button; none: a Gate envelope outside a Voice.
   enum Extra: Equatable { case loop, input, grid, gate, none }
 
@@ -107,33 +107,33 @@ struct EnvRow: Equatable, Identifiable {
   var id: String { "env\(index)" }
   var title: String { "Env \(index)" }
   let settings: EnvSettings
-  /// The trigger menu: Gate is offered in a Voice only (design §5, §8).
+  /// The trigger menu: Gate is offered in a Voice only.
   let triggers: [(choice: Choice, enabled: Bool)]
-  /// Gate and Input hold a level (design §5): sustain and release show; Loop and Grid fall to 0 V: hidden, `fallCaption`
-  /// in their place (design §9.2).
+  /// Gate and Input hold a level: sustain and release show; Loop and Grid fall to 0 V: hidden, `fallCaption`
+  /// in their place.
   let held: Bool
   let extra: Extra
   /// Why it reads nothing (a Gate envelope outside a Voice, only from a hand-edited state); nil otherwise.
   let note: String?
-  /// M6: the knobs' default ticks, the role's (`ModulatorDefaults`).
+  /// The knobs' default ticks, the role's (`ModulatorDefaults`).
   let defaults: EnvSettings
-  /// The Trigger button shows (design §10.1): a Gate envelope in a Voice, an Input envelope.
+  /// The Trigger button shows: a Gate envelope in a Voice, an Input envelope.
   let triggerButton: Bool
   /// "Gate · A 10.0 ms · D 300 ms · S 70 % · R 300 ms", "Loop · A 200 ms · D 800 ms", "Grid 1/16T · …", "Input 3 · …".
   let summary: String
   let routedTo: String
   let routed: Bool
   let volts: Double?
-  /// Task 17b: an Input envelope's input menu: the instance device's input ports (`ModSection.inputSources`; AC-coupled and
+  /// An Input envelope's input menu: the instance device's input ports (`ModSection.inputSources`; AC-coupled and
   /// unmapped ones greyed with their reason), plus the current input when the menu lacks it ("es9.in3 — not in this
   /// studio"); the selection is `settings.inputName`.
   var inputs: [(choice: Choice, enabled: Bool)] = []
   /// Why the current input port does not resolve (`studio.unresolved`), shown red; nil when it does.
   var inputUnresolved: String? = nil
 
-  static let fallCaption = "Loop and Grid fall to 0\u{00A0}V after the decay"   // review 13-14 #11: "0 V" never breaks
+  static let fallCaption = "Loop and Grid fall to 0\u{00A0}V after the decay"   // 13-14 #11: "0 V" never breaks
 
-  /// The Sustain knob's help (design §9.2: a percent of the peak, the volts beside it): "70 % of the peak (7.0 V)".
+  /// The Sustain knob's help (the volts beside it): "70 % of the peak (7.0 V)".
   var sustainHelp: String { String(format: "%.0f %% of the peak (%.1f V).", settings.sustain, settings.sustain / 10) }
 
   static func == (a: EnvRow, b: EnvRow) -> Bool {
@@ -145,7 +145,7 @@ struct EnvRow: Equatable, Identifiable {
   }
 }
 
-/// The Modulators section (design §8), above the Mod section of the Voice, CV and Mixer pages.
+/// The Modulators section, above the Mod section of the Voice, CV and Mixer pages.
 struct ModulatorsSection: Equatable {
   let lfos: [LfoRow]
   let envs: [EnvRow]
@@ -154,12 +154,12 @@ struct ModulatorsSection: Equatable {
   /// The fields take input (an instance slot; the page disables itself otherwise).
   let editable: Bool
   let footer: String
-  /// M6 (review C2): the role's own generators: "Voice modulators", "CV modulators", "Mixer modulators".
+  /// The role's own generators: "Voice modulators", "CV modulators", "Mixer modulators".
   let title: String
-  /// A route of the role reads a modulator: the section's rule opens it (design §7).
+  /// A route of the role reads a modulator: the section's rule opens it.
   let routed: Bool
 
-  /// The line under the section (M6, review D3: one line; the rest is in the help tags).
+  /// The line under the section (one line, the rest is in the help tags).
   static let footerText = "Drag, scroll or double-click a knob; Option-click for its default. Synced divisions count 4/4 bars."
   /// The collapsed section's one line.
   let collapsedLine: String
@@ -212,7 +212,7 @@ struct ModulatorsSection: Equatable {
     collapsedLine = "LFO 1, LFO 2, Env 1, Env 2 · " + (n == 0 ? "none routed" : "\(n) routed")
   }
 
-  /// M6 (review A2): where a generator ("lfo1" … "env2") goes: "→ " and the first route's destination (one that is on
+  /// Where a generator ("lfo1" … "env2") goes: "→ " and the first route's destination (one that is on
   /// first), " +n" for the n others, " (off)" when every one is off; "not routed" when no route of the role reads it.
   static func routedTo(source: String, _ s: Snapshot) -> (text: String, routed: Bool) {
     let reading = RouteText.routes(s).filter { $0.source == source }
@@ -230,7 +230,7 @@ struct ModulatorsSection: Equatable {
   }
 
   /// An envelope's trigger and times: "Gate · A 10.0 ms · D 300 ms · S 70 % · R 300 ms"; Loop and Grid end at the decay;
-  /// Grid names its division, Input its input ("Input 3" for ES-8 in 3; Task 17b: another port by its label, "Input ES-9 in 3").
+  /// Grid names its division, Input its input ("Input 3" for ES-8 in 3; another port by its label, "Input ES-9 in 3").
   static func summary(_ e: EnvSettings) -> String {
     let ms = NumericFormat.milliseconds
     var trigger = Choices.title(of: e.trigger, in: ModulatorChoices.triggers)

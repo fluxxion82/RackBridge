@@ -11,7 +11,7 @@
 //    activation would let the io thread run the clock on the last transport until the first offline block
 //    re-suspends.
 //  - The first real-time block of an activation, and the first real-time block after an offline block, lift on the
-//    render thread, while the instance is active. M6 (Phase 0, L14): after an offline block the lift also waits until
+//    render thread, while the instance is active. After an offline block the lift also waits until
 //    real-time blocks have covered offlineLiftFrames (the process watchdog's timeout in frames) since the last offline
 //    block. Live's freeze renders offline, then calls a frozen track's device for a few real-time blocks and stops: a
 //    lift on the first of them brought the routes back for the watchdog's timeout before its stall suspended them
@@ -29,7 +29,7 @@
 //                       else if A (seq_cst load) and W exchanged true -> false -> Lift, otherwise None
 //   armAfterStall()     W = true (seq_cst)                                 -> (the caller suspended first)
 //
-// The process watchdog (process_watchdog.h, M4 fixes R19): a host that stops calling process() without a deactivation
+// The process watchdog (process_watchdog.h): a host that stops calling process() without a deactivation
 // (Live's device activator on an instrument, a frozen track). Main suspends the slot (setSuspended(id, true)) and
 // then calls armAfterStall(), in that order (suspendAfterStall does both), so the next real-time block lifts as after
 // an activation. The arm is a
@@ -50,11 +50,11 @@
 // store S=true, which therefore follows the render store S=false in the modification order of S: final S=true. If
 // it reads A=false, the render thread stores S=true itself. Either way a deactivation concurrent with a lift leaves
 // the slot suspended. (For this the io thread's load of S needs only eventual visibility; it is an acquire for the stop
-// request and the timeline mark stored before S, M7 Task 12c, io_core.h.) The suspend
+// request and the timeline mark stored before S: io_core.h.) The suspend
 // of an offline block and the lift of a real-time block both run on the render thread, one after the other, so
 // they never race; the only concurrent writer of S is the deactivation.
 //
-// M7 Task 12a (Decision 28): a block held for Live's timeline (a foreign engine whose FrameLock is not locked:
+// A block held for Live's timeline (a foreign engine whose FrameLock is not locked:
 // `held`, a real-time block) suspends like an offline one but owes no frames of its own (a freeze's owed frames still
 // owed are re-armed, as an offline block re-arms them, so a freeze followed by a timeline hold waits as before). It
 // opens a hold with the next sequence number (holdSequence()); the caller publishes that number with
@@ -90,7 +90,7 @@ public:
     return Action::Suspend;
   }
 
-  // M6: the real-time frames a lift after an offline block waits for: the process watchdog's timeout in frames,
+  // The real-time frames a lift after an offline block waits for: the process watchdog's timeout in frames,
   // max(0.25 s, four host blocks) (process_watchdog.h); 0.25 s at 48 kHz while the rate is unknown.
   static int64_t offlineLiftFrames(int hostBlockFrames, double sampleRate) noexcept RB_NONBLOCKING {
     const double rate = sampleRate > 0.0 && sampleRate < 1e7 ? sampleRate : 48000.0;
@@ -100,8 +100,8 @@ public:
   }
 
   // frames: this block's length; liftFrames: offlineLiftFrames() for the host's block size and rate (0: lift on the
-  // first real-time block after an offline one, as before M6). Render thread only, as the owed count it keeps.
-  // M7 Task 12a: held, a real-time block held for Live's timeline (offline false); ackSeen, the io thread's echo of the
+  // first real-time block after an offline one, as before). Render thread only, as the owed count it keeps.
+  // Held, a real-time block held for Live's timeline (offline false); ackSeen, the io thread's echo of the
   // slot's hold sequence (IoCore::suspendAck), read this block. Both are ignored while no hold is open.
   Action onBlock(bool offline, int frames = 0, int64_t liftFrames = 0, bool held = false, uint32_t ackSeen = 0) noexcept RB_NONBLOCKING {
     if (held && !offline) {
@@ -148,7 +148,7 @@ public:
   bool active() const noexcept RB_NONBLOCKING { return active_.load(std::memory_order_seq_cst); }
   // W: the next real-time block while active lifts (tests).
   bool armed() const noexcept RB_NONBLOCKING { return awaitingRealtime_.load(std::memory_order_seq_cst); }
-  // M7 Task 12a: the newest timeline hold's sequence (0: none yet) and whether its lift still waits for the io thread's echo.
+  // The newest timeline hold's sequence (0: none yet) and whether its lift still waits for the io thread's echo.
   // Render thread (the caller publishes the sequence after its suspension).
   uint32_t holdSequence() const noexcept RB_NONBLOCKING { return holdSeq_; }
   bool holdOpen() const noexcept RB_NONBLOCKING { return holdOpen_; }
@@ -156,9 +156,9 @@ public:
 private:
   std::atomic<bool> active_{true};
   std::atomic<bool> awaitingRealtime_{false};   // the next real-time block starts a run (after an activation or an offline block)
-  int64_t owedFrames_{0};                       // M6: real-time frames still owed before a lift after an offline block (render thread)
-  uint32_t holdSeq_{0};                         // M7 Task 12a: timeline holds opened (render thread)
-  bool holdOpen_{false};                        // M7 Task 12a: the newest hold's lift waits for the io thread's echo (render thread)
+  int64_t owedFrames_{0};                       // Real-time frames still owed before a lift after an offline block (render thread)
+  uint32_t holdSeq_{0};                         // Timeline holds opened (render thread)
+  bool holdOpen_{false};                        // The newest hold's lift waits for the io thread's echo (render thread)
 };
 
 const char* suspensionActionName(SuspensionGate::Action a) noexcept;   // "none", "suspend", "lift" (logs, tests)

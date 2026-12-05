@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// M6 (review A1): a knob with Live's conventions. Drag up or down (Shift or ⌘: fine, ⌘ as in Live; pressed or
+/// A knob with Live's conventions. Drag up or down (Shift or ⌘: fine, ⌘ as in Live; pressed or
 /// released mid-drag, the speed changes from there, `KnobDrag`); scroll over it (the hand's direction, natural scrolling
 /// or not; a trackpad's momentum after the fingers lift is ignored: the knob does not coast; a scroll of the page that
 /// carries the knob under the pointer stays the page's, `KnobWheel`); click it and press ↑ / ↓ (Shift: ten steps);
@@ -12,7 +12,7 @@ import SwiftUI
 /// after it until a snapshot shows its value, it shows its own value, so a stale 4 Hz snapshot never yanks it back
 /// (`HeldValue`). The editor's close flush ends a drag that is still held (`PendingDrafts`: on VST3 the delegate goes
 /// before the views disappear). The face is a button's label, so the click that activates a window that is not key
-/// reaches it (fix A, review 1-5 #2: SwiftUI gives that click only to a control). Drawn with a `Canvas`: SwiftUI on
+/// reaches it (SwiftUI gives that click only to a control). Drawn with a `Canvas`: SwiftUI on
 /// macOS has no knob.
 struct KnobControl: View {
   let title: String
@@ -23,9 +23,9 @@ struct KnobControl: View {
   var size: CGFloat = 36
   /// Extra help text after the range and the default (what the knob does).
   var help: String = ""
-  /// M6 (design §11, review B3): the readout in red (a route that clipped within the last second).
+  /// The readout in red (a route that clipped within the last second).
   var alert = false
-  /// Fix D (Codex gate 4 #1): what the value's unit depends on (a route's destination, pitch mode, source and polarity).
+  /// What the value's unit depends on (a route's destination, pitch mode, source and polarity).
   /// When it changes, what the knob holds in the old unit goes: the held value, a drag's held-back edit (the drag goes on
   /// from the new value), an open type-in and its draft (never applied in the new unit).
   var context = ""
@@ -36,7 +36,7 @@ struct KnobControl: View {
   @Environment(\.editEpoch) private var epoch
   @Environment(\.restoreEpoch) private var restoreEpoch
   @State private var drag: KnobDrag?
-  /// Fix E (Codex gate 5 #3): true while SwiftUI runs the drag gesture; it resets on its own when SwiftUI cancels the
+  /// True while SwiftUI runs the drag gesture; it resets on its own when SwiftUI cancels the
   /// gesture, which then calls no `onEnded`.
   @GestureState private var gestureActive = false
   /// A drag that a state load cut off (`abandonEdits`): it sends nothing more until it is released.
@@ -49,7 +49,7 @@ struct KnobControl: View {
   @State private var scrollMonitor: Any?
   @State private var travel = ScrollTravel()
   @State private var wheelGate = KnobWheel()
-  /// Fix E (review 17-18 #7): the wheel's steps of one gesture are one undo step; the editor's gesture id it opened.
+  /// The wheel's steps of one gesture are one undo step; the editor's gesture id it opened.
   @State private var wheelGroup = WheelGrouping()
   @State private var wheelGesture: Int?
   @State private var anchor = KnobAnchor()
@@ -76,16 +76,16 @@ struct KnobControl: View {
       .simultaneousGesture(dragGesture)
       .simultaneousGesture(TapGesture(count: 2).onEnded {
         guard enabled else { return }
-        focused = false   // fix H6: the type-in takes the keyboard; the knob's focus must not race it
+        focused = false   // the type-in takes the keyboard; the knob's focus must not race it
         typedIn = context
         typing = true
       })
       .simultaneousGesture(TapGesture(count: 1).onEnded {
-        // Fix H6: the second click of a double-click (or any click while the type-in is open) does not focus the knob.
-        // Review M1: `clickCount` only from a mouse event (AppKit raises on any other; inside Live the current event may
+        // The second click of a double-click (or any click while the type-in is open) does not focus the knob.
+        // Review `clickCount` only from a mouse event (AppKit raises on any other; inside Live the current event may
         // be the last key), and the focus a main-queue turn later, skipped when the double tap has opened the type-in
         // meanwhile (whichever of the two taps SwiftUI ends first).
-        // Fix I2: a second click only when the press before it was on this knob (a quick click on another knob is
+        // A second click only when the press before it was on this knob (a quick click on another knob is
         // counted 2 by AppKit; it was dropped, so quick Option-clicks reset only the first knob).
         guard enabled, !typing, !KnobControl.secondClick(on: anchor.view) else { return }
         if KnobControl.gestureFlags().contains(.option) {
@@ -108,22 +108,22 @@ struct KnobControl: View {
       }
       .onHover { inside in inside && enabled ? startScrolling() : stopScrolling() }
       if typing {
-        // Fix H6: an AppKit field that takes the keyboard itself (the SwiftUI field's focus lost to the knob's in Live).
+        // An AppKit field that takes the keyboard itself (the SwiftUI field's focus lost to the knob's in Live).
         KnobTypeInField(title: title, value: shown, format: format, width: max(size + 24, 56),
                         step: { scale.stepped($0, by: $1) },
                         commit: { v in if typedIn == context { discrete(scale.typed(v)) } },   // round 3: past the ring
                         onEnd: { typing = false })
       } else {
         Text(format.text(shown))
-          .font(.system(size: 11))   // fable round 1 #8: the readout is the feedback while a hand is on the knob (11 pt; .caption is 10 on macOS)
+          .font(.system(size: 11))   // The readout is the feedback while a hand is on the knob (11 pt; .caption is 10 on macOS)
           .monospacedDigit()
           .foregroundStyle(alert ? AnyShapeStyle(Color.red) : enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
           .fixedSize()
       }
     }
-    .frame(width: max(size + 24, 56))   // review 1-5 #7: the type-in's width; a readout's width never moves the knobs beside it
+    .frame(width: max(size + 24, 56))   // 1-5 #7: the type-in's width; a readout's width never moves the knobs beside it
     .help("\(title): \(format.text(scale.lower)) – \(format.text(scale.upper)), default \(format.text(scale.defaultValue))\(scale.typedUpper > scale.upper ? "; type up to \(format.text(scale.typedUpper))" : ""). Drag, scroll or ↑/↓ (Shift or ⌘: fine); double-click to type; Option-click for the default.\(help.isEmpty ? "" : " " + help)")
-    .accessibilityElement(children: typing ? .contain : .ignore)   // review 1-5 #10: an open type-in stays reachable
+    .accessibilityElement(children: typing ? .contain : .ignore)   // 1-5 #10: an open type-in stays reachable
     .accessibilityLabel(title)
     .accessibilityValue(format.text(shown))
     .accessibilityAdjustableAction { direction in
@@ -157,7 +157,7 @@ struct KnobControl: View {
     }
     .onChange(of: epoch) { _, _ in abandonEdits() }
     .onChange(of: restoreEpoch) { _, _ in
-      // Fix E (review 17-18 #4): an undo or redo was applied: the value held after a release is no longer what the knob
+      // An undo or redo was applied: the value held after a release is no longer what the knob
       // should show (the snapshot that acknowledged the restore is); a drag in progress keeps its own.
       if !held.dragging {
         held.clear()
@@ -183,7 +183,7 @@ struct KnobControl: View {
       .updating($gestureActive) { _, active, _ in active = true }
       .onChanged { g in
         guard enabled, !abandoned else { return }
-        if drag == nil { state.beginEditGesture() }   // the drag's edits of this field are one undo step (Codex plan round 1 #8)
+        if drag == nil { state.beginEditGesture() }   // the drag's edits of this field are one undo step
         var d = drag ?? KnobDrag(from: held.shown(snapshot: value, now: Date()))
         let v = d.moved(dy: -g.translation.height, fine: KnobControl.fine(KnobControl.gestureFlags()), scale: scale)
         drag = d
@@ -207,7 +207,7 @@ struct KnobControl: View {
   }
 
   /// The click being handled is the second (or later) of a multiple click on `face`: from the current event only when it
-  /// is one of the left button's (`clickCount` raises on any other event type), and (fix I2) only when the press before
+  /// is one of the left button's (`clickCount` raises on any other event type), and only when the press before
   /// it landed on `face` (`PointerDownRecorder.pressBeforeWasOn`; the count alone where no editor noted the presses).
   static func secondClick(on face: NSView?) -> Bool {
     guard let e = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(e.type), e.clickCount >= 2 else { return false }
@@ -228,7 +228,7 @@ struct KnobControl: View {
   }
 
   /// Let go at `v`: the knob shows its own value until a snapshot shows it or the timeout passes; one redraw is
-  /// scheduled at the timeout, so a refused edit or a snapshot that does not move gives way on time (fable round 1 #8).
+  /// scheduled at the timeout, so a refused edit or a snapshot that does not move gives way on time.
   private func release(_ v: Double) {
     held.release(v, now: Date())
     DispatchQueue.main.asyncAfter(deadline: .now() + HeldValue.timeout + 0.05) { [live] in
@@ -238,7 +238,7 @@ struct KnobControl: View {
 
   /// A drag still held when the view goes or the editor closes (the close flush, before the plug-in drops the delegate):
   /// its final value goes out now, the drag ends (its gesture's end then sends nothing), and the coalescer's scheduled
-  /// tick finds nothing held back (Codex plan round 1 #12).
+  /// tick finds nothing held back.
   private func finishDrag() {
     guard held.dragging, let v = held.value else { return }
     drag = nil
@@ -247,7 +247,7 @@ struct KnobControl: View {
     state.endEditGesture()
   }
 
-  /// Fix E (Codex gate 5 #3): the drag gesture is over without `onEnded` (SwiftUI cancelled it) or the knob was disabled
+  /// The drag gesture is over without `onEnded` (SwiftUI cancelled it) or the knob was disabled
   /// mid-drag: the drag ends as the close flush ends it (its last value goes out, its undo step closes, the coalescer's
   /// tick finds nothing), and a drag a state load cut off stops being abandoned, so the next one is taken.
   private func dragGone() {
@@ -259,12 +259,12 @@ struct KnobControl: View {
     abandoned = false
   }
 
-  /// A state load (the editor's `editEpoch` moved, Codex plan round 1 #3): what the knob holds belongs to the settings
+  /// A state load (the editor's `editEpoch` moved): what the knob holds belongs to the settings
   /// before it. The held value and a value the coalescer holds back are dropped unsent (the scheduled tick then finds
   /// nothing), and a drag in progress sends nothing more until it is released (unlike a change of `context`, where the
   /// drag goes on in the new unit: here the value it started from was overwritten by the load). An open type-in's draft
   /// is the field's to drop (`NumericFieldView`). The close flush, the timers and the scroll monitor send through `live`,
-  /// refreshed at each render with the new origin, so nothing needs remaking (fix A).
+  /// refreshed at each render with the new origin, so nothing needs remaking.
   private func abandonEdits() {
     if drag != nil {
       abandoned = true
@@ -286,7 +286,7 @@ struct KnobControl: View {
   /// takes only an event in the knob's own window over the knob itself (`KnobAnchor`; any other passes on untouched: an
   /// overlapping window, the host's included, keeps its scrolling), and of those only what `KnobWheel` gives the knob
   /// (a page scroll that carried the knob under the pointer stays the page's); it goes when the pointer leaves, the knob
-  /// is disabled, leaves its window or disappears (Codex plan round 1 #11). Small deltas add up (`ScrollTravel`).
+  /// is disabled, leaves its window or disappears. Small deltas add up (`ScrollTravel`).
   private func startScrolling() {
     guard scrollMonitor == nil else { return }
     travel.reset()
@@ -300,7 +300,7 @@ struct KnobControl: View {
   }
 
   /// One wheel event over the face, `lines` up; true: taken from the page. The monitor that calls it was made when the
-  /// pointer arrived, so what it reads of the knob comes from `live` (fix A, Codex gate 1 #1: a value kept from then
+  /// pointer arrived, so what it reads of the knob comes from `live` (a value kept from then
   /// repeated the first step after every snapshot).
   private func wheel(_ e: KnobWheel.Event, lines: Double, fine: Bool) -> Bool {
     guard live.enabled, let scale = live.scale else { return false }
@@ -342,7 +342,7 @@ struct KnobControl: View {
   }
 }
 
-/// A knob's inputs as of its last render (fix A, Codex gate 1 #1, review 1-5 #1). A closure made earlier (the scroll
+/// A knob's inputs as of its last render. A closure made earlier (the scroll
 /// monitor, made when the pointer arrived; the timers; the close flush) keeps the view value it was made from, so it
 /// reads the value, the scale, `send` (its edit origin) and whether the knob is enabled here, as the close flush reads
 /// `CurrentReadout`. Main thread only.
@@ -354,7 +354,7 @@ final class KnobLive {
 }
 
 /// A button drawn as its label alone (no pressed dimming): the button only makes a custom view a control, so the click
-/// that activates a window that is not key reaches its gestures (the knob's face; review 1-5 #2).
+/// that activates a window that is not key reaches its gestures (the knob's face).
 struct LabelOnlyButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View { configuration.label }
 }
@@ -380,7 +380,7 @@ extension KnobWheel.Event {
   }
 }
 
-/// M6 (Codex plan round 1 #3): the state-load count the editor shows (`Snapshot.stateLoads`, set at the page root). A
+/// The state-load count the editor shows (`Snapshot.stateLoads`, set at the page root). A
 /// knob or a numeric field drops what it holds unsent when it moves: a typed draft, a held value, a drag's held-back
 /// value belong to the settings before the load.
 private struct EditEpochKey: EnvironmentKey {
@@ -393,7 +393,7 @@ extension EnvironmentValues {
     set { self[EditEpochKey.self] = newValue }
   }
 
-  /// Fix E (review 17-18 #4): the last restore the plug-in acknowledged (`Snapshot.restoreSerial`, set at the page root):
+  /// The last restore the plug-in acknowledged (`Snapshot.restoreSerial`, set at the page root):
   /// on a change the knobs drop a value they hold after a release, so an undo inside the held value's second shows at once.
   var restoreEpoch: Int {
     get { self[RestoreEpochKey.self] }
@@ -405,7 +405,7 @@ private struct RestoreEpochKey: EnvironmentKey {
   static let defaultValue = 0
 }
 
-/// The knob face's own NSView (Codex plan round 1 #11), so the scroll monitor can tell an event over this knob in its
+/// The knob face's own NSView, so the scroll monitor can tell an event over this knob in its
 /// window from any other. Main thread only.
 final class KnobAnchor {
   weak var view: NSView?
@@ -445,7 +445,7 @@ private struct KnobAnchorView: NSViewRepresentable {
 final class KnobAnchorNSView: NSView {
   var onDetach: (() -> Void)?
   var anchor: KnobAnchor?
-  /// The knob's name ("Phase", "Depth"): the layout harness picks a knob by it (fix D, Codex gate 4 #2).
+  /// The knob's name ("Phase", "Depth"): the layout harness picks a knob by it.
   var title = ""
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
   override func viewDidMoveToWindow() {

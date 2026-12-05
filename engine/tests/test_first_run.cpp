@@ -6,10 +6,10 @@
 using namespace rackbridge;
 using json = nlohmann::json;
 
-// Phase G (setup for anyone's rig): a new install starts with an empty setup, never the owner's interface. The engine
+// Setup for anyone's rig: a new install starts with an empty setup, never the owner's interface. The engine
 // represents "no interface yet" as an explicit studio with no device and no module; Live's device may then be empty.
 
-TEST_CASE("Phase G: an empty studio is valid; Live's device may be empty only while the studio has no device") {
+TEST_CASE("an empty studio is valid; Live's device may be empty only while the studio has no device") {
   Studio s;
   CHECK(studioError(s) == "");
   s.liveDevice = LiveDevice{"", "Clarett 8Pre", 1};   // a named Live device without any studio device: valid too
@@ -23,7 +23,7 @@ TEST_CASE("Phase G: an empty studio is valid; Live's device may be empty only wh
   CHECK(defaultInstanceDevice(Studio{}) == "");
 }
 
-TEST_CASE("Phase G: firstRunConfig is an explicit, empty, valid setup that names no device") {
+TEST_CASE("firstRunConfig is an explicit, empty, valid setup that names no device") {
   const StudioConfig c = firstRunConfig();
   CHECK(c.version == 3);
   CHECK(c.origin == StudioOrigin::Explicit);
@@ -54,7 +54,7 @@ TEST_CASE("Phase G: firstRunConfig is an explicit, empty, valid setup that names
   CHECK(back->deviceName == "");
 }
 
-TEST_CASE("Phase G: withEmptyStudio keeps a config's own settings and drops everything keyed by its studio") {
+TEST_CASE("withEmptyStudio keeps a config's own settings and drops everything keyed by its studio") {
   StudioConfig c;   // the v2 defaults' migrated studio (v0.1's)
   c.trimMs = 1.5;
   c.inputsAllowed = false;
@@ -77,7 +77,7 @@ TEST_CASE("Phase G: withEmptyStudio keeps a config's own settings and drops ever
   CHECK(e.version == 3);
 }
 
-TEST_CASE("Phase G: a v1/v2 file still migrates to v0.1's studio, as before") {
+TEST_CASE("a v1/v2 file still migrates to v0.1's studio, as before") {
   std::string error;
   const auto c = studioConfigFromJson(R"({"version":1})", error);
   REQUIRE_MESSAGE(c, error);
@@ -87,7 +87,7 @@ TEST_CASE("Phase G: a v1/v2 file still migrates to v0.1's studio, as before") {
   CHECK(c->studio.modules.size() == 2);
 }
 
-TEST_CASE("Phase G: the catalogue gives an ES-8 over ADAT no channels of its own, whatever the interface's name") {
+TEST_CASE("the catalogue gives an ES-8 over ADAT no channels of its own, whatever the interface's name") {
   CHECK_FALSE(defaultChannels(ModuleType::Es8, Es8Link::Adat).found);
   const DefaultChannels usb = defaultChannels(ModuleType::Es8, Es8Link::Usb);
   REQUIRE(usb.found);
@@ -108,7 +108,7 @@ StudioModule module(const char* id, ModuleType t, const char* label, std::vector
 }
 }  // namespace
 
-TEST_CASE("Phase G review: an ES-5 on an ES-9 inside an aggregate takes the ES-9's data channels shifted with it") {
+TEST_CASE("an ES-5 on an ES-9 inside an aggregate takes the ES-9's data channels shifted with it") {
   // An aggregate whose first eight outputs are another interface's: the ES-9's USB channels move up by 8.
   Studio s;
   s.devices.push_back(StudioDevice{"dev1", "AGG-UID", "Aggregate"});
@@ -130,7 +130,7 @@ TEST_CASE("Phase G review: an ES-5 on an ES-9 inside an aggregate takes the ES-9
   CHECK(studioError(s) == "device output 7 is mapped twice (Interface out 7 and ES-5 data)");
 }
 
-TEST_CASE("Phase G review: an interface with too few inputs is accepted (they do not arrive); too few outputs is refused") {
+TEST_CASE("an interface with too few inputs is accepted (they do not arrive); too few outputs is refused") {
   Studio s;
   s.devices.push_back(StudioDevice{"dev1", "MB-UID", "MacBook Pro Speakers"});
   s.liveDevice = LiveDevice{"MB-UID", "MacBook Pro Speakers", 1};

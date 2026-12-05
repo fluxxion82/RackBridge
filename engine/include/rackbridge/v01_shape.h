@@ -1,5 +1,5 @@
 #pragma once
-// M7: v0.1's fixed studio shape for the tests (engine, bridge and plug-in): the migrated studio is that shape, so a test
+// v0.1's fixed studio shape for the tests (engine, bridge and plug-in): the migrated studio is that shape, so a test
 // written against it keeps its meaning. Not for production code: the shape is the studio's, not a constant.
 #include "rackbridge/port_set.h"
 #include "rackbridge/routes.h"

@@ -119,7 +119,7 @@ TEST_CASE("block assembler: the first block after a suspension pushes a Silence 
   BlockAssembler::Input lift = input(id, r.run());
   lift.lifted = true;
   const BlockAssembler::Result res = a.process(lift, settings, midi, r.io->renderRing(id));
-  CHECK(res.pushed == 2);                          // the Silence, then (phase D fixes D) the configured gate stated low
+  CHECK(res.pushed == 2);                          // the Silence, then the configured gate stated low
   r.run();
   CHECK(r.at(1, kFrames - 1) == 0.f);              // the gate went low with it
   CHECK(a.activeVoices() == 0);
@@ -176,7 +176,7 @@ TEST_CASE("block assembler: a voice command the full ring refused owes a Silence
   Command first;
   CHECK(ring.peek(first));
   CHECK(first.type == CommandType::Silence);
-  CHECK(res.pushed == 2);                                             // the owed Silence, then (phase D fixes C) the recovery's
+  CHECK(res.pushed == 2);                                             // the owed Silence, then the recovery's
   CHECK(res.failed == 0);                                             // statement of the configured gate: low
   r.run();
   CHECK(r.at(1, kFrames - 1) == 0.f);                                 // lowered by the Silence
@@ -319,7 +319,7 @@ TEST_CASE("block assembler: a mod zero the full ring refused is restored by the 
   CHECK(res.failed == 1);                                             // the zero, refused
   res = a.process(input(id, r.run()), settings, midi, ring);          // the io thread drained the ring
   CHECK(res.pushed == 3);                                             // the owed Silence (CV levels hold), the mod value again,
-  CHECK(res.failed == 0);                                             // and (phase D fixes C) the gate stated low
+  CHECK(res.failed == 0);                                             // and the gate stated low
   r.run(); r.run();
   CHECK(r.at(2, kFrames - 1) == 0.f);
 }
@@ -411,7 +411,7 @@ TEST_CASE("block assembler: same-offset Poly notes are separate batches and the 
 }
 
 TEST_CASE("block assembler: a mute and its end drained before one block keep the other voices sounding") {
-  // M3 (Codex round 3): main pushes the mute's settings and its end's before this block runs; the assembler keeps only
+  // Main pushes the mute's settings and its end's before this block runs; the assembler keeps only
   // the last, whose flags read as before. The producer decides on the voicing and the revision (handOver): no
   // gateOffAll, every held note keeps sounding and is stated again under the new revision.
   Rig r;
@@ -461,7 +461,7 @@ TEST_CASE("block assembler: a mute and its end drained before one block keep the
 }
 
 TEST_CASE("block assembler: a grant after the mute, before its gate-off is due under a positive trim, leaves the gate low") {
-  // M3 (Codex round 4): the mute's gate-off waits for the timing trim; Output-trim Test armed meanwhile is a grant of
+  // The mute's gate-off waits for the timing trim; Output-trim Test armed meanwhile is a grant of
   // its own, whose SetLease drops that gate-off with the old revision. The hand-over under the Test's revision states
   // the calibrating voice's gate low again, so the gate does not stay high for the rest of the run.
   Rig r(3 * kFrames);   // every deadline lands three buffers later
@@ -514,7 +514,7 @@ TEST_CASE("block assembler: a grant after the mute, before its gate-off is due u
   CHECK(a.activeVoices() == 2);
 }
 
-TEST_CASE("M7: a foreign engine's block: every timed command is stamped on Live's timeline and lands by the io core's clock") {
+TEST_CASE("a foreign engine's block: every timed command is stamped on Live's timeline and lands by the io core's clock") {
   Rig r;
   const uint32_t id = r.io->allocate();
   BlockAssembler a;
@@ -549,7 +549,7 @@ TEST_CASE("M7: a foreign engine's block: every timed command is stamped on Live'
   CHECK(r.io->counters().unanchored == 0);
 }
 
-TEST_CASE("review round 1: a failed anchor read after the lock stamps from the last accepted cycle, not an empty record") {
+TEST_CASE("a failed anchor read after the lock stamps from the last accepted cycle, not an empty record") {
   Rig r;
   const uint32_t id = r.io->allocate();
   BlockAssembler a;
@@ -588,7 +588,7 @@ TEST_CASE("review round 1: a failed anchor read after the lock stamps from the l
   CHECK(c.hostNanos > c1.outputHostNanos);
 }
 
-TEST_CASE("review round 1: a held block's push is bounded by the enforced budget; the excess is counted, never silent") {
+TEST_CASE("a held block's push is bounded by the enforced budget; the excess is counted, never silent") {
   for (bool held : {false, true}) {
     CAPTURE(held);
     Rig r;
@@ -623,9 +623,9 @@ TEST_CASE("review round 1: a held block's push is bounded by the enforced budget
   }
 }
 
-TEST_CASE("review rounds 2-3: sixteen held instances at the full budget, loop-split blocks, the largest admitted lead: nothing dropped") {
+TEST_CASE("sixteen held instances at the full budget, loop-split blocks, the largest admitted lead: nothing dropped") {
   // The destination: 512-frame cycles at 48 kHz, global trimMs 32 ms (1536 frames on every due sample: the largest the
-  // admission takes here, 32 of 32 blocks; 42 ms before phase D fixes counted Live's output lead, T13-1). Live: 256-frame
+  // admission takes here, 32 of 32 blocks; 42 ms before the fix counted Live's output lead). Live: 256-frame
   // cycles at 48 kHz, its jack 10 ms later than the destination's. The admission (alignment.h) must accept this lead.
   DeviceLatency dev, liveLat;
   dev.rate = 48000.0;
@@ -685,8 +685,8 @@ TEST_CASE("review rounds 2-3: sixteen held instances at the full budget, loop-sp
   CHECK(n.drained == uint64_t(150) * 2 * 2 * 16 * kHeldCommandsPerBlock);
 }
 
-TEST_CASE("phase D fixes (T13-1): sixteen held instances at the largest admitted lead with a destination buffer below Live's: nothing dropped") {
-  // Task 13's review: a destination of 64 frames under Live's 256-frame cycles (loop-split into 2 x 128), Live's output
+TEST_CASE("sixteen held instances at the largest admitted lead with a destination buffer below Live's: nothing dropped") {
+  // A destination of 64 frames under Live's 256-frame cycles (loop-split into 2 x 128), Live's output
   // one buffer after its cycle's start, the commands spread over each block. Admitted at 32 blocks with the budget that
   // left out Live's output lead, 16 instances at their full budget overflowed the pending list (8412 dropped). With the
   // lead counted, the largest admitted trim keeps every command.
@@ -704,7 +704,7 @@ TEST_CASE("phase D fixes (T13-1): sixteen held instances at the largest admitted
   for (int t = 0; t <= 500; ++t)
     if (liveBlocksHeld(dev, liveLat, commandLeadNanos(cd, 0, 0, deviceTrim, t / 10.0, 50.0)) <= kMaxLiveBlocksHeld) trimMs = t / 10.0;
   REQUIRE(trimMs >= 0.0);
-  CHECK(liveBlocksHeld(dev, liveLat, commandLeadNanos(cd, 0, 0, deviceTrim, 50.0, 50.0)) > kMaxLiveBlocksHeld);   // the review's case
+  CHECK(liveBlocksHeld(dev, liveLat, commandLeadNanos(cd, 0, 0, deviceTrim, 50.0, 50.0)) > kMaxLiveBlocksHeld);   // the large-lead case
   constexpr int kF = 64;
   Rig r(int(std::llround(trimMs * 48.0)));
   std::array<uint32_t, 16> ids{};
@@ -747,7 +747,7 @@ TEST_CASE("phase D fixes (T13-1): sixteen held instances at the largest admitted
   CHECK(n.drained == uint64_t(200) * 2 * 16 * kHeldCommandsPerBlock);
 }
 
-TEST_CASE("phase D fixes C (Codex fixD2 #1): a gate taken over from a CV level whose low the full ring refused is low after the recovery") {
+TEST_CASE("a gate taken over from a CV level whose low the full ring refused is low after the recovery") {
   // The instance drives out 2 as a CV at 5 V; new settings make out 2 a voice gate. The resync's one gate-low cannot
   // enter the full ring (the producer has recorded the new settings all the same); the recovery's Silence holds CV
   // levels. Before: out 2 stayed at 5 V until a note. Now every recovery after a refused push states every configured
@@ -778,7 +778,7 @@ TEST_CASE("phase D fixes C (Codex fixD2 #1): a gate taken over from a CV level w
   CHECK(r.at(1, kFrames - 1) == 0.f);
 }
 
-TEST_CASE("phase D fixes C (audit): the CV producer re-sends a settings change's levels that the full ring refused") {
+TEST_CASE("the CV producer re-sends a settings change's levels that the full ring refused") {
   // CvProducer records a level as sent when it emits it; the assembler marks every refused one unsent (markUnsent), so
   // the next block sends it again: nothing is believed sent that did not enter the ring.
   Rig r;
@@ -804,7 +804,7 @@ TEST_CASE("phase D fixes C (audit): the CV producer re-sends a settings change's
   CHECK(r.at(4, kFrames - 1) == doctest::Approx(0.25f));       // out 5 at 2.5 V
 }
 
-TEST_CASE("phase D fixes D: a cut the io thread reports owes a Silence first and a resync that states every configured gate low") {
+TEST_CASE("a cut the io thread reports owes a Silence first and a resync that states every configured gate low") {
   Rig r;
   const uint32_t id = r.io->allocate();
   BlockAssembler a;
@@ -831,7 +831,7 @@ TEST_CASE("phase D fixes D: a cut the io thread reports owes a Silence first and
   CHECK(a.process(next, settings, midi, r.io->renderRing(id)).pushed == 0);
 }
 
-TEST_CASE("phase D fixes E: every command of a block carries the cut generation read once at its start, the Silence included") {
+TEST_CASE("every command of a block carries the cut generation read once at its start, the Silence included") {
   Rig r;
   const uint32_t id = r.io->allocate();
   BlockAssembler a;

@@ -29,7 +29,7 @@ class Survey(unittest.TestCase):
             for c in cases:
                 self.assertTrue(c["fatal"])
                 self.assertEqual(set(hc.payload_ports(c["envelope"])), {"es8.out%d" % output})
-                # M7 Task 22: module-aware overrides: the surveyed output's trim by name, the ES-5 module removed
+                # Module-aware overrides: the surveyed output's trim by name, the ES-5 module removed
                 # for output 7 (its data pair) instead of es5Enabled false.
                 want = {"outputTrims": {"es8.out%d" % output: {"scale": 1.0, "offset": 0.0}}}
                 if output == 7:

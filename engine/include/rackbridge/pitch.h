@@ -7,7 +7,7 @@
 
 namespace rackbridge {
 
-// The engine's nominal level unit (Decision 56): every level up to the renderer (routes, voices, generators, test and
+// The engine's nominal level unit: every level up to the renderer (routes, voices, generators, test and
 // calibration levels, calibration tables) is volts x kFsPerVolt, full scale 1.0 = +10 V. A level port whose volts at
 // full scale differ (a generic interface) is scaled once, by the device table's gain (10 / voltsFs), as it is written.
 inline constexpr double kFsPerVolt = 0.1;

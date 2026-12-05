@@ -1,5 +1,5 @@
 #!/bin/bash
-# RackBridge Input's AU state recall (M7 Task 19): tests/input_au_recall.mm against the installed component (aufx RBIn
+# RackBridge Input's AU state recall: tests/input_au_recall.mm against the installed component (aufx RBIn
 # Ster; check.sh --plugin section 5b, after auval, Live closed), or against the bundle given (registered in the test's
 # process only, nothing installed):
 #   RackBridgeInput/tests/run_au_recall.sh [/path/to/RackBridgeInput.component]

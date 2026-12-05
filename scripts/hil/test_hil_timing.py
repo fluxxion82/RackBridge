@@ -1,11 +1,11 @@
-"""M7 Task 15a: the phase-D timing case without a scope or a device (Gate D's two tiers, Decision 36).
+"""The timing case without a scope or a device.
 
 The verdict is fail-closed: hil_measure.validate_timing is the only producer of a (sealed, frozen) TimingEvidence and
 judge_timing the only source of a pass. Three tables make a missing rule visible:
   RULES        one fixture per rule, violating only that rule: none may pass (both paths);
   ADVERSARIAL  every input field in every invalid form (absent, null, wrong type, non-finite, negative, out of order,
                duplicated, out of bounds, from another instance): the expected verdict per row;
-  RESTART      checklist T7's evaluator, one row per rule.
+  RESTART      the restart evaluator, one row per rule.
 
 Run: cd scripts/hil && python3 -m unittest -q test_hil_timing (pytest collects the same TestCase classes).
 """
@@ -43,7 +43,7 @@ def load_raw():
 
 
 def trimmed(raw=None):
-    """The sample after Gate D's trim step: the device trim moves every edge by commonDelay - measured mean."""
+    """The sample after the trim step: the device trim moves every edge by commonDelay - measured mean."""
     r = copy.deepcopy(raw or load_raw())
     mean = sum(r["offsetsMs"]) / len(r["offsetsMs"])
     step = hm.device_trim_after_measurement(0.0, mean, r["snapshots"][-1]["bridge"]["commonDelayMs"])
@@ -79,7 +79,7 @@ def loss(r, k, reason="dropout", n=1):
     bump(r, k, "timeline.lossesBy." + reason, n)
 
 
-# ---- Task 15c: the cut record (bridge.cutRecord) moves with its totals (bridge.dropped, cuts, cutFenced, unanchored) ----
+# ---- The cut record (bridge.cutRecord) moves with its totals (bridge.dropped, cuts, cutFenced, unanchored) ----
 
 def _snaps(r):
     return r["snapshots"] if isinstance(r, dict) else r
@@ -221,8 +221,8 @@ class SampleReplay(unittest.TestCase):
         self.assertEqual(verdicts(hm.evaluate_timing(r)), ("pass", "pass"))
 
 
-class CodexRound2(unittest.TestCase):
-    """The Codex confirmation's reproductions on ae01be5 (scratchpad codexGate15ab.md). Items 5-7 (operations and
+class EvidenceCases2(unittest.TestCase):
+    """The 's reproductions on ae01be5 (scratchpad codexGate15ab.md). Items 5-7 (operations and
     segments) went with the feature: a deliberate restart is checked by evaluate_restart (RestartCheck)."""
 
     def test_2_identically_labelled_instances_are_never_merged(self):
@@ -316,7 +316,7 @@ class CodexRound2(unittest.TestCase):
         self.assertEqual(hm.evaluate_timing(r)["ship"]["verdict"], "fail")
 
 
-class CodexRound1(unittest.TestCase):
+class EvidenceCases1(unittest.TestCase):
     """The first gate's reproductions (codexGate15a.md) that still apply."""
 
     def test_missing_counters_are_incomplete(self):
@@ -413,7 +413,7 @@ RULES = [
     ("diagnostic residual", lambda r: _offsets(r, lambda i, x: x + 0.15), "beyond +-0.1 ms"),
     ("late", lambda r: bump(r, 40, "bridge.late", 2), "late: 2"),
     ("pushFailures", lambda r: bump(r, 40, "bridge.pushFailures", 1), "push failures: 1"),
-    # Task 15c: each failing count of the cut record, alone (its totals with it), fails, named.
+    # Each failing count of the cut record, alone (its totals with it), fails, named.
     ("failing discards", lambda r: recbump(r, 40, "failingDiscards", 3), "failing discards: 3"),
     ("unanchored drops (no cut)", lambda r: recbump(r, 40, "unanchoredOther", 1), "unanchored drops: 1"),
     ("cutFenced", lambda r: recbump(r, 40, "cutFenced", 2), "cutFenced: 2"),
@@ -423,7 +423,7 @@ RULES = [
     ("the three-plus-one: one event, three eligible cuts, A's second OverBound",
      lambda r: (setv(r, 0, "bridge.instances", 3), destination_break(r, 40, 3), failcut(r, 40, "overBound", discards=2)),
      "failing cuts: 1 (overBound 1)"),
-    ("Codex's counter-example: a ContinuousReanchor cut beside an overload in the next interval",
+    ("A ContinuousReanchor cut beside an overload in the next interval",
      lambda r: (failcut(r, 40, "continuousReanchor", discards=1), bump(r, 41, "bridge.overloads", 1)),
      "failing cuts: 1 (continuousReanchor 1)"),
     ("uncorroborated loss", lambda r: loss(r, 60), "relocked: 1"),
@@ -514,7 +514,7 @@ ADVERSARIAL += [("snapshots.60.bridge.foreign", "false", False, INC),
                 ("snapshots.60", "null", None, INC), ("snapshots.60", "wrong type", "x", INC),
                 ("snapshots.60.instanceId", "another instance", 8, INC),
                 ("snapshots", "gap", "gap", INC), ("snapshots", "empty", [], INC)]
-# Task 15c: a broken record (its identities with the totals, the events) is incomplete evidence, never a pass.
+# A broken record (its identities with the totals, the events) is incomplete evidence, never a pass.
 ADVERSARIAL += [("snapshots.60.bridge.dropped", "not the record's drops", "rec-dropped", INC),
                 ("snapshots.60.bridge.cuts", "not the record's cuts", "rec-cuts", INC),
                 ("snapshots.60.bridge.cutFenced", "not the record's", "rec-fenced", INC),
@@ -525,7 +525,7 @@ ADVERSARIAL += [("snapshots.60.bridge.dropped", "not the record's drops", "rec-d
                 ("snapshots.%d.bridge.cutRecord.undecidedCuts" % CLOSE, "undecided at the closing snapshot", "rec-undecided", INC)]
 ADVERSARIAL += [("mode", f, v, INC) for f, v in _forms("x")] + [("mode", "other", "trim", INC)]
 ADVERSARIAL += [("config.deviceTrimMs", "absent in a timing run", MISSING, INC)]
-for key in ("deviceTrimMs", "trimMs"):   # the trims in force (Task 15a fixes 9), in every mode
+for key in ("deviceTrimMs", "trimMs"):   # the trims in force, in every mode
     ADVERSARIAL += [("config." + key, f, v, INC) for f, v in (("absent", MISSING), ("null", None), ("out of range", 50.5),
                                                                ("out of range, negative", -51.0), ("list", [0.0]))]
 for key, kind in (("path", "str"), ("startNs", "number"), ("endNs", "number"), ("edgesRequested", "u32"),
@@ -586,7 +586,7 @@ ADVERSARIAL += [("config.tempo", f, v, INC) for f, v in (("text", "120"), ("zero
 
 def apply_adversarial(r, field, form, value):
     t = r["snapshots"]
-    if isinstance(value, str) and value.startswith("rec-"):   # Task 15c
+    if isinstance(value, str) and value.startswith("rec-"):
         if value == "rec-dropped":
             bump(r, 60, "bridge.dropped", 1)
         elif value == "rec-cuts":
@@ -725,8 +725,8 @@ class Numbers(unittest.TestCase):
         self.assertEqual(hm.device_trim_after_measurement(0.0, 200.0, 8.83), -50.0)
         self.assertEqual(hm.device_trim_after_measurement(0.2, float("nan"), 8.83), 0.2)
 
-    # Gate D's four configurations, commonDelay from engine/src/alignment.cpp with test_alignment.cpp's latencies at
-    # fa3bbd5 (the plan's Task 15a text still names 8.83, 20.83, 9.21, 21.92 ms; the code's values are used).
+    # the four configurations, commonDelay from engine/src/alignment.cpp with test_alignment.cpp's latencies at
+    # fa3bbd5.
     GATE_D = (6.000, 16.833, 6.310, 18.322)
 
     def gate_d_runs(self, residual_of=lambda i: 0.0):
@@ -771,7 +771,7 @@ class Numbers(unittest.TestCase):
         self.assertEqual(res["filter"]["liveOutliers"], CLOSE // 17)
 
 
-# ---- checklist T7: a deliberate restart ----
+# ---- a deliberate restart ----
 
 def restart_snaps(change=61, relock=62):
     """Snapshots 0..120 of instance 7, a buffer change at 60.5 s: the engine restarts between 60 and `change` (the new
@@ -807,7 +807,7 @@ RESTART = [
     ("restart and relock", {}, "pass", None),
     ("recovery's cuts and late are not judged",
      {"mutate": [lambda s: failcut(s, 61, "invalidContinuous", 2, discards=4), _bumps(61, "bridge.late", 3)]}, "pass", None),
-    ("a failing cut after the relock (Task 15c: the same rule)", {"mutate": [lambda s: failcut(s, 80, "pendingFull")]}, "fail",
+    ("a failing cut after the relock (the same rule)", {"mutate": [lambda s: failcut(s, 80, "pendingFull")]}, "fail",
      "failing cuts: 1 (pendingFull 1)"),
     ("a destination break after the relock is recorded, not failed", {"mutate": [lambda s: destination_break(s, 80, 1, 6)]},
      "pass", None),
@@ -815,7 +815,7 @@ RESTART = [
      "a cut still undecided at the end"),
     ("no restart", {"change": 200, "relock": 201}, "fail", "restarted 0 times"),
     ("a second restart", {"mutate": [_bumps(90, "bridge.generation", 1)]}, "fail", "restarted 2 times"),
-    # Codex on 1b9c24f #2: the deadline is derived (RELOCK_MAX_S = 6 s): a start-up whose fast-down restarts it (ready at
+    # The deadline is derived (RELOCK_MAX_S = 6 s): a start-up whose fast-down restarts it (ready at
     # up to 3 s) seen 4 s after the last old snapshot passes, as does 6 s; 7 s is too late.
     ("relocked 4 s after (a restarted start-up)", {"relock": 64}, "pass", None),
     ("relocked at the deadline", {"relock": 66}, "pass", None),
@@ -890,7 +890,7 @@ def pulse_wave(t0, t1, n, highs, level=5.0):
 
 def peak_wave(t0, t1, n, highs, level=5.0):
     """An ideal peak-detect trace: a point is high when a pulse overlaps its sample interval. The real scope is not ideal
-    (Gate D T1 lost every other 1 ms click: GateDSweepClicks); the clicks here are rb_hil's, hm.HOST_CLICK_S wide."""
+    (an earlier run lost every other 1 ms click: GateDSweepClicks); the clicks here are rb_hil's, hm.HOST_CLICK_S wide."""
     dt = (t1 - t0) / (n - 1)
     times = [t0 + i * dt for i in range(n)]
     return {"times_s": times,
@@ -934,7 +934,7 @@ class Capture(unittest.TestCase):
             run.capture_edges(FakeTimingScope([1.0], lost_after=3), 30, (0.0, 4.0), sleep=lambda s: None)
 
     def test_a_reconnect_that_finds_no_scope_is_scope_missing_not_a_runtime_error(self):
-        """GD-3 rerun, Codex minor: after an I/O fault _op reconnects through the backend's get_scope, which raises
+        """After an I/O fault _op reconnects through the backend's get_scope, which raises
         RuntimeError when no USB scope remains; that must be hil_scope.ScopeMissing (a scope failure, so Part 1 and Part 2
         write their abort reports), while a RuntimeError of the command itself stays one."""
         log = []
@@ -991,7 +991,7 @@ class Case(unittest.TestCase):
         self.assertEqual(cfg["liveDevice"], {"uid": "", "name": "Clarett 8Pre", "channel": 2})
         self.assertNotIn("deviceName", cfg)
         self.assertEqual(cfg["trimMs"], 0.0)
-        # Task 15b: rb_hil sets the engine's buffer per run (--engine-buffer); a deviceBufferFrames key in the scratch
+        # rb_hil sets the engine's buffer per run (--engine-buffer); a deviceBufferFrames key in the scratch
         # config would override it in the same process, so the fixture carries none.
         self.assertNotIn("deviceBufferFrames", cfg)
 
@@ -1184,7 +1184,7 @@ class Runners(unittest.TestCase):
             self.assertEqual(run_scope_cli(d, edges={"edgesRequested": 400})["ship"]["verdict"], "incomplete")
             self.assertEqual(run_scope_cli(d, edges={"offsetsMs": [1.0, float("nan")]})["ship"]["verdict"], "incomplete")
             self.assertEqual(run_scope_cli(d, others=[(9, "smoke-clock")])["ship"]["verdict"], "incomplete")
-            late = run_scope_cli(d, late_at=CLOSE + 3)   # Codex 8: after the capture's end: not evidence
+            late = run_scope_cli(d, late_at=CLOSE + 3)   # After the capture's end: not evidence
             self.assertEqual(late["ship"]["verdict"], "pass", late["ship"]["reasons"])
 
     def test_measure_trim_refuses_after_a_failed_native_run(self):
@@ -1264,7 +1264,7 @@ def run_scope_cli(d, edges=None, label="smoke-clock", others=(), late_at=None, e
 
 
 
-class CodexRound3(unittest.TestCase):
+class EvidenceCases3(unittest.TestCase):
     """The third gate's reproductions on b87022c (scratchpad codexGate15ac.md), one test each."""
 
     def test_1_an_increment_a_later_reset_hides_still_fails(self):
@@ -1272,7 +1272,7 @@ class CodexRound3(unittest.TestCase):
             r = trimmed()
             if key in ("late", "pushFailures"):
                 setv(r, 60, "bridge." + key, 1, 61)   # 1 at snapshot 60, back to 0 at 61
-            else:   # Task 15c: through the cut record, its totals with it
+            else:   # Through the cut record, its totals with it
                 recset(r, 60, key, 1, 61)
                 if key == "failingCuts":
                     recset(r, 60, "failingBy.invalidContinuous", 1, 61)
@@ -1408,7 +1408,7 @@ TIMING_SEQUENCES = (
     + [("decrease: " + key, _seq_down(key, 60), FAIL) for key in
        ("bridge.late", "timeline.losses", "timeline.locks", "timeline.liveBreaks", "timeline.lossesBy.stale")]
     + [("decrease: cutRecord." + key, _seq_rec_down(key, 60), FAIL) for key in ("eligibleCuts", "eligibleDiscards", "events")]
-    # Task 15c: the undecided gauges go up and down (never judged as counters) and are decided in the next snapshot.
+    # The undecided gauges go up and down (never judged as counters) and are decided in the next snapshot.
     + [("an undecided cut decided eligible in the next snapshot",
         lambda r: (recset(r, 60, "undecidedCuts", 1, 61), recset(r, 60, "undecidedDiscards", 3, 61),
                    destination_break(r, 61, 1, 3)), "pass"),
@@ -1452,7 +1452,7 @@ TIMING_SEQUENCES = (
 
 
 def move_snapshot(r, k, to_s, counter):
-    """Codex round 4's crop: snapshot k carries a counter increment and is moved (its list position unchanged) to another
+    """A crop: snapshot k carries a counter increment and is moved (its list position unchanged) to another
     time; the gap it leaves stays under 2.5 s."""
     snap = r["snapshots"][k]
     node, key = node_of(snap, counter)
@@ -1510,7 +1510,7 @@ class Sequences(unittest.TestCase):
 class ClickDev:
     """A DS1202Z-E backend on a virtual clock (hil_scope.Scope drives it): Live's click every beat; a single sweep armed
     at t triggers on the first click a division after it and stops once the post-trigger window has passed. Each query
-    costs query_s, each waveform transfer transfer_s (Codex round 4's latencies)."""
+    costs query_s, each waveform transfer transfer_s ('s latencies)."""
 
     def __init__(self, clock, beat, query_s=0.025):
         self.clock, self.beat, self.query_s = clock, beat, query_s
@@ -1591,7 +1591,7 @@ def scope_run_evidence(beat, n=40, **flow):
             "config": {"liveBuffer": 256, "tempo": 60.0 / beat, "deviceTrimMs": 0.0, "trimMs": 0.0}}
 
 
-class CodexRound4(unittest.TestCase):
+class EvidenceCases4(unittest.TestCase):
     """The fourth gate's reproductions (scratchpad codexGate15ad.md); items 1, 2 and 4 are rows in the tables."""
 
     def test_3_clean_scope_runs_pass_at_60_120_and_180_bpm_with_real_latencies(self):
@@ -1607,7 +1607,7 @@ class CodexRound4(unittest.TestCase):
         self.assertEqual(hm.evaluate_timing(raw)["ship"]["verdict"], "fail")
         for sw in raw["pulseSweeps"]:   # every sweep shows it, whatever the jitter captures happened to sample
             self.assertTrue(hm.pulse_sweep_problems(sw, 0.5, 1.0, 10.0)[0])
-        raw.update(pulses={"missing": 0, "duplicate": 0}, edgesRequested=len(raw["offsetsMs"]))   # Codex: captures on
+        raw.update(pulses={"missing": 0, "duplicate": 0}, edgesRequested=len(raw["offsetsMs"]))   # Captures on
         res = hm.evaluate_timing(raw)                                                           # odd beats only
         self.assertEqual(res["ship"]["verdict"], "fail")
         self.assertTrue(has(res, "ship", "pulse count, sweep 0"), res["ship"]["reasons"])
@@ -1642,7 +1642,7 @@ class CodexRound4(unittest.TestCase):
 
 
     def test_3_completion_timestamps_closer_than_a_beat_are_not_rejected(self):
-        r = trimmed()   # Codex's 60 BPM case: triggers 1 s apart stamped 725 ms apart; no spacing rule any more
+        r = trimmed()   # A 60 BPM case: triggers 1 s apart stamped 725 ms apart; no spacing rule any more
         r["config"]["tempo"] = 60.0
         r.update(edgesRequested=80, offsetsMs=r["offsetsMs"][:80],
                  offsetTimesNs=[r["startNs"] + 2 * S + i * S - (int(0.275 * S) if i % 2 else 0) for i in range(80)])
@@ -1678,7 +1678,7 @@ SWEEP_ROWS = [   # (name, sweep, bpm, cd_ms, expected: "ok" | "fail" | "incomple
     ("truncated: clicks stop half way", sweep_at(120, 1.0, clicks_upto=4.0), 120, 1.0, "incomplete"),
     ("first click more than a beat after the start", sweep_at(120, 1.0, first=0.6, start=-0.25), 120, 1.0, "incomplete"),
     ("a missing edge mid-sweep", sweep_at(120, 1.0, drop_edges=(7,)), 120, 1.0, "fail"),
-    ("Codex: 170 BPM, commonDelay 20 ms, the last edge due inside the window is missing",
+    ("170 BPM, commonDelay 20 ms, the last edge due inside the window is missing",
      sweep_at(170, 20.0, span_beats=34.3, drop_edges=(33,)), 170, 20.0, "fail"),
     ("the last click's edge falls after the window: unpaired is allowed",
      sweep_at(170, 20.0, span_beats=33.737), 170, 20.0, "ok"),   # the last click 10 ms before the end, its edge after it
@@ -1693,7 +1693,7 @@ SWEEP_ROWS = [   # (name, sweep, bpm, cd_ms, expected: "ok" | "fail" | "incomple
 
 
 SWEEP_ROWS += [
-    ("Codex: two leading edges, only one click before the window",
+    ("Two leading edges, only one click before the window",
      dict(sweep_at(60, 20.0, span_beats=17.0, start=-2.0, first=-1.0),
           edgesS=[-1.99, -1.95] + sweep_at(60, 20.0, span_beats=17.0, start=-2.0, first=-1.0)["edgesS"]), 60, 20.0, "fail"),
     ("one leading edge whose click precedes the window",
@@ -1711,7 +1711,7 @@ class SweepRules(unittest.TestCase):
             self.assertEqual(got, want, (name, fails, incomplete))
 
 
-class CodexRound5(unittest.TestCase):
+class EvidenceCases5(unittest.TestCase):
     def test_3_a_scheduled_sweep_that_could_not_be_acquired_is_incomplete(self):
         r = trimmed()
         r["pulseSweepFailures"] = ["pulse-count sweep: did not arm"]
@@ -1797,7 +1797,7 @@ def scope_run_raw(beat, offset_ms, cd_ms, mode, device_trim_ms, n=40, transfer_s
             "config": {"liveBuffer": 256, "tempo": 60.0 / beat, "deviceTrimMs": device_trim_ms, "trimMs": 0.0}}
 
 
-class CodexRound6(unittest.TestCase):
+class EvidenceCases6(unittest.TestCase):
     def test_1_a_45_ms_unknown_latency_calibrates_and_the_trimmed_run_passes(self):
         raw = scope_run_raw(0.5, 45.0, 20.0, "calibration", 0.0)
         self.assertEqual((raw["pulses"]["missing"], raw["pulses"]["duplicate"]), (0, 0))
@@ -1875,7 +1875,7 @@ def offsets_run(offsets, cd=20.0, trim=0.0, mode="calibration"):
     return r
 
 
-class CodexRound7(unittest.TestCase):
+class EvidenceCases7(unittest.TestCase):
     def test_1_calibration_keeps_the_jitter_limits(self):
         res = hm.evaluate_timing(offsets_run([44.1 if k % 2 else 45.9 for k in range(200)]))
         self.assertEqual(res["ship"]["verdict"], "fail")
@@ -1975,7 +1975,7 @@ finally:
 
 
 class RunnerTermination(unittest.TestCase):
-    """Losing the runner ends rb_hil through its teardown (Codex round 7, item 5), with a stub standing in for rb_hil."""
+    """Losing the runner ends rb_hil through its teardown (item 5), with a stub standing in for rb_hil."""
 
     def spawn(self, d):
         import subprocess
@@ -2022,7 +2022,7 @@ class RunnerTermination(unittest.TestCase):
             self.assertTrue(self.wait_for(marker))
 
 
-class CodexRound8(unittest.TestCase):
+class EvidenceCases8(unittest.TestCase):
     """The trim in force is explicit, finite and in the engine's range in every mode (codexGate15ai.md)."""
 
     def test_the_bound_is_the_engine_s(self):
@@ -2094,7 +2094,7 @@ TIMING_KEYS = tuple("bridge." + k for k in ("foreign", "commonDelayMs", "deltaMs
 
 
 class Schema7(unittest.TestCase):
-    """M7 Task 16 (v9.13): snapshot schema 7 keeps every path Task 15a's evaluator and readers require."""
+    """Snapshot schema 7 keeps every path the timing evaluator and readers require."""
 
     def fixture(self, name):
         with open(os.path.join(FIXTURES_7, name)) as f:
@@ -2146,7 +2146,7 @@ class Schema7(unittest.TestCase):
             self.assertIsNotNone(hm._compact(broken, EPOCH)[1], key)
 
 class GateDRerunPeriod(unittest.TestCase):
-    """Gate D rerun (2026-11-11): the tap filter's period (timeline.filter.livePeriodPpm) and the rule of its newest line
+    """The tap filter's period (timeline.filter.livePeriodPpm) and the rule of its newest line
     (liveLastRestart) are reported, never judged; a period beyond PERIOD_REVIEW_PPM is a note (the 650 ppm loop)."""
 
     def test_an_older_build_without_the_fields_reports_none(self):
@@ -2191,7 +2191,7 @@ class GateDRerunPeriod(unittest.TestCase):
 
 
 class RelockDeadline(unittest.TestCase):
-    """Codex on 1b9c24f #2: T7's deadline from its parts (named constants), not a bare 3 s."""
+    """The restart deadline from its parts (named constants), not a bare 3 s."""
 
     def test_the_deadline_is_its_parts(self):
         self.assertEqual(hm.TAP_START_MAX_S, 3.0)   # timeline_filter.h: kFastDownSeconds + 2 x kReadySeconds
@@ -2283,7 +2283,7 @@ class SilentClickScope(FakeTimingScope):
 
 
 class GateDTooling(unittest.TestCase):
-    """GD-1, GD-2 (Gate D T1 run 1): no trigger on CH1 stops the capture within 3 beats + 5 s (6.5 s at 120 BPM) of the
+    """No trigger on CH1 stops the capture within 3 beats + 5 s (6.5 s at 120 BPM) of the
     last trigger, a pre-flight capture checks CH1 before the long run, and rb_hil ending stops it at once; device-free."""
 
     def test_the_bound_and_its_text(self):
@@ -2460,7 +2460,7 @@ class GateDTooling(unittest.TestCase):
 
 
 
-# ---- GD-3 (Gate D T1, 2026-11-11): the pulse-count sweeps lost every other 1 ms click ----
+# ---- The pulse-count sweeps lost every other 1 ms click ----
 
 GD3 = os.path.join(HERE, "fixtures", "gate-d-t1-sweeps.json")
 CLARETT_CLICK_V = 0.64   # CH1's Vmax in the run's pre-flight: the click through the Clarett's monitor knob
@@ -2516,7 +2516,7 @@ def gd3_problems(sw, beat, expected_ms=16.6):
 
 
 class GateDSweepClicks(unittest.TestCase):
-    """GD-3: rb_hil clicked every beat (two sweeps show all 24 clicks, every sweep all 23-24 clock gates one beat apart),
+    """rb_hil clicked every beat (two sweeps show all 24 clicks, every sweep all 23-24 clock gates one beat apart),
     but seven of nine 1 s/div peak-detect sweeps held only every other 1 ms click: the scope's record, not the host or the
     rule. rb_hil's click is now 50 ms (five sweep points), the default click level 0.3 V; the rule is unchanged."""
 
@@ -2595,7 +2595,7 @@ class GateDSweepClicks(unittest.TestCase):
             self.assertAlmostEqual(c["offset_s"], 0.0166, delta=2 * dt)
 
 
-# ---- GD-3 rerun (Gate D T1, 2026-11-11): a peak-detect record is min/max pairs, so a rise can read twice ----
+# ---- A peak-detect record is min/max pairs, so a rise can read twice ----
 
 GD3_RERUN = os.path.join(HERE, "fixtures", "gate-d-t1-rerun-sweeps.json")
 GD3_RAW = os.path.join(HERE, "fixtures", "gate-d-t1-rerun-sweep-00.json.gz")
@@ -2630,7 +2630,7 @@ DEEP_PHASES = [0.03 + 0.0275 * i for i in range(16)]   # 0.03 .. 0.44 s: 24 clic
 
 
 class DeepSweep(unittest.TestCase):
-    """GD-3 rerun: every one of the nine peak-detect sweeps (1200 points, 10 ms) was incomplete: every second click carried a
+    """Every one of the nine peak-detect sweeps (1200 points, 10 ms) was incomplete: every second click carried a
     second rising edge two points after its first, and the spacings alternated 0.489 / 0.511 s. The record interleaves
     minima and maxima (min/max zigzag, fixtures/gate-d-t1-rerun-sweep-00.json.gz), so a rise can read high, low, high; a
     running maximum hid that but also hid a real doubled gate up to 44 ms apart. The sweep is now a plain record of
@@ -2739,7 +2739,7 @@ GD3_T3_HEAD = os.path.join(HERE, "fixtures", "gate-d-t3-sweep-06-head.json")
 
 
 def _splice_real_head(times, ch1, ch2):
-    """The first points of Gate D T3's sweep 6 in place of the synthetic record's: a click begun before the window with a
+    """The first points of the sweep 6 in place of the synthetic record's: a click begun before the window with a
     one-sample dip inside it (a break), its clock gate at -0.987 s."""
     with open(GD3_T3_HEAD) as f:
         head = json.load(f)
@@ -2757,9 +2757,9 @@ def _dip_in_click(index_after_rise, k=9):
 
 
 class ClippedAndDippedClicks(unittest.TestCase):
-    """Gate D T3, sweep 6: CH1 already high at the window's first sample (a click begun before the window) with a one-sample
+    """Sweep 6: CH1 already high at the window's first sample (a click begun before the window) with a one-sample
     dip inside it; the extractor took the re-rise for a click, which has no clock edge: a false 'missing pulse'. Every rise
-    is kept (no guard on a pulse's width: Codex found a clock gate's re-rise 20 ms after a clipped one, and a 490 ms Live
+    is kept (no guard on a pulse's width: found a clock gate's re-rise 20 ms after a clipped one, and a 490 ms Live
     pulse's next genuine click 8.3 ms after the window start, both erased by one), and the clicks must sit on one beat grid:
     a rise off it is a broken reference (a dip in a click, clipped or not), so the sweep is incomplete, never a pass and never
     a 'missing pulse'. CH2 is judged on its own, so a real missing or doubled clock edge fails whatever CH1 did."""
@@ -2794,7 +2794,7 @@ class ClippedAndDippedClicks(unittest.TestCase):
             self.assertTrue(any("beat grid" in x and "pulse-count sweep 2" in x for x in res["ship"]["reasons"]))
 
     def test_a_clock_gate_re_rising_20_ms_after_a_clipped_one_is_kept_and_fails(self):
-        # Codex: gate high at the window's start (its click before it), a second 5 ms gate 20 ms after the first's start
+        # Gate high at the window's start (its click before it), a second 5 ms gate 20 ms after the first's start
         bpm = 118.9124
         beat = 60.0 / bpm
         first = -1.0086
@@ -2810,7 +2810,7 @@ class ClippedAndDippedClicks(unittest.TestCase):
         self.assertEqual(counts[1], counts[0] + 1)   # the re-rise 20 ms after the clipped gate is kept in the record
 
     def test_a_genuine_click_8_ms_after_the_window_start_is_kept_and_its_missing_gate_fails(self):
-        # Codex: 490 ms reference pulses at 121 BPM: a clipped pulse is high at the first sample, the next click 8.3 ms later
+        # 490 ms reference pulses at 121 BPM: a clipped pulse is high at the first sample, the next click 8.3 ms later
         bpm = 121.0
         beat = 60.0 / bpm
         phase = -0.9917
@@ -2830,7 +2830,7 @@ class ClippedAndDippedClicks(unittest.TestCase):
         self.assertTrue(inc and "beat grid" in inc[0], (fails, inc))
         self.assertEqual(fails, [])
         self.assertLess(hm.pulse_grid_tolerance_s(0.002, 12.0), 0.5 * tol)
-        # the real sweeps: every one of Gate D T3's other eight keeps all its clicks within a point of its grid
+        # the real sweeps: every one of the other eight keeps all its clicks within a point of its grid
         for phase in DEEP_PHASES:
             sw, beat, _, _ = deep_sweep(phase)
             self.assertEqual(gd3_problems(sw, beat), ([], []), phase)
@@ -2875,7 +2875,7 @@ class ClippedAndDippedClicks(unittest.TestCase):
 
 
 class CleanClockAloneInDoubtfulSweeps(unittest.TestCase):
-    """Codex on 34f11eb: with a broken click reference, a clock that omitted its first or last gate, or all of them, was only
+    """With a broken click reference, a clock that omitted its first or last gate, or all of them, was only
     'incomplete' (CH2's intervals alone were judged). CH2 is judged for coverage as well when CH1's clicks reach both window
     boundaries (the extraction is whole, only the reference is broken). And a regular reference at another tempo than the
     configured beat is a wrong configuration: incomplete, no CH2 verdict against the wrong beat."""
@@ -2920,7 +2920,7 @@ class CleanClockAloneInDoubtfulSweeps(unittest.TestCase):
         self.assertTrue(any("apart" in x for x in gd3_problems(sw, beat)[0]))
 
     def test_one_isolated_glitch_on_the_nominal_grid_is_not_another_tempo(self):
-        # Codex on b29df6e: a one-sample dip in the initially high click, one rise 8.65 ms off a grid every other rise is on
+        # A one-sample dip in the initially high click, one rise 8.65 ms off a grid every other rise is on
         sw, beat, _, _ = deep_sweep(0.3, jitter=False)
         glitch = dict(sw, clicksS=[sw["clicksS"][0] + 0.00865] + sw["clicksS"][1:])
         fails, inc = gd3_problems(glitch, beat)
@@ -2936,7 +2936,7 @@ class CleanClockAloneInDoubtfulSweeps(unittest.TestCase):
             self.assertFalse(any("--tempo" in x for x in inc), name)
 
     def test_a_reference_with_no_supported_fit_is_a_broken_reference_with_ch2_judged(self):
-        # Codex: alternating clicks that lose their first 25 ms: no line fits more than half of the rises (it used to report all)
+        # Alternating clicks that lose their first 25 ms: no line fits more than half of the rises (it used to report all)
         sw, beat, _, _ = deep_sweep(0.3, jitter=False)
         alt = dict(sw, clicksS=[c + (0.025 if k % 2 else 0.0) for k, c in enumerate(sw["clicksS"])])
         period, support = hm._fit_period(alt["clicksS"], hm.pulse_grid_tolerance_s(alt["dtS"], alt["spanS"]))
@@ -3015,7 +3015,7 @@ class CleanClockAloneInDoubtfulSweeps(unittest.TestCase):
 
 
 LEGACY_SWEEPS = (
-    ("a record without its acquisition format (the smoothed 10 ms records of the GD-3 rerun)",
+    ("a record without its acquisition format (the smoothed 10 ms records of the earlier run)",
      lambda sw: (sw.pop("acqType"), sw.pop("points"), sw.update(dtS=0.01))),
     ("peak detect", lambda sw: sw.update(acqType="PEAK")),
     ("a 1200-point record", lambda sw: sw.update(points=1200)),
@@ -3026,7 +3026,7 @@ LEGACY_SWEEPS = (
 
 
 class LegacySweepsAreIncomplete(unittest.TestCase):
-    """GD-3 rerun, Codex major: the acquisition format is part of the evidence, so a saved legacy (peak-detect or coarser)
+    """The acquisition format is part of the evidence, so a saved legacy (peak-detect or coarser)
     sweep, whose smoothing can hide a doubled clock gate, is incomplete on every path, --edges-from included."""
 
     def test_the_sweep_record_says_how_it_was_acquired(self):
@@ -3067,7 +3067,7 @@ class LegacySweepsAreIncomplete(unittest.TestCase):
 
 
 class SweepRawSamples(unittest.TestCase):
-    """GD-3 rerun: each sweep's raw CH1 and CH2 samples are kept beside the evidence (gzip JSON per sweep), not in it."""
+    """Each sweep's raw CH1 and CH2 samples are kept beside the evidence (gzip JSON per sweep), not in it."""
 
     def test_collect_timing_keeps_one_raw_record_per_sweep_and_the_evidence_none(self):
         scope = FakeTimingScope([1.0])
@@ -3129,7 +3129,7 @@ class SweepRawSamples(unittest.TestCase):
             self.assertNotIn("ch1V", json.dumps(saved))
 
 
-# ---- M7 Task 15c (S12-B): the cut record in the evaluator, and the readers that carry it ----
+# ---- The cut record in the evaluator, and the readers that carry it ----
 
 HIL_CPP = os.path.join(HERE, "..", "..", "RackBridge", "tests", "hil")
 
@@ -3200,7 +3200,7 @@ class CutRecordRules(unittest.TestCase):
 
 
 class EvaluatorReaders(unittest.TestCase):
-    """Review fix 3 (Codex round 1 on v9.14): rb_hil's snapshotEvent carries every field the evaluator requires; the list
+    """rb_hil's snapshotEvent carries every field the evaluator requires; the list
     lives once (hil_case_test.cpp's kEvaluatorRequired) and is checked here against SNAPSHOT_REQUIRED."""
 
     def test_k_evaluator_required_is_snapshot_required(self):
@@ -3231,7 +3231,7 @@ class EvaluatorReaders(unittest.TestCase):
 
 
 
-# ---- M7 Task 15c (GD-3): every observed generation change with the attempt that explains it ----
+# ---- Every observed generation change with the attempt that explains it ----
 
 ATTEMPT = {"attempt": 4, "cause": "buffer", "device": "ES-8", "detail": "buffer 128 -> 256", "fromGeneration": 3,
            "toGeneration": 6, "result": "started"}
@@ -3260,14 +3260,14 @@ class RestartCauses(unittest.TestCase):
         later = dict(ATTEMPT, attempt=5, cause="restart audio", detail="", fromGeneration=6, toGeneration=0, result="")
         c = {"bridge.generation": 6, "restarts": [ATTEMPT, later]}
         self.assertEqual(hm.restart_attempt_text(c), "attempt 4: buffer, ES-8, buffer 128 -> 256; started")
-        c["bridge.generation"] = 9   # Codex review of 43aee1c #5: no attempt reached it: never an unrelated older one
+        c["bridge.generation"] = 9   # No attempt reached it: never an unrelated older one
         self.assertEqual(hm.restart_attempt_text(c), "no attempt recorded")
         c["bridge.generation"] = 0   # a device-loss stop: the previous start does not explain it
         self.assertEqual(hm.restart_attempt_text({"bridge.generation": 0, "restarts": [ATTEMPT]}), "no attempt recorded")
         refused = dict(later, toGeneration=0, result="refused: device 'ES-8' not found")
         self.assertEqual(hm.restart_attempt_text({"bridge.generation": 0, "restarts": [ATTEMPT, refused]}),
                          "attempt 5: restart audio, ES-8; refused: device 'ES-8' not found")
-        # Codex confirmation of 4870de7 #2: a refused attempt that a later successful start superseded never explains a
+        # A refused attempt that a later successful start superseded never explains a
         # later stop to generation 0 (a device loss).
         old_refused = dict(refused, attempt=3)
         self.assertEqual(hm.restart_attempt_text({"bridge.generation": 0, "restarts": [old_refused, ATTEMPT]}),
@@ -3284,7 +3284,7 @@ class RestartCauses(unittest.TestCase):
         self.assertEqual(_restart()["attempt"], "no attempt recorded")
 
 
-# ---- Task 15c fixes (Codex review of 43aee1c) ----
+# ---- The cut record ----
 
 class CutRecordFixes(unittest.TestCase):
     def test_1_eligible_discards_without_an_eligible_cut_are_a_broken_record(self):
@@ -3314,7 +3314,7 @@ class CutRecordFixes(unittest.TestCase):
 
 
 class CutBookkeepingOverflow(unittest.TestCase):
-    """Codex confirmation of 4870de7 #1: cuts the io thread's undecided table could not track (untrackedCuts) make the
+    """Cuts the io thread's undecided table could not track (untrackedCuts) make the
     evidence incomplete: never a pass, never a failing cut of their own."""
 
     def test_an_untracked_cut_is_incomplete_on_both_paths_and_in_t7(self):

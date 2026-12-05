@@ -1,10 +1,10 @@
 # RackBridge Input (plug-in shell)
 
 The second iPlug2 plug-in of RackBridge: an audio effect (IGraphics) that applies a stored input trim to the audio
-Live hands it and outputs the calibrated volts / 10. M7: it reads a port of the studio in `config.json` ("es9.in11", picked
+Live hands it and outputs the calibrated volts / 10. It reads a port of the studio in `config.json` ("es9.in11", picked
 in its editor and saved in its state chunk); the "Input" parameter keeps meaning ES-8 in 1-4. It builds the VST3 and the AU;
 it reads `config.json` and never writes it. A port on Live's device never opens one (Live's track hands it the audio); a
-port on another device is captured directly from it (design §9.3): CV and gates whose high and low phases last at least
+port on another device is captured directly from it: CV and gates whose high and low phases last at least
 2 samples, ~N ms behind (the editor shows N), 0 V in a bounce (direct capture is real time only). The device opens only
 once Live plays the track in real time (never when the plug-in is loaded, scanned, validated by auval or recalled with a
 set) and closes 5 s after the track's last real-time block. Microphone permission:

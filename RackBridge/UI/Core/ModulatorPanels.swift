@@ -1,10 +1,10 @@
 import Foundation
 
-// M6 Phase C (design §6, §7, §9): the modulator rows' pure parts: the roles' defaults as the plug-in has them, the one
+// The modulator rows' pure parts: the roles' defaults as the plug-in has them, the one
 // division menu in Live's notation, the shape panels' drawings, the live position between snapshots, and which rows are
 // open. The views (ModulatorViews.swift) draw what these say.
 
-/// The roles' generator defaults (engine config.h `defaultModSettings`, design §9.3): what a new instance has, and the
+/// The roles' generator defaults (engine config.h `defaultModSettings`): what a new instance has, and the
 /// knobs' default ticks. The Clock role (no generators) and an unknown role: the settings' own defaults.
 enum ModulatorDefaults {
   static func settings(role: String) -> ModulatorSettings {
@@ -28,7 +28,7 @@ enum ModulatorDefaults {
   }
 }
 
-/// One entry of the division menu in Live's notation (design §9.1): the two saved keys (`division`, `divisionKind`) as
+/// One entry of the division menu in Live's notation: the two saved keys (`division`, `divisionKind`) as
 /// one choice. Used by the LFO's sync and the Grid trigger.
 struct DivisionChoice: Equatable, Identifiable {
   /// "8bars" … "1/32" (ModulatorChoices.divisions).
@@ -41,7 +41,7 @@ struct DivisionChoice: Equatable, Identifiable {
   static let kinds = ["straight", "dotted", "triplet"]
   /// Straight, then dotted, then triplet, each from 8 bars to 1/32 (the menu draws a divider between the groups).
   static let all: [DivisionChoice] = kinds.flatMap { k in ModulatorChoices.divisions.map { DivisionChoice(division: $0.id, kind: k) } }
-  /// The longest titles ("8 bars T", "8 bars." …): the LFO row reserves the menu's width for them (fix D).
+  /// The longest titles ("8 bars T", "8 bars." …): the LFO row reserves the menu's width for them.
   static let widest: [String] = {
     let titles = all.map(\.title)
     let longest = titles.map(\.count).max() ?? 0
@@ -67,7 +67,7 @@ struct ShapePoint: Equatable {
   let y: Double
 }
 
-/// An envelope's drawing (design §6): its stages side by side on a compressed time scale (`width(ms:)`: 0.5 ms and 30 s
+/// An envelope's drawing: its stages side by side on a compressed time scale (`width(ms:)`: 0.5 ms and 30 s
 /// both visible), the curve applied as the plug-in applies it (y = envCurve(u, curve), 0…10 V), and where a stage and a
 /// linear position u put the dot. Loop and Grid draw the attack and the decay to 0 V; Gate and Input add a sustain of
 /// fixed width at the sustain level and the release.
@@ -152,7 +152,7 @@ struct EnvShape: Equatable {
   }
 }
 
-/// An LFO's drawing (design §6): one cycle from its reset point (x 0 is where a reset starts it: the phase offset), the
+/// An LFO's drawing: one cycle from its reset point (x 0 is where a reset starts it: the phase offset), the
 /// plug-in's wave (modulators.cpp lfoWave), y 0…1 within its span (bipolar −5…+5 V, unipolar 0…+10 V). Random and
 /// Smooth random have no fixed wave: their panel draws the values the snapshots showed (`ModulatorMotion.tracks`).
 enum LfoWave {
@@ -201,14 +201,14 @@ enum LfoWave {
   }
 }
 
-/// The generators' live positions between the 4 Hz snapshots (design §6). Each snapshot's positions are kept with the
+/// The generators' live positions between the 4 Hz snapshots. Each snapshot's positions are kept with the
 /// time they arrived; the panels move on from there: an LFO at the rate the snapshot gives (`mod.rates`: free, the rate;
-/// synced, the tempo's, which the editor does not know; Codex plan round 1 #6: a synced LFO can run whole cycles between
+/// synced, the tempo's, which the editor does not know; a synced LFO can run whole cycles between
 /// two snapshots, which two phases cannot show), an envelope along its stage at the settings' rate, stopped at the
 /// stage's end. Without rates (an older plug-in) an LFO moves at its free rate, or synced at the speed its last two
-/// snapshots show. An LFO sample is new when the snapshot's publication (`mod.seq`) moved on (Codex plan round 2 #5: a
+/// snapshots show. An LFO sample is new when the snapshot's publication (`mod.seq`) moved on (a
 /// stalled io thread repeats the same publication, and the cursor then stops at the horizon); without one, by the rule
-/// below. Drawing only: nothing is sent. An envelope sample is new when the publication moved on too (Codex gate 3 #2),
+/// below. Drawing only: nothing is sent. An envelope sample is new when the publication moved on too,
 /// else when its position changed (a position a snapshot repeats keeps its time: it stands still); an LFO phase a
 /// snapshot repeats is a new sample when at least half a cycle passed (whole cycles went by), and keeps its time otherwise
 /// (the same publication again).
@@ -233,7 +233,7 @@ struct ModulatorMotion: Equatable {
   private(set) var lfo: [LfoSample?] = [nil, nil]
   private(set) var lfoPrevious: [LfoSample?] = [nil, nil]
   private(set) var env: [EnvSample?] = [nil, nil]
-  /// Each envelope's sample before the last (Codex gate 3 #3: the slope of an upward settle).
+  /// Each envelope's sample before the last.
   private(set) var envPrevious: [EnvSample?] = [nil, nil]
   /// Each LFO's values (volts) as the snapshots showed them, oldest first, at most `trackLength`: Random and Smooth random
   /// draw these.
@@ -253,7 +253,7 @@ struct ModulatorMotion: Equatable {
       let rate = rates.map { $0[i].isFinite ? max($0[i], 0) : 0 }
       let fresh: Bool
       if let last = lfo[i], let a = last.seq, let b = m.seq {
-        fresh = a != b   // Codex plan round 2 #5: the publication's identity decides (a stalled io thread repeats it)
+        fresh = a != b   // The publication's identity decides (a stalled io thread repeats it)
       } else if let last = lfo[i], last.phase == phases[i] {
         fresh = (rate ?? 0) * now.timeIntervalSince(last.at) >= 0.5   // whole cycles went by, or the same publication
       } else {
@@ -267,7 +267,7 @@ struct ModulatorMotion: Equatable {
         lfo[i]?.rate = rate
       }
       let stage = m.stages.map { $0.count == 2 ? $0[i] : "idle" } ?? "idle"
-      // Codex gate 3 #2: a new publication is a fresh sample even where it repeats the position (a looping or
+      // A new publication is a fresh sample even where it repeats the position (a looping or
       // retriggered envelope); the same publication again keeps its time. Without one, a repeated position does.
       let envFresh: Bool
       if let last = env[i], let a = last.seq, let b = m.seq {
@@ -321,7 +321,7 @@ struct ModulatorMotion: Equatable {
 
   /// Envelope `index` (1…2)'s stage and linear position at `now`, moved on along its stage (attack: 1 / attack; decay: to
   /// the sustain level, or 0 for Loop and Grid, in the decay time; release: from the sustain level to 0 in the release
-  /// time) and held at the stage's end; nil before a snapshot with values. Codex gate 3 #3: a decay below the sustain
+  /// time) and held at the stage's end; nil before a snapshot with values. A decay below the sustain
   /// level (the level was raised) settles upwards as the engine does (modulators.cpp: from where it is to the level in the
   /// decay time, at a constant step): at the slope its last two samples show while both rise in the decay, else at
   /// (level − u) / decay from this sample (the engine's step if the settle began here; never 0).
@@ -345,7 +345,7 @@ struct ModulatorMotion: Equatable {
   }
 }
 
-/// Which modulator row is open, and whether the section is (design §7): one row at a time; the section follows its rule
+/// Which modulator row is open, and whether the section is: one row at a time; the section follows its rule
 /// (open once a route of the role reads a modulator) until the user opens or closes it, and then the user's choice holds
 /// for the editor's session. Editor state (RackBridgeState), not the plug-in's.
 struct ModulatorDisclosure: Equatable {
@@ -361,14 +361,14 @@ struct ModulatorDisclosure: Equatable {
   /// A row's line was clicked: it opens (the open one closes) or, open, it closes.
   mutating func toggle(_ row: String) { expanded = expanded == row ? nil : row }
 
-  /// A route row's source was asked for (design §8.3): that generator's row opens, and the section with it.
+  /// A route row's source was asked for: that generator's row opens, and the section with it.
   mutating func reveal(_ row: String) {
     expanded = row
     sectionChoice = true
   }
 }
 
-/// M6 (design §10.1; Codex gate 3 #1, review 13-14 #3): the Trigger button's one press, whoever presses it: the pointer
+/// The Trigger button's one press, whoever presses it: the pointer
 /// (held until the mouse lets go or the gesture is cancelled) or VoiceOver (a half-second pulse its timer ends). Any
 /// release ends either (the row collapsing, the view going). Each change of press moves `generation`; a pulse's timer
 /// carries the generation it was set for and releases only that press, so an early release or a newer press is never

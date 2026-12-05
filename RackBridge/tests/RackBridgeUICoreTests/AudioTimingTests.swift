@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase D (design §2.2): Audio and timing's two groups. Topology A (snapshot-studio-a): the ES-8
+/// Audio and timing's two groups. Topology A (snapshot-studio-a): the ES-8
 /// (dev1, running at 48 kHz, 128 frames; trim −1.25 ms and buffer 128 in the config) and a MOTU (dev2, not connected);
 /// Live plays on the Clarett 8Pre. snapshot-running: one interface, "Clarett", which Live plays on.
 final class AudioTimingTests: XCTestCase {
@@ -48,7 +48,7 @@ final class AudioTimingTests: XCTestCase {
   }
 
   /// Part of the setup: the draft's interfaces, each row saying when it differs from the applied value; an untouched
-  /// row follows the applied value (also one another editor applies: no conflict state, design §2.3).
+  /// row follows the applied value (also one another editor applies: no conflict state).
   func testTheDraftsRowsSayWhatChanged() throws {
     var s = try Fixture.snapshot(Fixture.studioA)
     var p = page(s)
@@ -119,7 +119,7 @@ final class AudioTimingTests: XCTestCase {
     XCTAssertEqual(AudioTiming.liveName(empty, detected: detected), "Clarett", "the empty record: the interface it implies")
   }
 
-  /// Phase D: a place's focus flashes its row through the mark's highlight (one token per activation).
+  /// A place's focus flashes its row through the mark's highlight (one token per activation).
   func testAFocusFlashesItsRowLikeAMarksJump() throws {
     var p = page(try Fixture.snapshot(Fixture.studioA))
     let first = p.flash("audio.interface.dev1")

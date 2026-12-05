@@ -1,6 +1,6 @@
 import Foundation
 
-/// M6 (review A1): a knob's mapping between its value and its travel, with Live's conventions: a vertical drag of
+/// A knob's mapping between its value and its travel, with Live's conventions: a vertical drag of
 /// `travel` points sweeps the whole range (Shift: ten times finer), ↑ / ↓ and the scroll wheel step a hundredth of the
 /// travel (Shift on the keys: ten steps), Option-click returns to `defaultValue`. Times and rates turn on a log taper,
 /// the rest linearly; a bipolar knob (curve, a route's depth and offset) has a detent at its centre for a drag (keys and
@@ -113,7 +113,7 @@ struct KnobScale: Equatable {
     let scale = fine ? 0.1 : 1
     let from = typed(start)
     if from > upper || from < lower {
-      // Round 5 (fable round 2 #4): from past the ring (a typed or saved depth), the ring's span per travel from the value
+      // Round 5: from past the ring (a typed or saved depth), the ring's span per travel from the value
       // itself, then on the ring's taper once the drag has come inside it: never a jump to the ring's end.
       let perPoint = (upper - lower) / KnobScale.travel * scale
       let linear = from + dy * perPoint
@@ -127,7 +127,7 @@ struct KnobScale: Equatable {
 
   /// `n` hundredths of the travel (an arrow key, an accessibility step; Shift on a key is ten), rounded. A step always
   /// moves a value that is not at the end of its range, even where rounding would hold it, and steps through a bipolar
-  /// knob's centre (no detent: successive steps never fall back to it, Codex plan round 1 #10).
+  /// knob's centre (no detent: successive steps never fall back to it).
   func stepped(_ v: Double, by n: Int) -> Double {
     if let o = beyondRing(typed(v), by: Double(n) / 100) { return o }
     let from = rounded(v)
@@ -144,15 +144,15 @@ struct KnobScale: Equatable {
   }
 
   /// A value past the ring (a typed or saved one: a route's depth up to the amount's clamp) steps from itself, in its own
-  /// direction, by `fraction` of the ring's span, within what the type-in reaches; nil inside the ring (Codex plan round
-  /// 3 #3: ↑ on a 60 st depth must not jump to the ring's 24 st).
+  /// direction, by `fraction` of the ring's span, within what the type-in reaches; nil inside the ring
+  /// (↑ on a 60 st depth must not jump to the ring's 24 st).
   private func beyondRing(_ from: Double, by fraction: Double) -> Double? {
     guard from > upper || from < lower else { return nil }
     return typed(from + fraction * (upper - lower))
   }
 }
 
-/// M6 (Codex plan round 1 #10): the wheel's travel over a knob, carried until it moves the value, so a trackpad's small
+/// The wheel's travel over a knob, carried until it moves the value, so a trackpad's small
 /// deltas add up instead of each rounding away (a step under the knob's resolution, or a log knob's three digits). The
 /// view keeps one per knob and starts it over when the pointer leaves.
 struct ScrollTravel: Equatable {
@@ -162,14 +162,14 @@ struct ScrollTravel: Equatable {
   /// the range they are dropped, so the travel never piles up past it).
   mutating func scroll(_ v: Double, lines: Double, fine: Bool, scale: KnobScale) -> Double? {
     let total = carry + lines
-    let from = scale.typed(v)   // a value past the ring stays itself (Codex plan round 3 #3)
+    let from = scale.typed(v)   // a value past the ring stays itself
     let to = scale.scrolled(from, lines: total, fine: fine)
     guard to == from else {
       carry = 0
       return to
     }
     // The travel is dropped only at an end it cannot pass: the ring's, or, for a value past the ring, the type-in's limit
-    // (Codex plan round 4 #1: small outward deltas past the ring add up).
+    //.
     let outside = from > scale.upper || from < scale.lower
     let top = outside ? scale.typedUpper : scale.upper
     let bottom = outside ? scale.typedLower : scale.lower
@@ -180,7 +180,7 @@ struct ScrollTravel: Equatable {
   mutating func reset() { carry = 0 }
 }
 
-/// M6 fix A (Codex gate 1 #2): one drag of a knob. A modifier pressed or released mid-drag (Shift or ⌘: fine) changes
+/// One drag of a knob. A modifier pressed or released mid-drag (Shift or ⌘: fine) changes
 /// the speed from where the drag is: each change starts a new stretch from the value reached, so the value never
 /// jumps (applying the new speed to the whole translation would). `dy` is the drag's translation upwards since
 /// mouse-down.
@@ -210,7 +210,7 @@ struct KnobDrag: Equatable {
     return value
   }
 
-  /// Fix D (Codex gate 4 #1): the knob's unit changed under the drag (a route's destination, mode or source): it goes on
+  /// The knob's unit changed under the drag (a route's destination, mode or source): it goes on
   /// from `v`, the value in the new unit, from where the hand is now.
   mutating func rebase(_ v: Double) {
     start = v
@@ -219,7 +219,7 @@ struct KnobDrag: Equatable {
   }
 }
 
-/// M6 fix A (review 1-5 #3, #8): which scroll-wheel events over a knob turn it. The knob's monitor lives while the
+/// Which scroll-wheel events over a knob turn it. The knob's monitor lives while the
 /// pointer is over the knob, and AppKit also reports hovering when the page scrolls a knob under a still pointer, so:
 /// a trackpad (or Magic Mouse) gesture is the knob's only if it began (or may begin) over the knob; one that began
 /// elsewhere, and its coasting, pass to the page. The coasting of a gesture the knob took is swallowed: it neither
@@ -296,7 +296,7 @@ struct KnobWheel {
   }
 }
 
-/// Fix E (review 17-18 #7; amends design §10.2's "each wheel step is one undo step"): the wheel's steps over a knob as one
+/// The wheel's steps over a knob as one
 /// undo step per gesture. A trackpad's phased scroll that began over the knob is one, from its first step to its end (its
 /// coasting is ignored anyway); a mouse wheel's notches are one until it rests for `idle`. `take` says when the knob opens
 /// the editor's gesture (`EditorCore.beginGesture`) and when it closes it; `idleEnds` closes a mouse wheel's at rest.
@@ -304,8 +304,8 @@ struct WheelGrouping: Equatable {
   enum Action: Equatable { case none, begin, end }
   static let idle: TimeInterval = 0.5
   private(set) var open = false
-  /// The open group's (or the last one's) number; a queued idle check names the group it was queued for (Codex gate
-  /// 5c: a mouse notch's check, still queued after the pointer left and came back, closed a later trackpad gesture's).
+  /// The open group's (or the last one's) number; a queued idle check names the group it was queued for
+  /// (a mouse notch's check, still queued after the pointer left and came back, closed a later trackpad gesture's).
   private(set) var group = 0
   /// The open group is a mouse wheel's (it ends at rest), not a phased gesture's (it ends at its end).
   private var mouse = false
@@ -361,7 +361,7 @@ struct WheelGrouping: Equatable {
   }
 }
 
-/// M6: a knob drag's edits at most every `interval` (about 30 Hz), the last one always sent on release (review A1). The
+/// A knob drag's edits at most every `interval` (about 30 Hz), the last one always sent on release. The
 /// view feeds every value the drag reaches; `tick` sends a value held back once the interval has passed (the drag paused).
 struct EditCoalescer {
   let interval: TimeInterval
@@ -404,7 +404,7 @@ struct EditCoalescer {
   }
 }
 
-/// M6: the value a knob or field shows while its user owns it (review A1, the pendingDrafts pattern): its own value while
+/// The value a knob or field shows while its user owns it (the pendingDrafts pattern): its own value while
 /// dragged, and after release until a snapshot shows it (compared at the float the plug-in keeps) or `timeout` passes,
 /// so a stale 4 Hz snapshot never yanks it back. Without a held value it shows the snapshot's.
 struct HeldValue: Equatable {
@@ -444,7 +444,7 @@ struct HeldValue: Equatable {
   }
 }
 
-/// Which modifier keys a knob gesture reads (fix C, Phase A gate #2 and #6): the flags of the mouse event being handled
+/// Which modifier keys a knob gesture reads: the flags of the mouse event being handled
 /// (the drag's, the click's), which carry the keys held when it happened, a real keyboard's or those of a synthetic
 /// event; the keyboard's state now (`NSEvent.modifierFlags`, which a synthetic event's flags never reach) only when the
 /// event being handled is not a mouse event or there is none. Generic over the flag type (AppKit's

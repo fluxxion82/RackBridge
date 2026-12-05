@@ -10,15 +10,15 @@ enum EditorCommand: Equatable {
   case setPort(String, String?)
   case setTrimMs(Double)
   case restart
-  /// M7 Task 18 (Decision 40): the Hardware page's draft (`HardwareDraft.json()`, embedded as an object) checked by the
+  /// The Hardware page's draft (`HardwareDraft.json()`, embedded as an object) checked by the
   /// plug-in against the engine's rules and the devices present; the answer comes back as `studio.check` for `serial`.
   case checkStudio(serial: Int, studio: String)
-  /// M7 Task 18: Apply. Restarts the audio. A nil map keeps the config's (the plug-in drops the entries of devices and
+  /// Apply. Restarts the audio. A nil map keeps the config's (the plug-in drops the entries of devices and
   /// ports the new studio no longer has); `outputTrims` only from a recovery draft (`HardwarePage.recoveredTrims`);
   /// `confirm` once the page listed the instances that lose ports.
   case setStudio(studio: String, deviceTrimMs: [String: Double]?, deviceBufferFrames: [String: Int]?,
                  outputTrims: [String: OutputTrim]?, confirm: Bool)
-  /// M7 Task 18 (v8, F4): asks for the refused studio's recovery draft (`studio.recovery`); nothing is applied.
+  /// Asks for the refused studio's recovery draft (`studio.recovery`); nothing is applied.
   case draftFromMigrated
   case setRole(String)
   /// Every key optional: only what changes is sent (`EditorCore.setVoice` works that out).
@@ -26,16 +26,16 @@ enum EditorCommand: Equatable {
   /// name "" = Linear.
   case setTable(voice: Int, name: String)
   case setCvSlot(slot: Int, range: String?, slewMs: Double?)
-  /// Restarts the audio (the plug-in writes the config and calls setConfig). Task 17b: a level or Cv12 output by name
+  /// Restarts the audio (the plug-in writes the config and calls setConfig). A level or Cv12 output by name
   /// (the plug-in refuses any other port).
   case setOutputTrim(port: String, scale: Double, offset: Double)
-  /// Task 17b: an output by name. volts nil = off (the plug-in disarms whatever output is armed, whatever `port` says).
+  /// An output by name. volts nil = off (the plug-in disarms whatever output is armed, whatever `port` says).
   case testLevel(port: String, volts: Double?)
   /// `path` absolute.
   case importCalibration(path: String, name: String)
   case deleteCalibration(String)
   case rescanCalibrations
-  /// M3: opens the calibration panel for voice 1...4 (the plug-in takes the run's hold and mutes the voice).
+  /// Opens the calibration panel for voice 1...4 (the plug-in takes the run's hold and mutes the voice).
   case openCalibration(voice: Int)
   /// The input the panel listens on; the first one asks for the microphone permission. On an aborted panel the
   /// plug-in takes the hold and the mute again first.
@@ -52,13 +52,13 @@ enum EditorCommand: Equatable {
   case closeCalibration
   /// The library table whose curve the calibration tables page shows; nil shows none.
   case selectCalibration(String?)
-  /// M4: a route on the active role (source, dest and index required; the plug-in fills the rest with its defaults).
+  /// A route on the active role (source, dest and index required; the plug-in fills the rest with its defaults).
   case addRoute(RouteFields)
   /// Only the fields that change; switching a route off or on is an edit of `on`.
   case editRoute(id: Int, RouteFields)
   /// A removed route's contribution leaves at once (switch it off first for the 10 ms fade).
   case removeRoute(id: Int)
-  /// Task 17b: Mixer slot `slot` (1...8) claims `port` (a level output by name); nil empties the slot and removes its
+  /// Mixer slot `slot` (1...8) claims `port` (a level output by name); nil empties the slot and removes its
   /// routes. Another port in a slot keeps the slot's routes.
   case setMixerOutput(slot: Int, port: String?)
   /// The inputs switch of Audio and timing and of a jack's page (saved in config.json; off restarts the audio when the inputs are being read).
@@ -72,14 +72,14 @@ enum EditorCommand: Equatable {
   case cancelInputTrim
   /// Ends any trim run and clears what it showed (leaving the input's jack page).
   case closeInputTrim
-  /// M5: one LFO or envelope of the active role (`index` 1...2); only the fields that change.
+  /// One LFO or envelope of the active role (`index` 1...2); only the fields that change.
   case setModulator(kind: ModulatorKind, index: Int, ModulatorFields)
-  /// M6: an envelope's Trigger button (`index` 1...2), momentary: on while pressed (a Gate envelope's every voice and an
+  /// An envelope's Trigger button (`index` 1...2), momentary: on while pressed (a Gate envelope's every voice and an
   /// Input envelope read high), off on release. The plug-in refuses a press on a Loop or Grid envelope, never a release.
   case triggerEnvelope(index: Int, on: Bool)
-  /// M6 (fable round 1 #3): the editor's undo and redo: the active role's generators and routes as a whole
+  /// The editor's undo and redo: the active role's generators and routes as a whole
   /// (`EditHistory`), every field; the plug-in matches the routes by id. `serial` correlates it with the snapshot that
-  /// acknowledges it (`Snapshot.restoreSerial`, Codex plan round 3 #1): that snapshot's state is what was applied.
+  /// acknowledges it (`Snapshot.restoreSerial`): that snapshot's state is what was applied.
   case restoreModulation(ModulationState, serial: Int)
 
   var name: String {
@@ -254,7 +254,7 @@ enum EditorCommand: Equatable {
   /// UTF-8 JSON with sorted keys.
   var payload: Data { payload(stamp: nil) }
 
-  /// M6 (Codex plan round 2 #1): an edit of the saved state the history records, and an undo or redo
+  /// An edit of the saved state the history records, and an undo or redo
   /// (`restoreModulation`), carries the state the editor made it against, `expectRole` and `expectStateLoads`: the
   /// plug-in refuses it when its state moved on meanwhile (a state load whose snapshot had not reached the editor yet),
   /// checked under its state mutex right before the edit. Other commands carry none.
@@ -275,7 +275,7 @@ enum EditorCommand: Equatable {
   }
 }
 
-/// M6 (Codex plan round 2 #1): the role and state-load count of the snapshot an edit was made against.
+/// The role and state-load count of the snapshot an edit was made against.
 struct EditStamp: Equatable {
   let role: String
   let stateLoads: Int
@@ -284,10 +284,10 @@ struct EditStamp: Equatable {
 /// A route's fields as `addRoute` and `editRoute` carry them (route_commands.h `RouteFields`): each one optional, only
 /// the ones set are sent. A non-finite number is left out (the plug-in refuses it, and JSONSerialization raises on NaN).
 struct RouteFields: Equatable {
-  /// Task 17b: by name: an input port ("es9.in3") or a generator ("lfo1", "lfo2", "env1", "env2") (route_commands.h
+  /// By name: an input port ("es9.in3") or a generator ("lfo1", "lfo2", "env1", "env2") (route_commands.h
   /// `readFields`; the plug-in still reads v0.1's numbers 1...8, which the editor no longer sends).
   var source: String? = nil
-  /// "pitch", "fine", "aux" (M5), "cvLevel" or "mixer".
+  /// "pitch", "fine", "aux", "cvLevel" or "mixer".
   var dest: String? = nil
   /// Voice 0...4 (0 = all voices), CV slot 1...8, Mixer slot 1...8.
   var index: Int? = nil
@@ -314,12 +314,12 @@ struct RouteFields: Equatable {
   }
 }
 
-/// M5: which of the role's generators `setModulator` edits.
+/// Which of the role's generators `setModulator` edits.
 enum ModulatorKind: String, Equatable {
   case lfo, env
 }
 
-/// M5: a generator's fields as `setModulator` carries them (route_commands.h `LfoFields`, `EnvFields`), named as the
+/// A generator's fields as `setModulator` carries them (route_commands.h `LfoFields`, `EnvFields`), named as the
 /// saved state names them; each optional, only the ones set are sent; a non-finite number is left out. The LFO's and the
 /// envelope's fields share this one struct (`division`, `divisionKind` and `resetOnTransport` are both's); the plug-in
 /// reads only the kind's.
@@ -340,7 +340,7 @@ struct ModulatorFields: Equatable {
   var releaseMs: Double? = nil
   var sustain: Double? = nil
   var curve: Double? = nil
-  /// Task 17b (Codex item 89): an Input envelope's input port by name ("es9.in3"); replaces v0.1's `input` 1...4.
+  /// An Input envelope's input port by name ("es9.in3"); replaces v0.1's `input` 1...4.
   var inputPort: String? = nil
   var thresholdV: Double? = nil
 

@@ -15,7 +15,7 @@ if(RB_ENGINE_HAVE_WFUNCTION_EFFECTS)
                               PROPERTIES COMPILE_OPTIONS "-Werror=function-effects")
 endif()
 
-# M7 v9 (Task 9c): the device-timeline filter runs on the io threads (the timing tap's, the engine's).
+# The device-timeline filter runs on the io threads (the timing tap's, the engine's).
 if(RB_ENGINE_HAVE_WFUNCTION_EFFECTS)
   set_source_files_properties(src/timeline_filter.cpp PROPERTIES COMPILE_OPTIONS "-Werror=function-effects")
 endif()

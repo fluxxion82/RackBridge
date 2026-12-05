@@ -8,11 +8,11 @@
 namespace rackbridge {
 
 struct CycleStamp {
-  uint64_t startNanos{0};     // when the IO cycle started: the HAL's "now" for the cycle (Task 12)
+  uint64_t startNanos{0};     // when the IO cycle started: the HAL's "now" for the cycle
   uint64_t entryNanos{0};     // when our IOProc was entered in that cycle
   int64_t outputSample{0};    // the cycle's inOutputTime.mSampleTime: when its first frame plays
   int frames{0};
-  // M7 phase D: what sampleAtHost() converts with (the device's own clock): the host time of outputSample, the device's
+  // What sampleAtHost() converts with (the device's own clock): the host time of outputSample, the device's
   // nominal rate and the cycle's rate scalar.
   uint64_t outputHostNanos{0};
   double rate{0.0};
@@ -39,7 +39,7 @@ public:
   // IOProc was created first). False means ours runs first and a discontinuity lands one buffer late.
   // Also false whenever sampleFor() would be nullopt. A stamp equal to our entry counts as after us.
   bool hostRenderedBeforeUs(uint64_t hostNanos) const noexcept RB_NONBLOCKING;
-  // M7 phase D (design §8.3): the device sample that plays at hostNanos (a foreign engine's DueHost command), from the
+  // The device sample that plays at hostNanos (a foreign engine's DueHost command), from the
   // newest remembered cycle: hostToDeviceSample (live_timeline.h). nullopt before the first cycle, for a cycle without
   // output host time or rate, or when the result leaves the renderer's range. Late or early alike: never refused here.
   std::optional<int64_t> sampleAtHost(uint64_t hostNanos) const noexcept RB_NONBLOCKING;

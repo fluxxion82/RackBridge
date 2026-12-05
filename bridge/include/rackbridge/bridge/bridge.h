@@ -31,13 +31,13 @@ const char* clientStateName(ClientState s);   // "stopped", "running", "lost", "
 // "your port was reserved for ES-5 data".
 struct Eviction {
   PortId port;            // an ordinal of the studio epoch it happened in
-  std::string portName;   // M7: its name ("es8.out7"), what the snapshot shows
+  std::string portName;   // Its name ("es8.out7"), what the snapshot shows
   uint32_t instanceId{0};
   std::string label;
   std::string reason;   // the reservation that won, e.g. "ES-5 data"
 };
 
-// The process's one calibration run (M3 design §4.3): who holds it, for the other instances' "voice 2 of 'Bass' is
+// The process's one calibration run: who holds it, for the other instances' "voice 2 of 'Bass' is
 // calibrating".
 struct CalibrationHold {
   uint32_t instanceId{0};
@@ -45,7 +45,7 @@ struct CalibrationHold {
   std::string label;      // the holder's label when it began
 };
 
-// M7 Task 15c (GD-3): why an engine restarted. Every path that restarts the engine or opens a new epoch records an attempt
+// Why an engine restarted. Every path that restarts the engine or opens a new epoch records an attempt
 // before it acts: `cause` one of "buffer", "latency", "rate", "stream layout", "aggregate", "tap", "studio",
 // "restart audio", "rewind", "start" (and "inputs": the inputs switch restarts the engine too); `device` the device whose
 // fact changed (else the engine's); `detail` the fact, from the comparison that decided it ("buffer 128 -> 256",
@@ -63,7 +63,7 @@ struct RestartAttempt {
   std::string result;
 };
 inline constexpr size_t kRestartsKept = 8;   // BridgeStatus::restarts: the newest, newest last
-// The first fact that differs between two latency reads (Decision 31's comparison): cause "rate" (the rate or the rate
+// The first fact that differs between two latency reads: cause "rate" (the rate or the rate
 // scalar), "buffer", "latency" (the safety offset, the device latency, a stream's latency) or "stream layout" (the
 // streams' count, first channel or channels), and the detail; an empty cause when nothing differs. Pure.
 struct FactChange {
@@ -71,7 +71,7 @@ struct FactChange {
   bool changed() const { return !cause.empty(); }
 };
 FactChange latencyChange(const DeviceLatency& was, const DeviceLatency& now);
-// Gate F fixes (M2, Note 2): what a refused start's retry looks at: Live's device's rate, then its buffer size (the
+// What a refused start's retry looks at: Live's device's rate, then its buffer size (the
 // budget's inputs Live sets), in latencyChange's words; no change for anything else (a latency, a rate scalar). Pure.
 FactChange liveRetryChange(const DeviceLatency& was, const DeviceLatency& now);
 // The first fact that differs between two aggregate reads ("" when none): "unreadable", "aggregate yes -> no",
@@ -99,18 +99,18 @@ struct BridgeStatus {
   // The counters below, with cycles, rejected, refused and fenced, count since the last device start (a failed restart clears
   // nothing); zombies is cleared by a stop; rewinds is lifetime.
   uint32_t late{0}, lateAnchors{0}, dropped{0}, overloads{0}, badCycles{0}, pushFailures{0}, zombies{0};
-  // M7 Task 15a (v9.12, Decision 61): instances cut on a destination anomaly (IoCore::Counters::cuts: one per cut instance)
+  // Instances cut on a destination anomaly (IoCore::Counters::cuts: one per cut instance)
   // and DueHost commands dropped by the cut-generation fence (IoCore::Counters::cutFenced). dropped includes only the
   // commands a cut discards as they are drained (unanchored), not the pending ones cutInstance removes, so a cut with
-  // nothing newly drained moves cuts alone: Gate D requires both to stay 0, each on its own.
+  // nothing newly drained moves cuts alone: the timing run requires both to stay 0, each on its own.
   uint32_t cuts{0}, cutFenced{0};
-  // M7 Task 15c (S12-B): the io core's cut record (IoCore::cutRecord: every cut by cause, every drop, the undecided gauges;
+  // The io core's cut record (IoCore::cutRecord: every cut by cause, every drop, the undecided gauges;
   // one coherent publication, the last good one kept when a read meets a publication), and the commands counted
-  // unanchored (its unanchored(): non-cut unanchored drops plus the cuts' discards). From Task 15c dropped, cuts, cutFenced
+  // unanchored (its unanchored(): non-cut unanchored drops plus the cuts' discards). Dropped, cuts, cutFenced
   // and unanchored come from that record, so per status dropped == cutRecord.dropped() and cuts == cutRecord.cuts().
   CutRecord cutRecord;
   uint32_t unanchored{0};
-  std::vector<RestartAttempt> restarts;      // M7 Task 15c (GD-3): the newest kRestartsKept attempts, newest last
+  std::vector<RestartAttempt> restarts;      // the newest kRestartsKept attempts, newest last
   uint64_t cycles{0};                        // IOProc cycles of the client since the last device start
   uint32_t rejected{0};                      // ClockPorts commands refused on the io thread (aliased or invalid ports)
   uint32_t refused{0};                       // ClockPorts the renderer refused: a port already driven by another instance's clock
@@ -126,32 +126,32 @@ struct BridgeStatus {
   // leaving: no generation, instance or eviction change).
   uint64_t registryRevision{0};
   std::optional<CalibrationHold> calibration;   // the run in progress in this process, if any
-  // M4 (design §4): the inputs. inputsEnabled is the latch (setInputsEnabled); inputsOn, that the running client
+  // The inputs. inputsEnabled is the latch (setInputsEnabled); inputsOn, that the running client
   // reads the ES-8 inputs; inputError, why the latch is on and the running client reads none ("" otherwise).
   bool inputsEnabled{false};
   bool inputsOn{false};
   std::string inputError;
-  // M7 Task 16 (v9.12, T15-1): while inputs are on, the first input the client's plan left out and why ("input 2: device
+  // While inputs are on, the first input the client's plan left out and why ("input 2: device
   // input 100 does not exist"); "" otherwise (inputError keeps the reason while they are off).
   std::string inputSkipped;
   uint32_t inputLost{0};     // cycles that delivered fewer inputs than mapped, since the last device start
   uint32_t nonFinite{0};     // input samples replaced by 0, since the last device start
   std::string deviceUid;     // the running device's UID ("" while stopped): the key of its input trims
-  // M7 phase D (design §8.3): Live's device and how the engine follows it. foreign: the engine runs on another device
+  // Live's device and how the engine follows it. foreign: the engine runs on another device
   // than Live's and maps Live's blocks through the timing tap; false while stopped and on Live's own device.
   std::string liveDevice;    // Live's device as resolved at the last start, else as configured
   bool foreign{false};
   std::string liveError;     // why Live's timeline is unknown while the engine runs ("" otherwise): the tap failed or stopped
   double liveRate{0};        // Live's device's nominal rate while the tap runs (0 otherwise)
   uint32_t liveBufferFrames{0};
-  // M7 v9 (Decision 60): the device-timeline filters' cumulative counters (diagnostic: the HIL timing case and checklist T
-  // record them; the Device page does not show them). live*: the timing tap's filter (Live's device; 0 until a tap ran),
+  // The device-timeline filters' cumulative counters (diagnostic: the HIL timing case
+  // records them; the Device page does not show them). live*: the timing tap's filter (Live's device; 0 until a tap ran),
   // device*: the engine's io core (DueHost conversions). Re-anchors after a first cycle; outliers: cycles whose stamp was
-  // more than 100 us off the filtered line (a late HAL anchor; > 0 with Gate D's ship tier met is the filter working).
-  // Task 15a (v9.7): liveLargeOutliers, the tap filter's outliers more than 1 ms off the line (TapPublisher::largeOutliers),
+  // more than 100 us off the filtered line (a late HAL anchor; > 0 with the ship tier met is the filter working).
+  // liveLargeOutliers, the tap filter's outliers more than 1 ms off the line (TapPublisher::largeOutliers),
   // and tapEarlyStarts, the tap's cycles that started before its own previous IOProc returned (TapPublisher::earlyStarts):
   // cumulative over the tap's life, like the tap's other counters.
-  // Gate D rerun (2026-11-11): livePeriodPpm, the tap filter's period in ppm from nominal (TapPublisher::periodPpm: a
+  // livePeriodPpm, the tap filter's period in ppm from nominal (TapPublisher::periodPpm: a
   // healthy Clarett within about 10 ppm; a start-up that went wrong shows hundreds), and liveLastRestart, the rule that
   // started its newest line (timelineRestartName: "none" until a tap ran). Not counters: the newest values.
   struct TimelineFilterCounts {
@@ -160,14 +160,14 @@ struct BridgeStatus {
     double livePeriodPpm{0};
     std::string liveLastRestart{"none"};
   } timelineFilter;
-  // M7 phase D (design §8.4), while a foreign engine runs: how long after Live's audio the devices sound (commonDelay),
+  // While a foreign engine runs: how long after Live's audio the devices sound (commonDelay),
   // the Δ its commands carry, the Live blocks it may hold (at most kMaxLiveBlocksHeld), and the modules whose stream
   // latency differs from the engine's reference stream ("ES-3: +0.4 ms against ES-8"), shown, not compensated.
   double commonDelayMs{0};
   double deltaMs{0};
   int liveBlocksHeld{0};
   std::vector<std::string> residuals;
-  // M7 (design §8.6): notices of the running engine's device (level ports on a drift-corrected sub-device of an aggregate).
+  // Notices of the running engine's device (level ports on a drift-corrected sub-device of an aggregate).
   std::vector<std::string> deviceNotices;
 };
 
@@ -184,7 +184,7 @@ const ImagePin& bridgeImagePin();
 // Rule for a device map built from the config: every mapped ES-8 output on its own channel inside the device's
 // output count, and ES-8 out 7 mapped when the ES-5 is enabled. Empty when valid, else the reason.
 std::string hardwareMapError(const HardwareMap& m, uint32_t deviceOutputs);
-// M7 (design §4.1, Decision 18), pure: the CoreAudio device a studio device is, among `devices`: by its UID when it has
+// Pure: the CoreAudio device a studio device is, among `devices`: by its UID when it has
 // one ('<name>' is not connected when that UID is absent: never replaced by another device of the same name); else by
 // the name rule (matchDeviceName: exact, then substring), exactly one match (device '<name>' not found otherwise).
 struct StudioDeviceLookup {
@@ -192,21 +192,21 @@ struct StudioDeviceLookup {
   std::string error;   // why there is none
 };
 StudioDeviceLookup resolveStudioDevice(const std::vector<DeviceInfo>& devices, const StudioDevice& d);
-// Phase D fixes (T13-3), pure: the HAL's latency read agrees with an accepted timing snapshot (buffer size and safety
+// Fixes, pure: the HAL's latency read agrees with an accepted timing snapshot (buffer size and safety
 // offset): the start's authoritative alignment uses the read only then (else it retries, as for a moved snapshot).
 bool timingAgrees(const DeviceLatency& read, const DeviceTiming& accepted);
 // The trim a start applies, in device frames: config trimMs clamped to [-kMaxTrimMs, kMaxTrimMs], NaN or inf as 0.
 int startTrimFrames(double trimMs, double sampleRate);
 
-// The errors of the calls that save config.json (setConfig, setInputsAllowed, saveInputTrim, removeInputTrim). Gate F #4:
+// The errors of the calls that save config.json (setConfig, setInputsAllowed, saveInputTrim, removeInputTrim). 
 // Failed, the file system refused the save and nothing changed (the caller keeps its edit for a retry); Withheld, the
 // file of a refused studio (or one studioError() refuses) is never written and the change holds for this session only.
-// Phase G review round 3: a Failed save whose store knows why (ConfigStore::failure(): no copy of an unreadable
+// Review round 3: a Failed save whose store knows why (ConfigStore::failure(): no copy of an unreadable
 // config.json could be kept) reports that text instead of kConfigSaveFailed; nothing changed either way.
 inline constexpr const char* kConfigSaveFailed = "could not save config.json: nothing changed";
 inline constexpr const char* kConfigWithheld = "could not save config.json";
 
-// Task 15b, tests only: the step of the fake's BufferHal that fails (Bridge::fakeBufferFailure).
+// Tests only: the step of the fake's BufferHal that fails (Bridge::fakeBufferFailure).
 enum class FakeBufferStep { None, Range, Set, Get, Reports };
 
 // One bridge per host process (leaked singleton). Threads: see each section. The io-thread path (IoCore::render()
@@ -225,7 +225,7 @@ public:
   static Bridge& shared();
 
   // Main thread.
-  uint32_t attach();                        // unique id ((sequence << 4) | slot, never 0; M7: the bridge's one sequence, design §8.2); repeats only after 2^28 attaches; 0 if no slot is free. Opens no hardware.
+  uint32_t attach();                        // unique id ((sequence << 4) | slot, never 0; the bridge's one sequence); repeats only after 2^28 attaches; 0 if no slot is free. Opens no hardware.
   void requestHardware(uint32_t id);        // first real-time block seen: start the device unless RACKBRIDGE_NO_DEVICE
   void detach(uint32_t id);                 // releases ports and a calibration hold (never stops the input capture), retires the slot through the io thread, frees it
   // Producers stamp every command with their own id (Command::instanceId) and the current generation; the io
@@ -234,14 +234,14 @@ public:
   RenderRing& renderRing(uint32_t id) { return io_.renderRing(id); }     // push from that instance's render thread only
   ControlRing& controlRing(uint32_t id) { return io_.controlRing(id); }  // push from the main thread only
   void setSuspended(uint32_t id, bool on) { io_.setSuspended(id, on); }  // any thread; id 0 is inert
-  bool suspended(uint32_t id) const { return io_.suspended(id); }          // any thread (M3: IoCore::suspended)
-  uint32_t suspensions(uint32_t id) const { return io_.suspensions(id); }  // any thread (M3: IoCore::suspensions)
-  // M7 Task 12a: a timeline hold's acknowledgement (IoCore::requestSuspendAck / suspendAck); render thread.
+  bool suspended(uint32_t id) const { return io_.suspended(id); }          // any thread (IoCore::suspended)
+  uint32_t suspensions(uint32_t id) const { return io_.suspensions(id); }  // any thread (IoCore::suspensions)
+  // A timeline hold's acknowledgement (IoCore::requestSuspendAck / suspendAck); render thread.
   void requestSuspendAck(uint32_t id, uint32_t seq) { io_.requestSuspendAck(id, seq); }
-  void suspendTimeline(uint32_t id, uint32_t seq) { io_.suspendTimeline(id, seq); }   // M7 Task 12c: IoCore::suspendTimeline
-  uint32_t cutsOf(uint32_t id) const { return io_.cuts(id); }   // phase D fixes D: IoCore::cuts (render thread, each block)
+  void suspendTimeline(uint32_t id, uint32_t seq) { io_.suspendTimeline(id, seq); }   // IoCore::suspendTimeline
+  uint32_t cutsOf(uint32_t id) const { return io_.cuts(id); }   // IoCore::cuts (render thread, each block)
   uint32_t suspendAck(uint32_t id) const { return io_.suspendAck(id); }
-  // Main thread (M3): a calibration run's abort calls invalidateCalibrationLevels(id) first, before it joins the
+  // Main thread: a calibration run's abort calls invalidateCalibrationLevels(id) first, before it joins the
   // worker; every calibration level of the instance still on its control ring is then dropped at the io thread's
   // pop. Main stamps each level it pushes with calibrationInvalidations(id) (Command::invalidationStamp), next to
   // the suspension stamp (portMask). Id 0 is inert and reads 0. IoCore::invalidateCalibrationLevels says why.
@@ -249,17 +249,17 @@ public:
   uint32_t calibrationInvalidations(uint32_t id) const { return io_.calibrationInvalidations(id); }
   void countPushFailure(uint32_t) { pushFailures_.fetch_add(1, std::memory_order_relaxed); }   // any thread
   template <typename F> auto withRegistry(F&& f) { std::lock_guard<std::mutex> g(mutex_); return f(registry_); }
-  // M7 (design §6.2): the registry and the studio it is sized for, under one lock: names and ordinals of one epoch.
+  // The registry and the studio it is sized for, under one lock: names and ordinals of one epoch.
   template <typename F> auto withStudio(F&& f) { std::lock_guard<std::mutex> g(mutex_); return f(registry_, *ports_); }
-  // M7: the current studio's resolver for the instances' device (design §8.2's default, defaultInstanceDevice) and the
+  // The current studio's resolver for the instances' device (defaultInstanceDevice) and the
   // studio epoch it belongs to (moves at every rebuild of the table: setConfig). Any thread; immutable once published.
   std::shared_ptr<const StudioPortResolver> ports() const;
   uint32_t studioEpoch() const { return studioEpoch_.load(std::memory_order_acquire); }
   // Save; stop; remap; start. The input trims are not taken from `c`: they belong to saveInputTrim() and
   // removeInputTrim(), so a caller's older copy never wipes a newer trim. Nor is inputsAllowed (setInputsAllowed's).
-  // M7 review fix: the refusal is recomputed (studioEditRefusal) and a studio that fails studioError() (or stays
-  // refused) is applied for this session (the start then refuses it) but never saved. Gate F #4: a save the file system
-  // refuses changes nothing (no stop, no epoch) and returns kConfigSaveFailed; "" otherwise. Gate F fixes (H6, Note 6):
+  // The refusal is recomputed (studioEditRefusal) and a studio that fails studioError() (or stays
+  // refused) is applied for this session (the start then refuses it) but never saved. A save the file system
+  // refuses changes nothing (no stop, no epoch) and returns kConfigSaveFailed; "" otherwise. 
   // withInputTrims true takes c's input trims after all, for the refused studio's recovery, whose Apply carries the
   // backup's trims (studio_commands.h recoveredInputTrims merges them into the bridge's own).
   std::string setConfig(const StudioConfig& c, bool withInputTrims = false);
@@ -273,13 +273,13 @@ public:
   // control thread.
   bool serviceRestart();
 
-  // Main thread. One calibration run per process (M3 design §4.3): an attached instance takes the hold before it
+  // Main thread. One calibration run per process: an attached instance takes the hold before it
   // mutes the voice and opens the capture, and gives it back on close, save, cancel and every abort. False when
   // another instance holds it (`holder`, if given, says who) or when id is not attached; the holder asking again gets
   // true and its hold updated. detach() gives back a hold its instance still has, unless a trim run's input release
   // is still pending (below: the bridge keeps the hold until that cleanup completes; meanwhile every caller, the
   // holder's own instance included, is refused with the holder). While the holder's own trim run holds its input, the
-  // holder asking for a voice (voice >= 1: an M3 calibration) is refused too: the trim's release would give that hold
+  // holder asking for a voice (voice >= 1: a calibration) is refused too: the trim's release would give that hold
   // back. endCalibration() of an id that holds nothing does nothing.
   bool tryBeginCalibration(uint32_t id, int voice, const std::string& label, CalibrationHold* holder = nullptr);
   void endCalibration(uint32_t id);
@@ -296,12 +296,12 @@ public:
   // offset and latency, (2 * buffer + safety offset + output latency) / rate; 0 while stopped. The calibrator's
   // settle uses it (LevelSink::latencySeconds()).
   double outputLatencySeconds() const;
-  // M4: seconds from a voltage at an ES-8 input to the io cycle that delivers it, (buffer + input safety offset + input
+  // Seconds from a voltage at an ES-8 input to the io cycle that delivers it, (buffer + input safety offset + input
   // latency) / rate; 0 while stopped. The input trim's settle adds it to the output's (InputStatsSource).
   double inputLatencySeconds() const;
 
-  // ---- M4, the inputs and the routes (design §3-§7) ----
-  // Main. The enable latch (design §4): on, every start from now on asks the client for the ES-8 inputs (the config's
+  // ---- The inputs and the routes ----
+  // Main. The enable latch: on, every start from now on asks the client for the ES-8 inputs (the config's
   // es8InDeviceChannels) and a running client without them restarts once (stop, start: a new generation, so every
   // instance re-sends its configuration and a running calibration aborts, as any restart); off (the Device page's
   // switch), a running client with them restarts without. True when it restarted. The last instance's detach turns
@@ -317,13 +317,13 @@ public:
   // Main (part 2). The Device page's inputs switch (StudioConfig::inputsAllowed): stored and config.json saved without
   // a restart; off also turns the latch off (as setInputsEnabled(false): a running client with the inputs restarts once
   // without). True when it restarted. `error`: kConfigSaveFailed (the file system refused the save: nothing changed,
-  // gate F #4) or kConfigWithheld (a refused studio's file is never written: the switch holds for this session).
+  // a failed save) or kConfigWithheld (a refused studio's file is never written: the switch holds for this session).
   bool setInputsAllowed(bool allowed, std::string& error);
   // Main. Stores a trim (putInputTrim) in the config and saves config.json without a restart; when its device is the
   // running one, the io thread applies it from its next cycle. False with `error`: refused ("trim out of bounds": an
   // empty uid, an input outside 1..4, a gain or offset outside InputTrim's bounds), not stored (kConfigSaveFailed: the
-  // file system refused the save, gate F #4: nothing changed), or kept for this session only (kConfigWithheld: a
-  // refused studio's file is never written; it applies all the same). M7: a trim given by its input number n (no inputPort)
+  // file system refused the save, nothing changed), or kept for this session only (kConfigWithheld: a
+  // refused studio's file is never written; it applies all the same). A trim given by its input number n (no inputPort)
   // is stored by the port the instances' device's input n carries (es8.in<n> on the migrated studio), as it is applied;
   // removeInputTrim finds it the same way. removeInputTrim: the input reads untrimmed again.
   // removeInputTrim: false with `error` "no trim stored" or kConfigSaveFailed (nothing changed), or kConfigWithheld
@@ -334,7 +334,7 @@ public:
   // Main. The instance's route bank (IoCore::publishRoutes): Busy while the previous one is in flight (retry from
   // OnIdle), Stale when the bank's generation is not the running one's. Under the mutex: another instance's off-main
   // AUv2 disposal may stop the device and reclaim() the slots meanwhile (IoCore's main-thread serialisation).
-  // M6: `seq` receives the pushed bank's sequence; routeFadeSettled(id, seq) (any thread) is true once the io thread has
+  // `seq` receives the pushed bank's sequence; routeFadeSettled(id, seq) (any thread) is true once the io thread has
   // rendered that bank for a whole route fade (IoCore's class comment): the fading removal retires a route only then.
   RoutePublish publishRoutes(uint32_t id, const RouteBank& bank, uint32_t* seq = nullptr);
   bool routeFadeSettled(uint32_t id, uint32_t seq) const { return io_.routeFadeSettled(id, seq); }
@@ -342,16 +342,16 @@ public:
   // nothing is consumed, so every instance reads them; route clips are each instance's own word, taken by it alone.
   bool readInputs(InputsSnapshot& out) const { return io_.readInputs(out); }   // non-consuming: any instance, any thread
   uint32_t takeRouteClips(uint32_t id) { return io_.takeRouteClips(id); }
-  // M5: the instance's generators as last rendered (IoCore::modulatorVolts): LFO 1, LFO 2, Env 1, Env 2 in volts.
+  // The instance's generators as last rendered (IoCore::modulatorVolts): LFO 1, LFO 2, Env 1, Env 2 in volts.
   bool modulatorVolts(uint32_t id, std::array<float, kLfos + kEnvelopes>& out) const { return io_.modulatorVolts(id, out); }
-  // M6: the same publication whole (IoCore::modulatorFrame): volts, phases and positions, the envelopes' stages.
+  // The same publication whole (IoCore::modulatorFrame): volts, phases and positions, the envelopes' stages.
   bool modulatorFrame(uint32_t id, ModFrame& out) const { return io_.modulatorFrame(id, out); }
-  // The holds (IoCore's class comment, design §5, §7): a trim run holds its input, a calibration its voice's pitch
+  // The holds (IoCore's class comment): a trim run holds its input, a calibration its voice's pitch
   // output; the routes there fade to zero, and holdSettled(ticket) says when the io thread acknowledged the fade (and a
   // fence's frames). The trim run's raw cycles are recorded while it is armed (IoCore::armTrimStats; the run's worker
   // pops trimStats()). Main arms and holds (the AUv2's off-main disposal too); any thread reads holdSettled, and any thread
   // but the io and render threads inputHeld/outputHeld (they take the io core's holds mutex).
-  uint32_t setOutputHeld(PortId out, bool held) { return io_.setOutputHeld(out, held); }   // M7: an output port
+  uint32_t setOutputHeld(PortId out, bool held) { return io_.setOutputHeld(out, held); }   // An output port
   bool holdSettled(uint32_t ticket) const { return io_.holdSettled(ticket); }
   uint32_t inputHeld() const { return io_.inputHeld(); }
   PortSet outputHeld() const { return io_.outputHeld(); }
@@ -359,10 +359,10 @@ public:
   // (output side + input side, as outputLatencySeconds() and inputLatencySeconds() count them) plus one buffer, with
   // every buffer term at the device's maximum buffer size (DeviceTiming::maxBufferFrames; unknown:
   // BlockProducer::kFallbackMaxFrames), never the current one; 0 while stopped. Never capped. Why the maximum: see
-  // roundTripFramesLocked() in bridge.mm (Codex B gate: a buffer-size change during the release fence).
+  // roundTripFramesLocked() in bridge.mm.
   uint64_t roundTripFrames() const;
 
-  // ---- M4, a trim run's input hold, owned by identity (design §7 step 6, §13; Codex rounds 1 and 2) ----
+  // ---- A trim run's input hold, owned by identity ----
   // The input hold belongs to one run: (instance, run token, generation, input). holdInput() sets it (the caller holds
   // the measurement hold: tryBeginCalibration(id, 0, ...)) and returns its ticket (0: refused: not the measurement
   // holder, not running, another hold on record, an input outside 1..4). releaseInputWhenClear() ends the run: the
@@ -390,7 +390,7 @@ public:
 
   // ---- Tests only (RACKBRIDGE_NO_DEVICE): a device-free fake client ----
   // fakeStart(rate, frames, maxFrames): true once the fake mode is on, then a start without a device unless the studio is
-  // refused (M7 review fix: then status().error says so and nothing starts) (io_.prepare, a new generation published; instances may
+  // refused (then status().error says so and nothing starts) (io_.prepare, a new generation published; instances may
   // publish banks), device "fake-device" (its stored trims applied), maximum buffer size max(maxFrames, frames). Until
   // fakeStop() every start the bridge makes (setInputsEnabled, retryInputs, restart, serviceRestart, setConfig, a
   // requestHardware) starts the fake again, with the inputs on while the latch is on, unless fakeRefuseInputs(true) (then
@@ -404,7 +404,7 @@ public:
   bool fakeCycle(int frames, const std::array<float, 4>* raw = nullptr);   // raw: the device's first four inputs
   bool fakeRewind();
   void fakeStop();
-  // Task 15c fixes (Codex review of 43aee1c #2), tests only: status()'s cut-record read fails (a torn read) while on.
+  // Tests only: status()'s cut-record read fails (a torn read) while on.
   void fakeCutRecordReadFails(bool on);
   void fakeRefuseInputs(bool refuse);
   uint32_t armTrimStats(int input) { return io_.armTrimStats(input); }
@@ -414,7 +414,7 @@ public:
 
   // Any non-real-time thread (they take the bridge's mutex: never from the io thread or a host render thread).
   StudioConfig config() const;
-  // M7 Task 18 (design §5.2, v8 F4): the refused studio's recovery draft, ConfigStore::migratedDraft(config) under the
+  // The refused studio's recovery draft, ConfigStore::migratedDraft(config) under the
   // mutex: config.v2.json's v2 keys migrated when that backup reads, else the v2 defaults'. Nothing is saved or applied.
   StudioConfig migratedDraft() const;
   BridgeStatus status() const;
@@ -424,7 +424,7 @@ public:
   using Epoch = IoCore::Epoch;   // both 0 while not running; bufferFrames is for the UI and status, not deadlines
   Epoch epoch() const { return io_.epoch(); }
   uint32_t generation() const { return epoch().generation; }
-  // M3: the output client's invalidation token (CoreAudioClient::invalidations()). It moves as the client's teardown
+  // The output client's invalidation token (CoreAudioClient::invalidations()). It moves as the client's teardown
   // begins: on its control queue at a device loss or a sample-rate change, before that teardown blocks in
   // AudioDeviceStop, and long before main's event stops the bridge and moves generation(). The plug-in's Save records
   // it when the panel opens and compares it at its commit point. Any thread.
@@ -432,10 +432,10 @@ public:
   int clockCount() const { return io_.clockCount(); }
   // The renderer's lease and clock revisions of an instance, as the io thread published them after its last drain
   // (0: no grant, no entry). The plug-in's OnIdle holds its settings until the first reports its grant and retries
-  // ClockPorts until the second does (Tasks 13 and 15).
+  // ClockPorts until the second does.
   uint32_t leaseRevision(uint32_t id) const { return io_.leaseRevision(id); }
   uint32_t clockRevision(uint32_t id) const { return io_.clockRevision(id); }
-  // M7 Task 12d: IoCore::clockTally (the host line; one coherent snapshot, bounded).
+  // IoCore::clockTally (the host line; one coherent snapshot, bounded).
   bool clockTally(uint32_t id, ClockTally& out) const { return io_.clockTally(id, out); }
   // The write head, from one read of the client's latest valid snapshot of the current generation: sampleTime is
   // frame 0 of the buffer our IOProc wrote last and frames that buffer's length (the HAL's count), so the next
@@ -464,13 +464,13 @@ public:
   CycleStamp cycleStamp() const noexcept RB_NONBLOCKING;
   std::optional<int64_t> deviceSampleNow() const { return client_.deviceSampleNow(); }   // diagnostics only: lags the write head
 
-  // ---- M7 phase D: Live's timeline (design §8.3) ----
+  // ---- Live's timeline ----
   // Any thread, lock-free (a bounded seqlock read): the newest cycle of Live's device the timing tap published;
   // generation 0 while no tap runs. The plug-in's FrameLock reads it once per block.
   bool liveCycle(LiveCycle& out) const noexcept RB_NONBLOCKING { return liveAnchor_.tryRead(out); }
   // Any thread, lock-free: how the running engine's instances stamp their commands. foreign false: today's path
   // (sample stamps through the cycle identity, Live and the engine on one device); true: host time from Live's
-  // timeline plus deltaNanos (design §8.4's Δ). Published by main before the epoch opens, read by the render thread
+  // timeline plus deltaNanos. Published by main before the epoch opens, read by the render thread
   // after its epoch() load: a value newer than the epoch it read belongs to a newer generation, whose commands the io
   // thread drops anyway.
   struct Timeline { bool foreign; int64_t deltaNanos; };
@@ -488,11 +488,11 @@ public:
   // fakeStart rate); and a timing change (buffer or latency) of Live's device (liveDevice) or of the engine's, as the
   // client's or the tap's Running event reports one.
   void fakeRateAtOpen(double rate);
-  // Task 15b: bufferFrames != 0 first moves that device's buffer to it (another client in this process, or Live on its own
+  // bufferFrames != 0 first moves that device's buffer to it (another client in this process, or Live on its own
   // device), as the event would announce.
   void fakeTimingChanged(bool liveDevice, uint32_t bufferFrames = 0);
-  void fakeTapFailed();   // review round 2: the fake's tap is lost, through the handler a real tap's failure reaches
-  // Gate F fixes (M2, Note 2), tests only: the refused start's listener on Live's device fired (its rate or buffer, as
+  void fakeTapFailed();   // The fake's tap is lost, through the handler a real tap's failure reaches
+  // Tests only: the refused start's listener on Live's device fired (its rate or buffer, as
   // fakeLatency left them), through the handler a real notification reaches with the listener's token. Nothing while no
   // refusal armed one.
   void fakeLiveDeviceChanged();
@@ -515,11 +515,11 @@ public:
   // Review round 2: the latencies a fake device reports once opened (a change between the preliminary alignment and the
   // listeners' installation); the next start recomputes its alignment from them, then keeps them as fakeLatency.
   void fakeLatencyAtOpen(const std::string& uid, const DeviceLatency& d);
-  // Task 15b: likewise for the first `attempts` authoritative reads of the next start (Decision 31's two-attempt loop):
+  // Likewise for the first `attempts` authoritative reads of the next start (the two-attempt loop):
   // each such read finds the device at `d` (another client in this process changed it after the bridge's setting).
   // fakeLatencyAtOpen(uid, d) is fakeLatencyAtOpenFor(uid, d, 1).
   void fakeLatencyAtOpenFor(const std::string& uid, const DeviceLatency& d, int attempts);
-  // Task 15b, tests only: the fake's BufferHal (requestBufferFrames) for a device UID honours a request (the device's
+  // Tests only: the fake's BufferHal (requestBufferFrames) for a device UID honours a request (the device's
   // buffer becomes the size; its range 16-4096) unless a step is made to fail: the range query, the setter, the read-back,
   // or the read-back reporting `reports` instead. None clears it. fakeBufferSets: the setter's calls for that UID so far.
   void fakeBufferFailure(const std::string& uid, FakeBufferStep step, uint32_t reports = 0);
@@ -530,10 +530,10 @@ public:
   // the subscription; 2: between the check and the re-read before the epoch opens); and the watch's installation fails.
   void fakeAggregateChange(const std::string& uid, const AggregateFacts& facts, int afterReads);
   void fakeAggregateWatchFails(bool fails);
-  // Phase D fixes (T14-5), tests only: a notification of the running engine's aggregate watch, through the real handler
+  // Fixes, tests only: a notification of the running engine's aggregate watch, through the real handler
   // (onAggregateEvent, with the watch's current token).
   void fakeAggregateEvent();
-  // Phase D fixes B (Codex fixD #5), tests only: the sub-devices (UIDs) the fake's aggregate watch subscribed to.
+  // Fixes B, tests only: the sub-devices (UIDs) the fake's aggregate watch subscribed to.
   std::vector<std::string> fakeWatchedSubs() const;
 
 private:
@@ -541,41 +541,41 @@ private:
   ~Bridge();   // never runs (shared() leaks the bridge); kept correct for completeness, nothing else uses it
   Bridge(const Bridge&) = delete;
   Bridge& operator=(const Bridge&) = delete;
-  void startLocked(bool retried = false);   // retried: the one retry after the rate moved during the start (review round 1)
+  void startLocked(bool retried = false);   // retried: the one retry after the rate moved during the start
   void stopLocked();
   void cleanupStoppedLocked();              // after the client stopped (or never started): every io-owned object back to main
   void applyReservationsLocked();
-  // M7 (design §6.2): a new table from config_.studio: a new epoch, the registry re-sized and the old claims re-taken
+  // A new table from config_.studio: a new epoch, the registry re-sized and the old claims re-taken
   // by name in instance order (a claim whose name the new studio does not have, or now reserves, is dropped; a
   // reserved one counts as an eviction), then the reservations.
   void rebuildStudioLocked();
   std::string deviceInputNameLocked(int input) const;   // the port the instances' device's input n (1-based) carries; "" none
-  void applyInputTrimsLocked();             // M4: the config's trims for the running device into the io core
+  void applyInputTrimsLocked();             // The config's trims for the running device into the io core
   bool runningLocked() const;               // the client runs, or the fake does
   bool inputsOnLocked() const;              // the running client (or the fake) reads the ES-8 inputs
   void fakeStartLocked(bool retried = false);   // tests: the fake device's start (fakeStart's parameters)
   // Review round 1: "config: <rule>" when the studio's rate rule refuses `rate` on that device, else "".
   std::string rateRuleErrorLocked(const std::string& device, const DeviceInfo& dev, double rate) const;
-  std::vector<int> moduleChannelsLocked(const StudioModule& m) const;   // review round 1: every channel a module writes
+  std::vector<int> moduleChannelsLocked(const StudioModule& m) const;   // Every channel a module writes
   // Review round 1: the output latency the stop's silence wait uses (IoCore::setOutputTiming): the slowest written stream.
   uint32_t flushLatencyLocked(const std::string& device, AudioDeviceID dev, const DeviceTiming& t) const;
-  void tapFailedLocked(ClientState st, const std::string& err);   // review round 2: a lost or failed tap
+  void tapFailedLocked(ClientState st, const std::string& err);   // A lost or failed tap
   DeviceTiming timingLocked() const;        // the client's, or the fake's (frames, rate, no latency)
   uint64_t roundTripFramesLocked() const;
   bool serviceInputReleaseLocked();         // one step of the input release (above); true when nothing is pending
   void dropInputReleaseLocked();            // discard it: the hold is already gone (a stop); the measurement hold goes back
   void onClientEvent(uint32_t token, ClientState st, const std::string& err);   // main thread, posted by onStateChange
-  void onTapEvent(uint32_t token, ClientState st, const std::string& err);      // M7: the timing tap's, likewise
-  void onAggregateEvent(uint32_t token);                                         // M7: an aggregate property changed
-  // M7 (design §8.6): the engine device's aggregate facts against the studio; false with error_ set. Fills the notices.
+  void onTapEvent(uint32_t token, ClientState st, const std::string& err);      // The timing tap's, likewise
+  void onAggregateEvent(uint32_t token);                                         // An aggregate property changed
+  // The engine device's aggregate facts against the studio; false with error_ set. Fills the notices.
   bool checkAggregateLocked(const std::string& device, const std::string& name, const AggregateFacts& facts);
-  // Review round 1 (design §8.6): the facts (HAL, or the fake's), the gate (watch first, then the authoritative read
+  // Review round 1: the facts (HAL, or the fake's), the gate (watch first, then the authoritative read
   // and the check) and the re-read before the epoch opens.
   AggregateFacts readAggregateLocked(const DeviceInfo& dev);
   bool aggregateGateLocked(const std::string& device, const DeviceInfo& dev, AggregateFacts& facts);
   bool revalidateAggregateLocked(const std::string& device, const DeviceInfo& dev, const AggregateFacts& checked);
   static void handleTapEvent(void* ctx);
-  // Gate F fixes (M2, Note 2): a start the alignment refused (alignLocked's budget: Live's block size and rate are its
+  // A start the alignment refused (alignLocked's budget: Live's block size and rate are its
   // inputs) is tried again when Live's device's rate or buffer size changes, once per change, by restartEngineLocked (the
   // restart path, with its record: cause "rate" or "buffer", Live's device, the change), never on the audio thread and
   // never in a loop: a listener on Live's device for those two properties posts to main; the change is judged against the
@@ -593,25 +593,25 @@ private:
   void postLiveRetryLocked(uint32_t token);
   void onLiveRetryEvent(uint32_t token);   // main thread
   static void handleLiveRetryEvent(void* ctx);
-  void onDevicesChanged();                 // main thread: the device list moved (review #3)
+  void onDevicesChanged();                 // main thread: the device list moved
   static void handleDevicesEvent(void* ctx);
   bool readLiveLatencyLocked(const DeviceInfo& live, DeviceLatency& out);   // the HAL's (or the fake's) latencies of Live's device
-  // M7: a CoreAudio device by UID, else (no UID) by the name rule with exactly one match (devices_; with hardware the
+  // A CoreAudio device by UID, else (no UID) by the name rule with exactly one match (devices_; with hardware the
   // list is refreshed once when nothing matches). nullopt when it is not there.
   std::optional<DeviceInfo> findDeviceLocked(const std::string& uid, const std::string& name);
-  // M7: Live's device for this start (design §4.1's rules, a missing UID recorded); false with error_ set.
+  // Live's device for this start (a missing UID recorded); false with error_ set.
   bool resolveLiveLocked(const DeviceInfo& engineDevice, std::optional<DeviceInfo>& live);
-  // M7 phase D (design §8.4): a foreign engine's alignment from both devices' latencies: commonDelay, Δ (deviceTrimMs
+  // A foreign engine's alignment from both devices' latencies: commonDelay, Δ (deviceTrimMs
   // of `device` included), the budget (false with error_ "<name> buffer too large for Live's block") and the residuals.
   bool alignLocked(const std::string& device, const std::string& deviceName, const DeviceLatency& dev, const DeviceLatency& live);
-  // Phase D fixes (T11-4, T13-2, T14-3): one mechanism for every device notification of a running engine. The facts a
+  // Fixes: one mechanism for every device notification of a running engine. The facts a
   // start checked are kept (the alignment's latency pair, the aggregate's facts); a notification re-reads them and
   // restarts the engine only on a difference (unreadable facts count as one: the start then says why).
   bool readLatencyPairLocked(const DeviceInfo& dev, const DeviceInfo& live, DeviceLatency& devLat, DeviceLatency& liveLat);
-  // Task 15c (GD-3): which fact changed (latencyChange), the event's own device compared first (Live's for a tap event);
+  // Which fact changed (latencyChange), the event's own device compared first (Live's for a tap event);
   // `device` names it. An unreadable pair is cause `unreadable` (the caller names it), detail "unreadable".
   FactChange foreignTimingChangedLocked(bool liveFirst, std::string& device);
-  // Task 15b: the buffer size config.json asks for the engine's device id (deviceBufferFrames), if any; and that request
+  // The buffer size config.json asks for the engine's device id (deviceBufferFrames), if any; and that request
   // through the HAL's BufferHal for the device (or the fake's): requestBufferFrames' text, "" when it took.
   std::optional<uint32_t> requestedBufferLocked(const std::string& device) const;
   std::string requestBufferLocked(const DeviceInfo& dev, uint32_t frames);
@@ -621,15 +621,15 @@ private:
   uint32_t fakeBufferLocked(const std::string& uid) const;    // tests: a fake device's buffer: its fakeLatency record's, else
                                                               // the engine's (fakeFrames_) or Live's (liveTiming_)
   void setFakeBufferLocked(const std::string& uid, uint32_t frames);
-  std::string aggregateChangedLocked();   // Task 15c (GD-3): the fact that changed (aggregateChange), "" when none
-  // Task 15c (GD-3): the attempt recorded before a restart (restarts_), then its outcome once its start returned; and the
+  std::string aggregateChangedLocked();   // The fact that changed (aggregateChange), "" when none
+  // The attempt recorded before a restart (restarts_), then its outcome once its start returned; and the
   // restart itself (stop; start while wanted) between the two. The engine device's name for an attempt (the running one,
   // else the studio's).
   uint32_t beginRestartLocked(const std::string& cause, const std::string& device, const std::string& detail);
   void endRestartLocked(uint32_t attempt);
   void restartEngineLocked(const std::string& cause, const std::string& device, const std::string& detail);
   std::string engineDeviceNameLocked() const;
-  SubDeviceIdentities watchedSubsLocked() const;   // phase D fixes B, C: the aggregate watch's (or the fake's) sub-devices
+  SubDeviceIdentities watchedSubsLocked() const;   // The aggregate watch's (or the fake's) sub-devices
   static void handleClientEvent(void* ctx);
 
   mutable std::mutex mutex_;                // registry, config, slot bookkeeping, status fields
@@ -638,9 +638,9 @@ private:
   HardwareLock lock_{HardwareLock::defaultDir()};
   StudioConfig config_;
   PortRegistry registry_;
-  std::shared_ptr<const StudioPortResolver> ports_;   // M7: under mutex_ (rebuildStudioLocked), read by ports()
+  std::shared_ptr<const StudioPortResolver> ports_;   // Under mutex_ (rebuildStudioLocked), read by ports()
   std::atomic<uint32_t> studioEpoch_{0};
-  uint32_t nextInstanceSeq_{1};                       // M7: the process-wide instance sequence (attach), under mutex_
+  uint32_t nextInstanceSeq_{1};                       // The process-wide instance sequence (attach), under mutex_
   CoreAudioClient client_;
   IoCore io_;                               // slots, rings, renderer, anchor, epoch: see io_core.h for its threads
   std::array<bool, kMaxInstances> wantsHardware_{};   // per slot, under mutex_: that slot's instance called requestHardware
@@ -654,11 +654,11 @@ private:
   uint32_t evicted_{0};
   std::optional<Eviction> lastEviction_;
   std::atomic<uint32_t> pushFailures_{0};
-  mutable CutRecord cutRecordSeen_;         // Task 15c: status()'s last good cut record (under mutex_; zeroed at every prepare())
+  mutable CutRecord cutRecordSeen_;         // status()'s last good cut record (under mutex_; zeroed at every prepare())
   bool fakeCutRecordTorn_{false};           // tests: every cut-record read meets a publication (fakeCutRecordReadFails)
-  std::vector<RestartAttempt> restarts_;    // Task 15c (GD-3): the newest kRestartsKept attempts (under mutex_)
+  std::vector<RestartAttempt> restarts_;    // The newest kRestartsKept attempts (under mutex_)
   uint32_t restartSeq_{0};                  // the last attempt's number
-  // M4: the trim run's input hold and its pending release (under mutex_).
+  // The trim run's input hold and its pending release (under mutex_).
   struct InputHold {
     uint32_t instanceId{0};
     uint64_t run{0};
@@ -682,38 +682,38 @@ private:
   bool fakeMode_{false};                    // under mutex_: between fakeStart() and fakeStop(), startLocked() starts the fake
   bool fakeRefuseInputs_{false};            // under mutex_
   bool fakeInputsOn_{false};                // written under both mutexes like fakeRunning_
-  std::string fakeInputSkipped_;            // Task 16: the fake device's plan's first left-out input (status().inputSkipped)
+  std::string fakeInputSkipped_;            // The fake device's plan's first left-out input (status().inputSkipped)
   uint32_t fakeGeneration_{0x40000000};
   uint32_t fakeFrames_{0};
   uint32_t fakeMaxFrames_{0};
   std::array<std::vector<float>, InputBlock::kInputs> fakeIn_;
   double fakeRate_{0.0};
-  double fakeOpenedRate_{0.0};             // review round 1 (fakeRateAtOpen)
-  std::map<std::string, DeviceLatency> fakeLatencies_;   // review round 1 (fakeLatency), by UID
-  // Review round 2 (fakeLatencyAtOpen), by UID; Task 15b: with the authoritative reads it still applies to.
+  double fakeOpenedRate_{0.0};             // (fakeRateAtOpen)
+  std::map<std::string, DeviceLatency> fakeLatencies_;   // (fakeLatency), by UID
+  // Review round 2 (fakeLatencyAtOpen), by UID; with the authoritative reads it still applies to.
   std::map<std::string, std::pair<DeviceLatency, int>> fakeLatencyAtOpen_;
   struct FakeBufferFault {
     FakeBufferStep step{FakeBufferStep::None};
     uint32_t reports{0};
   };
-  std::map<std::string, FakeBufferFault> fakeBufferFaults_;   // Task 15b (fakeBufferFailure), by UID
-  std::map<std::string, int> fakeBufferSets_;                 // Task 15b: the fake setter's calls, by UID
+  std::map<std::string, FakeBufferFault> fakeBufferFaults_;   // By UID
+  std::map<std::string, int> fakeBufferSets_;                 // The fake setter's calls, by UID
   int64_t fakeSample_{0};
   std::vector<std::vector<float>> fakeBuf_;
   std::vector<float*> fakePtrs_;
   std::unique_ptr<InputCapture> capture_;   // created in the constructor (disabled with RACKBRIDGE_NO_DEVICE), never null
   std::optional<CalibrationHold> calibration_;   // under mutex_
-  bool inputsEnabled_{false};               // M4: the enable latch, under mutex_
-  std::string deviceUid_;                   // M4: the running device's UID, under mutex_
-  AudioDeviceID engineDevice_{kAudioObjectUnknown};   // review round 1: the running engine's device (flushLatencyLocked)
+  bool inputsEnabled_{false};               // The enable latch, under mutex_
+  std::string deviceUid_;                   // The running device's UID, under mutex_
+  AudioDeviceID engineDevice_{kAudioObjectUnknown};   // The running engine's device (flushLatencyLocked)
   void* devicesListener_{nullptr};          // the block and its queue (bridge.mm), removed in the destructor
-  // M7 phase D: Live's timeline. The tap writes liveAnchor_ while it runs (main invalidates it when stopped);
+  // Live's timeline. The tap writes liveAnchor_ while it runs (main invalidates it when stopped);
   // foreignDelta_ is kSameDevice unless the running engine is foreign.
   LiveAnchorLock liveAnchor_;
   std::unique_ptr<TimingTap> tap_{std::make_unique<TimingTap>(liveAnchor_)};
   bool tapRunning_{false};                  // under mutex_
   std::atomic<uint32_t> tapToken_{0};       // like startToken_, for the tap's events
-  // Gate F fixes (M2, Note 2): the refused start's retry (armLiveRetryLocked): Live's device and the facts the refusal
+  // The refused start's retry (armLiveRetryLocked): Live's device and the facts the refusal
   // read (under mutex_), the listener's token (moved by every disarm) and its block, queue and device (bridge.mm).
   struct LiveRetry {
     DeviceInfo live;
@@ -734,9 +734,9 @@ private:
   int64_t delta_{0}, commonDelay_{0};       // under mutex_: the running foreign engine's alignment (alignLocked)
   int liveBlocksHeld_{0};
   std::vector<std::string> residuals_;
-  // M7 (design §8.6): the running engine's aggregate notices and the watch that restarts it on a change.
+  // The running engine's aggregate notices and the watch that restarts it on a change.
   std::vector<std::string> deviceNotices_;
-  // Phase D fixes: under mutex_, the running engine's checked facts (cleared by cleanupStoppedLocked).
+  // Fixes: under mutex_, the running engine's checked facts (cleared by cleanupStoppedLocked).
   std::optional<DeviceInfo> engineInfo_, liveInfo_;   // its device and Live's, as the start resolved them
   DeviceLatency alignedDev_, alignedLive_;            // the latency pair alignLocked last accepted
   AggregateFacts checkedAggregate_;                   // the facts checkAggregateLocked last accepted
@@ -745,8 +745,8 @@ private:
   std::atomic<uint32_t> aggregateToken_{0};
   std::map<std::string, AggregateFacts> fakeAggregates_;   // under mutex_ (tests)
   struct FakeAggregateNext { AggregateFacts facts; int reads; };
-  std::map<std::string, FakeAggregateNext> fakeAggregateNext_;   // review round 1 (fakeAggregateChange)
-  bool fakeAggregateWatchFails_{false};                         // review round 1 (fakeAggregateWatchFails)
+  std::map<std::string, FakeAggregateNext> fakeAggregateNext_;   // (fakeAggregateChange)
+  bool fakeAggregateWatchFails_{false};                         // (fakeAggregateWatchFails)
 };
 
 }  // namespace rackbridge::bridge

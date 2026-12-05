@@ -2,7 +2,7 @@ import Foundation
 
 /// A jack page's output trim fit: two DMM readings of one output (at the +T and −T test levels, sent raw, so the current
 /// trim is not in them) give the per-output scale and offset the plug-in applies as `level × scale + offset`
-/// (fractions of 10 V nominal). Design §6 (Task 17b, Codex item 77: per port): `scale = 2T / (V+ − V−)`,
+/// (fractions of 10 V nominal). Per port: `scale = 2T / (V+ − V−)`,
 /// `offset = −(V+ + V−) / 2 × scale / 10`: the offset stays in nominal fractions of 10 V (the renderer applies the trim
 /// before the port's gain, so `offsetText`'s mV at the jack is unchanged). T is `testVolts(voltsFs:)`: 5 V on every
 /// Expert Sleepers port, less on a smaller one. The bounds are `StudioConfig`'s (config.h): a fit outside them is
@@ -40,14 +40,14 @@ enum OutputTrimFit {
   /// "±5 V", "±4.25 V": a test level's range (the stale-reading line).
   static func rangeText(_ volts: Double) -> String { "±" + levelText(abs(volts)).dropFirst() }
 
-  /// Task 17b: the line a row shows while its readings were taken at another level than the row's test level `testVolts`:
+  /// The line a row shows while its readings were taken at another level than the row's test level `testVolts`:
   /// "Read at ±5 V; this output now tests at ±4.25 V: test and read again"; nil while they agree or nothing was read.
   static func staleLine(_ reading: OutputTrimReadings.Pair, testVolts: Double) -> String? {
     guard reading.level != testVolts, !reading.vPlus.isEmpty || !reading.vMinus.isEmpty else { return nil }
     return "Read at \(rangeText(reading.level)); this output now tests at \(rangeText(testVolts)): test and read again"
   }
 
-  /// Task 17b (Codex item 83): a pending fit applies only at the level it was made at, which is the row's test level
+  /// A pending fit applies only at the level it was made at, which is the row's test level
   /// now and the level the readings were taken at.
   static func applicable(fitLevel: Double?, testVolts: Double, readingLevel: Double) -> Bool {
     guard let f = fitLevel else { return false }
@@ -83,7 +83,7 @@ enum OutputTrimFit {
   }
 }
 
-/// Task 17b: the output trim rows (a jack's page, one at a time): every level and Cv12 output of the instance's device (table order),
+/// The output trim rows (a jack's page, one at a time): every level and Cv12 output of the instance's device (table order),
 /// in sections by module.
 struct OutputTrimTarget: Equatable, Identifiable {
   /// The port by name ("es3.out2").
@@ -103,7 +103,7 @@ struct OutputTrimTarget: Equatable, Identifiable {
       rows.append((p, OutputTrimTarget(port: p.name, title: PortTable.title(p, note: nil),
                                        testVolts: OutputTrimFit.testVolts(voltsFs: p.voltsFs), reserved: PortTable.reserved(p.name, in: s.studio.ports))))
     }
-    // T17b-3: by module id (two ESX-8CVs with one label stay apart).
+    // By module id (two ESX-8CVs with one label stay apart).
     return PortTable.sections(rows) { r in (r.port.module, PortTable.moduleLabel(r.port)) }.map { ($0.module, $0.rows.map(\.target)) }
   }
 

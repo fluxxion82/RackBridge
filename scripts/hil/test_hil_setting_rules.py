@@ -139,7 +139,7 @@ class CheckTrim(unittest.TestCase):
             self.assertEqual([c['name'] for c in cases], ['probe', 'transfer', 'check-trim'])
             for c in cases:
                 cfg = hil_host.effective_config(owner, c['config'])
-                # M7 Task 22: the owner's trims by name, untouched; output 7 releases the ES-5 module (its data pair).
+                # The owner's trims by name, untouched; output 7 releases the ES-5 module (its data pair).
                 self.assertEqual(cfg['outputTrims'], OWNER_TRIMS)
                 self.assertEqual([m['id'] for m in cfg['modules']], ['es8'] if output == 7 else ['es8', 'es5'])
             case = cases[-1]

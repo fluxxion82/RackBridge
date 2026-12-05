@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M4's pure editor logic (UI/Core/RouteModels.swift) against the plug-in's rules.
+/// The pure editor logic (UI/Core/RouteModels.swift) against the plug-in's rules.
 final class RouteModelsTests: XCTestCase {
   private func route(_ id: Int, _ dest: String, _ index: Int, source: String = "es8.in1", mode: String = "calibrated",
                      on: Bool = true) -> RouteSettings {
@@ -49,8 +49,8 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(RouteText.source("es8.in1", studio), "ES-9 in 11 (ES-9 13)")
     XCTAssertEqual(RouteText.source("es8.in5", studio), "es8.in5 (not mapped)", "no such input on the device")
     studio.studio.unresolved["es9.in3"] = "not in this studio"
-    XCTAssertEqual(RouteText.source("es9.in3", studio), "es9.in3 (not in this setup)", "Task 17b: the studio's reason")
-    // T17b-4: a long CoreAudio name is shortened in the middle so the title stays within RouteText.sourceTitleLimit
+    XCTAssertEqual(RouteText.source("es9.in3", studio), "es9.in3 (not in this setup)", "the studio's reason")
+    // A long CoreAudio name is shortened in the middle so the title stays within RouteText.sourceTitleLimit
     // characters; with no room left it reads the channel alone.
     studio.studio.devices[0].name = "Expert Sleepers ES-8 USB Audio Dev"
     XCTAssertEqual(RouteText.source("es8.in1", studio), "ES-9 in 11 (Expert Sle\u{2026}Audio Dev 13)")
@@ -63,7 +63,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(RouteText.destination(dest: "mixer", index: 2), "Out 2")
   }
 
-  /// Gate F fixes (M2, Note 3): the Inputs footer's channels are the instance device's input ports'; on a device that is
+  /// The Inputs footer's channels are the instance device's input ports'; on a device that is
   /// not Live's it says so and names RackBridge Input.
   func testInputsHintFollowsTheStudiosInputsAndLivesDevice() throws {
     var s = voice()   // the migrated studio: the Clarett, Live's device unset (the same device), inputs 13-16
@@ -81,7 +81,7 @@ final class RouteModelsTests: XCTestCase {
     let a = try Fixture.snapshot(Fixture.studioA)
     XCTAssertEqual(RouteText.inputsHint(a),
                    "These inputs are ES-8 channels 1-4, not on Live's device: a Live audio track cannot hear them. RackBridge Input reads them directly (CV and gates; 0 V in a bounce).")
-    var same = a   // M2's case before step 8: Live's device recorded as the ES-8 itself
+    var same = a   // The earlier case: Live's device recorded as the ES-8 itself
     same.liveDevice = LiveDeviceRef(uid: "ES8-UID", name: "ES-8", channel: 1)
     XCTAssertEqual(RouteText.inputsHint(same),
                    "To hear or map an input in Live: audio track, input 1-4 (enable them as mono inputs in Live's Input Config)")
@@ -115,7 +115,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(RouteText.destinations(s).map(\.id), (1...8).map { "cvLevel.\($0)" })
     s.instance.role = "mixer"
     s.instance.mixer.outputs = [2, 6]
-    XCTAssertEqual(RouteText.destinations(s).map(\.title), ["ES-8 out 2", "ES-8 out 6"], "Task 17b: a slot by its port")
+    XCTAssertEqual(RouteText.destinations(s).map(\.title), ["ES-8 out 2", "ES-8 out 6"], "a slot by its port")
     XCTAssertEqual(RouteText.destinations(s).map(\.id), ["mixer.2", "mixer.6"])
     s.instance.mixer.outputPorts[1] = "es8.out5"   // slot 2 holds another port: the slot (the routes' index) stays 2
     XCTAssertEqual(RouteText.destinations(s).first, RouteDestination(dest: "mixer", index: 2), "equal by dest and index")
@@ -143,12 +143,12 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertTrue(m.canAdd)
     XCTAssertEqual(m.sources.map(\.id), ["es8.in1", "es8.in2", "es8.in3", "es8.in4", "lfo1", "lfo2", "env1", "env2"])
     XCTAssertEqual(ModSection.newRoute(s, source: "es8.in1"), RouteFields(source: "es8.in1", dest: "pitch", index: 0))
-    XCTAssertNil(ModSection.newRoute(s, source: "es8.in4"), "Task 17b: an input the table cannot deliver is not offered")
+    XCTAssertNil(ModSection.newRoute(s, source: "es8.in4"), "an input the table cannot deliver is not offered")
     XCTAssertNil(ModSection.newRoute(s, source: "es9.in3"), "not an input of the device")
     s.instance.voice.routes = (1...8).map { route($0, "pitch", 0) }
     m = ModSection(s)
     XCTAssertFalse(m.canAdd)
-    XCTAssertNil(m.addCaption, "M6: the count says it")
+    XCTAssertNil(m.addCaption, "the count says it")
     XCTAssertEqual(m.countText, "8 of 8")
     s.instance.role = "cv"
     s.instance.cv.slots[3].port = "es8.out4"
@@ -161,7 +161,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(ModSection(s).addCaption, "no instance slot")
   }
 
-  /// M6 (design §8, review A2, A4, A8): depth in the destination's unit, the source's summary, Add route's menu of
+  /// Depth in the destination's unit, the source's summary, Add route's menu of
   /// sources, the count, the section's name.
   func testDepthInTheDestinationsUnitAndTheSourcesSummary() throws {
     let s = try Fixture.snapshot(Fixture.modulators)   // Voice; LFO 1 bipolar triangle, LFO 2 unipolar smooth random
@@ -172,7 +172,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(fine.depth(amount: 0.25), 125)
     XCTAssertEqual(fine.format.text(125), "±125 ct")
     XCTAssertEqual(fine.format.text(-125), "∓125 ct", "a bipolar source inverted")
-    // Round 3 (planner direction 1, fable round 1 #1): the knob spans a musical range per unit; the type-in reaches the
+    // Round 3 (planner direction 1): the knob spans a musical range per unit; the type-in reaches the
     // amount's clamp (±2), past the ring (drawn pinned, read true).
     XCTAssertEqual(fine.typedLimit, 1000)
     XCTAssertEqual(fine.knobLimit, 200)
@@ -183,7 +183,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(m.rows[1].depth.format.text(m.rows[1].depth.depth(amount: 0.02)), "+2.40 st", "unipolar LFO 2 onto pitch")
     XCTAssertEqual(m.rows[3].depth.format.text(m.rows[3].depth.depth(amount: -0.5)), "−5.00 V", "Env 2 onto Aux")
     XCTAssertEqual(m.rows[4].depth.depth(amount: 1), 120, "an input: 10 V × 12 st")
-    // Design §8.2's example: LFO 1 bipolar onto calibrated pitch at amount 0.02 is ±1.20 st, and back.
+    // Example: LFO 1 bipolar onto calibrated pitch at amount 0.02 is ±1.20 st, and back.
     let vibrato = RouteDepth(dest: "pitch", mode: "calibrated", source: "lfo1", s)
     XCTAssertEqual(vibrato.depth(amount: 0.02), 1.2, accuracy: 1e-12)
     XCTAssertEqual(vibrato.format.text(1.2), "±1.20 st")
@@ -203,8 +203,8 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(vibrato.scale.dragged(from: 0, dy: travel(1.2), fine: false), 1.2, accuracy: 0.011)
     XCTAssertEqual(vibrato.scale.position(24), 1, accuracy: 1e-12)
     XCTAssertEqual(vibrato.scale.value(atPosition: 0.25), -3, accuracy: 1e-9, "cubic: a quarter of the travel is 1/8 of the range")
-    XCTAssertEqual(vibrato.format.text(12.34), "±12.3 st", "one decimal from 10 (fable round 1 #14)")
-    // Round 4 (Codex plan round 3 #3): a saved or typed depth past the ring (an M5 route at amount 1 is ±60 st) steps from
+    XCTAssertEqual(vibrato.format.text(12.34), "±12.3 st", "one decimal from 10")
+    // Round 4: a saved or typed depth past the ring (an earlier route at amount 1 is ±60 st) steps from
     // itself, in its own direction, a hundredth of the ring's span, within the type-in's limit; never back to the ring.
     let sc = vibrato.scale
     XCTAssertEqual(sc.stepped(60, by: 1), 60.48, "↑ adds")
@@ -217,14 +217,14 @@ final class RouteModelsTests: XCTestCase {
     var wheel = ScrollTravel()
     XCTAssertEqual(wheel.scroll(-60, lines: -1, fine: false, scale: sc), -60.48)
     XCTAssertEqual(sc.stepped(10, by: 1), sc.rounded(sc.value(atPosition: sc.position(10) + 0.01, detent: false)), "inside: as before")
-    // Round 5 (fable round 2 #4): a drag from past the ring continues from the value (the ring's span per travel), then on
+    // Round 5: a drag from past the ring continues from the value (the ring's span per travel), then on
     // the ring's taper once inside it; it never jumps to the ring's end.
     XCTAssertEqual(sc.dragged(from: 60, dy: -10, fine: false), 57.6, accuracy: 1e-9, "not 24")
     XCTAssertEqual(sc.dragged(from: 60, dy: 10, fine: false), 62.4, accuracy: 1e-9)
     XCTAssertEqual(sc.dragged(from: -60, dy: 10, fine: true), -59.76, accuracy: 1e-9)
     XCTAssertEqual(sc.dragged(from: 30, dy: -35, fine: false), 17.5, accuracy: 0.011, "25 pt to the ring's end, then 10 on its taper")
     XCTAssertEqual(sc.dragged(from: 119, dy: 100, fine: false), 120, "the type-in's limit")
-    // Codex plan round 4 #1: past the ring, small outward wheel deltas add up too (0.1 fine lines: 0.0048 st each), and
+    // Past the ring, small outward wheel deltas add up too (0.1 fine lines: 0.0048 st each), and
     // only the type-in's limit drops the travel.
     let outward = { (from: Double, lines: Double) -> [Double?] in
       var t = ScrollTravel()
@@ -254,7 +254,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(level.knobLimit, 100)
     XCTAssertEqual(level.format.text(level.depth(amount: 0.5)), "+50.0 %")
     XCTAssertEqual(level.resolution, 0.1)
-    // The summaries (design §8.3) and the row the source is.
+    // The summaries and the row the source is.
     XCTAssertEqual(m.rows[0].sourceSummary, "LFO 1 · Triangle 1/8.")
     XCTAssertEqual(m.rows[0].sourceRow, "lfo1")
     XCTAssertEqual(m.rows[2].sourceSummary, "Env 1 · Gate")
@@ -264,7 +264,7 @@ final class RouteModelsTests: XCTestCase {
     t.inputs.ports[0].meter.delivered = true
     t.inputs.ports[0].meter.volts = 1.25
     t.inputs.ports[1].meter.delivered = false
-    // Task 17b: an input by its port's label (was "In 1").
+    // An input by its port's label (was "In 1").
     XCTAssertEqual(RouteText.sourceSummary("es8.in1", t), "ES-8 in 1 · +1.25 V")
     XCTAssertEqual(RouteText.sourceSummary("es8.in2", t), "ES-8 in 2 · not read")
     XCTAssertEqual(RouteText.sourceSummary("es9.in3", t), "es9.in3 · not read", "a name the studio does not know")
@@ -286,7 +286,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(MixerModel.outputs(mixer)[0].countText, "3 of 4")
   }
 
-  /// M6 fix A carry-forward: a drag that starts past the ring (a depth of 30 st on the ±24 st ring) and switches fine
+  /// A drag that starts past the ring (a depth of 30 st on the ±24 st ring) and switches fine
   /// mode midway stays continuous: `KnobDrag` rebases at the value reached, which `dragged(from:)` takes past the ring.
   func testFineSwitchWhileDraggingPastTheRingKeepsTheValue() throws {
     let s = try Fixture.snapshot(Fixture.modulators)
@@ -301,7 +301,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(d.moved(dy: -40, fine: true, scale: sc), inside, "a switch inside the ring keeps the value too")
   }
 
-  /// M6 (design §11, review B1): the outputs' volts beside the ports a page owns.
+  /// The outputs' volts beside the ports a page owns.
   func testTheOutputsVoltsBesideTheirPorts() throws {
     let s = try Fixture.snapshot(Fixture.modulators)   // outputVolts 0.5, -1.25, 3, 4.625, 0, 2.5, null, 0
     XCTAssertEqual(OutputVolts.text(port: "es8.out1", s), "+0.50 V")
@@ -311,7 +311,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertNil(OutputVolts.text(port: nil, s))
     XCTAssertNil(OutputVolts.text(port: "es8.out9", s))
     XCTAssertEqual(OutputVolts.voiceLine(1, s), "pitch +0.50 V · aux +3.00 V")
-    XCTAssertEqual(OutputVolts.voiceLine(2, s), "pitch -1.25 V", "fix E: aux 2's claim was refused (out 4 is Drums'): no reading")
+    XCTAssertEqual(OutputVolts.voiceLine(2, s), "pitch -1.25 V", "aux 2's claim was refused (out 4 is Drums'): no reading")
     XCTAssertNil(OutputVolts.voiceLine(3, s), "no ports")
     XCTAssertNil(OutputVolts.text(port: "es8.out4", signal: Signal.aux(2), s))
     XCTAssertEqual(OutputVolts.text(port: "es8.out4", signal: Signal.aux(1), s), "+4.63 V")
@@ -343,7 +343,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertNil(ModSection(s).inputsLine, "no route on: nothing to say")
   }
 
-  // MARK: - M5
+  // MARK: - Generator sources
 
   func testGeneratorSourcesAndTheAuxDestination() {
     var s = voice(voices: 2)
@@ -411,7 +411,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(ModSection.disabledSources(s), [], "a Voice has gates")
   }
 
-  /// Fix H2 (E8): a route row's source menu is Add route's (generators first, with their summaries, the same greying),
+  /// A route row's source menu is Add route's (generators first, with their summaries, the same greying),
   /// with the row's own source enabled.
   func testARouteRowsSourceMenuIsAddRoutesWithItsCurrentSourceEnabled() throws {
     var s = try Fixture.snapshot(Fixture.modulators)
@@ -431,13 +431,13 @@ final class RouteModelsTests: XCTestCase {
       XCTAssertEqual(onEnv1.filter { !$0.enabled }.count, 0, role)
     }
     XCTAssertTrue(ModSection.addSources(s)[0].choice.title.hasPrefix("LFO 1 · "), "with its summary")
-    // Task 17b: a current source the menu lacks is appended (shown, with the studio's reason).
+    // A current source the menu lacks is appended (shown, with the studio's reason).
     s.studio.unresolved["es9.in3"] = "not in this studio"
     XCTAssertEqual(ModSection.rowSources(ModSection.addSources(s), current: "es9.in3", s).last?.choice.title,
                    "es9.in3 — not in this setup")
   }
 
-  /// Tasks 11-12 review nit 3: a Gate envelope routed onto a voice without a gate port reads 0 V there.
+  /// A Gate envelope routed onto a voice without a gate port reads 0 V there.
   func testAGateEnvelopeOntoAVoiceWithoutAGatePort() {
     var s = voice()
     s.instance.voice.slots[0].gatePort = "es8.out2"
@@ -461,20 +461,20 @@ final class RouteModelsTests: XCTestCase {
     s.portErrors["mix7"] = "ES-5 data"
     s.mod.outputClips = ["es8.out2"]
     let rows = MixerModel.outputs(s)
-    XCTAssertEqual(rows.map(\.slot), [2, 7], "Task 17b: the slots that hold a port")
+    XCTAssertEqual(rows.map(\.slot), [2, 7], "the slots that hold a port")
     XCTAssertEqual(rows[0].title, "ES-8 out 2 · ±10 V")
     XCTAssertTrue(rows[0].clip)
     XCTAssertEqual(rows[0].routes.count, 4)
     XCTAssertFalse(rows[0].canAdd, "four per output")
-    XCTAssertNil(rows[1].caption, "M6: the error says it once")
+    XCTAssertNil(rows[1].caption, "the error says it once")
     XCTAssertNotNil(rows[1].error)
     s.portErrors = [:]
     XCTAssertEqual(MixerModel.outputs(s)[1].caption, "ES-8 out 7 carries the ES-5's data.", "no error: the caption")
     s.mod.outputVolts["es8.out2"] = 2.375
-    XCTAssertEqual(MixerModel.outputs(s)[0].volts, "+2.38 V", "M6: what a held output carries")
+    XCTAssertEqual(MixerModel.outputs(s)[0].volts, "+2.38 V", "what a held output carries")
   }
 
-  /// Task 17b: Mixer slots: up to eight, "Add output" offers the instance device's free level ports, removing a slot keeps
+  /// Mixer slots: up to eight, "Add output" offers the instance device's free level ports, removing a slot keeps
   /// the other slots' routes.
   func testMixerSlots() throws {
     var s = try Fixture.snapshot(Fixture.studioA)   // topology A: the ES-8, ES-3 and ES-5 on dev1, the MOTU on dev2
@@ -528,7 +528,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertTrue(MixerModel.outputs(s)[0].canAdd)
   }
 
-  /// Fix H1 (E17 step 4a): the count and Add route only beside an output the Mixer holds without an error.
+  /// The count and Add route only beside an output the Mixer holds without an error.
   func testMixerRouteControlsOnlyBesideAnUnrefusedClaim() {
     var s = Snapshot()
     s.instanceId = 2
@@ -576,7 +576,7 @@ final class RouteModelsTests: XCTestCase {
     off.inputs.allowed = false
     XCTAssertFalse(InputsModel(off).turnOn)
     XCTAssertEqual(InputsModel(off).lines.first?.text, "The inputs are switched off: no route reads them.")
-    // Requested but not active (Codex round 1 #8): the reason and Retry, one restart per press; once read, neither.
+    // Requested but not active: the reason and Retry, one restart per press; once read, neither.
     var failed = try Fixture.snapshot(Fixture.running)
     failed.inputs.enabled = true
     failed.inputs.on = false
@@ -613,7 +613,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertFalse(InputsModel(s).retry)
   }
 
-  /// Gate F #10: an input's meter and its untrimmed caption follow the port's own volts at full scale (a generic 5 V
+  /// An input's meter and its untrimmed caption follow the port's own volts at full scale (a generic 5 V
   /// input at full scale fills the meter and says 5 V), not the ES-8's 10 V.
   func testInputMetersAndCaptionsUseThePortsVolts() throws {
     var s = try Fixture.snapshot(Fixture.running)
@@ -662,7 +662,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertTrue(t.startEnabled)
     XCTAssertEqual(t.patchLine,
                    "Patch ES-8 out 2 (trimmed with the DMM) into ES-8 in 1 (Clarett 13), loaded exactly as when it was trimmed.")
-    XCTAssertEqual(TrimPanelModel(s).reference, "es8.out2", "Task 17b: by default the first DMM-trimmed output")
+    XCTAssertEqual(TrimPanelModel(s).reference, "es8.out2", "by default the first DMM-trimmed output")
     XCTAssertEqual(TrimPanelModel(s).input, "es8.in1")
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out4"),
                    "ES-8 out 4 has no DMM trim yet. Trim it first on its jack page, under Test level and output trim.")
@@ -705,8 +705,8 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "no instance slot")
   }
 
-  /// Task 17b (Task 17a's trimPortFacts): an AC-coupled input is refused first, and an input past the trimmer's four by
-  /// its position in `inputs.ports` (T16-3: the device-local index, never an ES-8 number).
+  /// An AC-coupled input is refused first, and an input past the trimmer's four by
+  /// its position in `inputs.ports` (the device-local index, never an ES-8 number).
   func testTrimPanelInputsByPort() {
     var s = voice()
     s.inputs.enabled = true
@@ -734,7 +734,7 @@ final class RouteModelsTests: XCTestCase {
                    [.send(.startInputTrim(inputPort: "es8.in3", referencePort: "es8.out2"))])
   }
 
-  /// T17a-2 (route_commands.h trimPortFacts' referenceWhy): the reference resolves on the instance's device and carries
+  /// The reference resolves on the instance's device and carries
   /// a level, whatever trim entry it has; the plug-in's texts.
   func testTrimPanelReferenceMustResolve() {
     var s = voice()
@@ -782,7 +782,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(text("referenceLost"), "ES-8 out 2 could not be held for the run.")
     XCTAssertEqual(text("saveFailed", detail: "could not save config.json"),
                    "Measured, but not saved: could not save config.json; it applies until Live quits.")
-    // Gate F #4: the file system refused the save: nothing was stored or applied.
+    // The file system refused the save: nothing was stored or applied.
     XCTAssertEqual(text("saveFailed", detail: "could not save config.json: nothing changed"),
                    "Measured, but not saved: could not save config.json: nothing changed.")
     XCTAssertEqual(text("cancelled"), "Cancelled; nothing stored.")

@@ -35,7 +35,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertEqual(m.stage, .idle)
     XCTAssertEqual(m.title, "Calibrate voice 1 (ES-8 out 1)")
     XCTAssertEqual(m.patchHint, "ES-8 out 1 → oscillator 1 V/oct; oscillator out → ES-8 in 1, or any input")
-    // v9.12: the channels the studio's inputs map first ("Studio inputs": the migrated studio's ES-8 over ADAT, ins 13-16,
+    // The channels the studio's inputs map first ("Studio inputs": the migrated studio's ES-8 over ADAT, ins 13-16,
     // its device recorded without a UID and found by the name rule), then every other channel as before.
     XCTAssertEqual(m.studioChoices.map(\.title), (1...4).map { "ES-8 in \($0) · Clarett 8Pre › ADAT \($0)" })
     XCTAssertEqual(m.otherChoices.map(\.title), ["ES-8 › In 1", "ES-8 › In 2", "ES-8 › In 3", "ES-8 › In 4"]
@@ -46,7 +46,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertEqual(m.choices[0].input, ListenInput(uid: "clarett", channel: 13), "ES-8 in 1 over ADAT")
     XCTAssertEqual(m.choices[0].input.port, "es8.in1")
     XCTAssertEqual(m.defaultInput, ListenInput(uid: "clarett", channel: 1),
-                   "the output device's first input (Input 1: the checklist picks ADAT 1)")
+                   "the output device's first input (Input 1)")
     XCTAssertEqual(CalibrationPanelModel(snapshot: snapshot(), lastUsed: ListenInput(uid: "es8", channel: 2),
                                          silentFor: 0).defaultInput,
                    ListenInput(uid: "es8", channel: 2), "the last used input wins")
@@ -90,7 +90,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     let clip = CalibrationPanelModel(snapshot: snapshot(phase: .listen, listen: listening("clipping")), lastUsed: nil,
                                      silentFor: 0)
     XCTAssertEqual(clip.listenLine, PanelLine(text: "clipping, lower the level or input gain", tone: .warning))
-    XCTAssertTrue(clip.canStart, "design §8: a clipping sweep is allowed and flagged")
+    XCTAssertTrue(clip.canStart, "a clipping sweep is allowed and flagged")
 
     let unsteady = CalibrationPanelModel(snapshot: snapshot(phase: .listen, listen: listening("unsteady")),
                                          lastUsed: nil, silentFor: 0)
@@ -243,7 +243,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     let sweep = SweepStatus(step: 37, of: 131, volts: 0.25, hz: 329.6, points: [], drift: 0)
     let sweeping = model(snapshot(phase: .fine, listen: listening("steady"), sweep: sweep))
     XCTAssertFalse(sweeping.showsListen)
-    XCTAssertEqual(sweeping.listenSummary, "Listening on ES-8 in 1 · Clarett 8Pre › ADAT 1", "v9.12: by its studio port")
+    XCTAssertEqual(sweeping.listenSummary, "Listening on ES-8 in 1 · Clarett 8Pre › ADAT 1", "by its studio port")
     let result = model(snapshot(phase: .result, result: CalibrationResultStatus()))
     XCTAssertFalse(result.showsListen)
     XCTAssertNil(result.listenSummary, "nothing listened")
@@ -418,7 +418,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertNil(CurveScale.sweepVolts(lo: "8", hi: "7.5", points: one))
   }
 
-  /// Gate F #11: a voice whose pitch is on an ESX-8CV output (12-bit, Cv12) cannot be calibrated: the button is off with
+  /// A voice whose pitch is on an ESX-8CV output (12-bit, Cv12) cannot be calibrated: the button is off with
   /// the engine's own reason (openRefusal), before the user clicks.
   func testCalibrateIsOffWithTheReasonForATwelveBitPitchPort() {
     var s = snapshot()
@@ -507,7 +507,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertNil(memory.load())
   }
 
-  // MARK: - v9.12 (the owner's scenario of 2026-11-10): the "Listen on" picker marks the studio's module inputs
+  // MARK: - The "Listen on" picker marks the studio's module inputs
 
   /// Topology A: the ES-8 on USB (its own device, recorded by UID), ES-8 ins 1-4 on its channels 1-4.
   private func topologyA(_ s: Snapshot) -> Snapshot {
@@ -563,7 +563,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertEqual(ListenInput(uid: "es8", channel: 1, port: "es8.in1").id, "es8#1")
   }
 
-  /// Codex item 76: the "Listen on" picker is not a port picker: an AC-coupled input (it hears a VCO's audio, which AC
+  /// The "Listen on" picker is not a port picker: an AC-coupled input (it hears a VCO's audio, which AC
   /// coupling passes) stays listed and selectable; `listenRefusal` never reads the studio.
   func testAnAcCoupledInputStaysAListenChoice() {
     var s = snapshot()
@@ -583,7 +583,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertTrue(onDevice.listenEnabled(for: onDevice.studioChoices.first?.input))
   }
 
-  /// Task 17b (Task 17a's sidecar): the table measured on the voice's pitch port at other volts than the port's now.
+  /// The table measured on the voice's pitch port at other volts than the port's now.
   func testTheTablesVoltsAgainstThePorts() {
     var s = snapshot()
     s.studio.ports.append(StudioPort(name: "generic.out1", label: "MOTU out 1", kind: "level", module: "generic", device: "dev1",

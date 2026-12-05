@@ -1,4 +1,4 @@
-// M7 phase D (design §8.3): the Live anchor's publication.
+// The Live anchor's publication.
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/live_anchor.h"
 #include "rackbridge/bridge/timing_publication.h"
@@ -42,7 +42,7 @@ TEST_CASE("live anchor: a write is read whole; invalidate keeps the record with 
   CHECK(out.outputSample == 1000 + 7 * 256);
 }
 
-TEST_CASE("live anchor (v9): the tap publishes the filtered timeline, nothing before it is ready, and restarts per generation") {
+TEST_CASE("live anchor: the tap publishes the filtered timeline, nothing before it is ready, and restarts per generation") {
   // Live's device at 48 kHz, 256-frame cycles of 5'333'333 ns (one host nanosecond per 3 cycles short of exact: a
   // 62.5 ppb slope), output 4 ms after the cycle's start; cycles 300-331 are a late anchor period (+2 ms).
   LiveAnchorLock lock;
@@ -99,10 +99,10 @@ TEST_CASE("live anchor (v9): the tap publishes the filtered timeline, nothing be
   CHECK(pub.outliers() == 32);   // cumulative over the tap's life
 }
 
-TEST_CASE("live anchor (v9.1): a tap started inside a late anchor period of up to 32768 frames publishes only the line") {
-  // Codex round 1 on v9: the stamps 2 ms late from the tap's first cycle on, the HAL scalar with the jump, for one anchor
+TEST_CASE("live anchor: a tap started inside a late anchor period of up to 32768 frames publishes only the line") {
+  // The stamps 2 ms late from the tap's first cycle on, the HAL scalar with the jump, for one anchor
   // period of 8192, 16384 or 32768 frames (743 ms at 44.1 kHz). Nothing is published before ready, and every published
-  // record, the first included, is within 60 us of the line. Codex on 7c036f0 #2: the fast-down at the step back
+  // record, the first included, is within 60 us of the line. The fast-down at the step back
   // restarts the start-up, and ready waits for it: 1 s of cycles after the fast-down (before: 1 s after the start).
   for (const uint32_t rate : {44100u, 48000u}) {
     for (const int64_t periodFrames : {8192, 16384, 32768}) {
@@ -141,7 +141,7 @@ TEST_CASE("live anchor (v9.1): a tap started inside a late anchor period of up t
   }
 }
 
-TEST_CASE("live anchor (v9.1): FrameLock and stampAtHost on a tap started inside a late anchor period stamp on the line") {
+TEST_CASE("live anchor: FrameLock and stampAtHost on a tap started inside a late anchor period stamp on the line") {
   // The tap's records feed an instance's FrameLock (one 256-frame Live block per cycle, rendered 100 us into it, after
   // the tap's publication) and every locked block's command is stamped with stampAtHost (Δ 0): the due host time of the
   // block's first frame. Nothing locks before the tap's filter is ready; every stamp is within 60 us of the line.
@@ -186,9 +186,9 @@ TEST_CASE("live anchor (v9.1): FrameLock and stampAtHost on a tap started inside
   }
 }
 
-TEST_CASE("live anchor (v9.2): the tap publishes only once the engine's own timeline is ready too") {
+TEST_CASE("live anchor: the tap publishes only once the engine's own timeline is ready too") {
   // Bridge wires the tap to IoCore::timelineReadyFlag(): a foreign engine's DueHost stamps never meet a device filter
-  // still in its first second (Decision 31 starts the tap before the engine).
+  // still in its first second (the tap starts before the engine).
   LiveAnchorLock lock;
   TapPublisher pub(lock);
   std::atomic<bool> engineReady{false};
@@ -242,7 +242,7 @@ TEST_CASE("live anchor: a reader racing the writer never sees a torn record") {
   CHECK(reads.load() >= 100);
 }
 
-TEST_CASE("review round 3: a timing snapshot is accepted only from a completed publication") {
+TEST_CASE("a timing snapshot is accepted only from a completed publication") {
   TimingPublication p;
   DeviceTiming t0;
   t0.bufferFrames = 128;
@@ -269,7 +269,7 @@ TEST_CASE("review round 3: a timing snapshot is accepted only from a completed p
   CHECK(got.bufferFrames == 512);
 }
 
-TEST_CASE("review round 4: a change before the listeners are installed is published by the start's re-read") {
+TEST_CASE("a change before the listeners are installed is published by the start's re-read") {
   // The client's sequence: step 4 reads 128 frames and sets it; the device moves to 256 before step 8 installs the
   // listeners (no notification ever comes); step 8's re-read publishes 256 as a completed publication.
   TimingPublication p;
@@ -295,7 +295,7 @@ TEST_CASE("review round 4: a change before the listeners are installed is publis
   CHECK(now.bufferFrames == 256);
 }
 
-TEST_CASE("phase D fixes (Codex gate D1 #1): a tap cycle without timestamps inside a late period keeps the published line") {
+TEST_CASE("a tap cycle without timestamps inside a late period keeps the published line") {
   // Live's device at 48 kHz / 256 frames, ready after 1 s; cycles 300-331 a +2 ms late anchor period, cycle 310's stamps
   // synthesised. The samples stay continuous, so cycle 311 is clamped like the late cycles before it: every record stays
   // within 50 us of the line (before the fix it re-anchored onto the late stamp: 2 ms).

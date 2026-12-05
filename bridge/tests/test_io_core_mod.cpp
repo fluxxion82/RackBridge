@@ -1,4 +1,4 @@
-// M5: the io core hands every instance's Transports to its route generators, not only a clock's (design §6).
+// The io core hands every instance's Transports to its route generators, not only a clock's.
 #include <atomic>
 #include <cmath>
 #include <limits>
@@ -30,7 +30,7 @@ RouteBank gridMixer() {
 }
 }  // namespace
 
-TEST_CASE("io core (M5): an instance without a clock entry keeps its transport for its generators") {
+TEST_CASE("io core: an instance without a clock entry keeps its transport for its generators") {
   Rig r;
   const uint32_t a = r.io->allocate();
   REQUIRE(r.io->publishRoutes(a, gridMixer()) == RoutePublish::Pushed);
@@ -57,7 +57,7 @@ TEST_CASE("io core (M5): an instance without a clock entry keeps its transport f
   CHECK(r.io->counters().lateAnchors == 0);
 }
 
-TEST_CASE("io core (M5): the generators' volts after each cycle, for the editor; none without a bank or after a start") {
+TEST_CASE("io core: the generators' volts after each cycle, for the editor; none without a bank or after a start") {
   Rig r;
   const uint32_t a = r.io->allocate();
   std::array<float, kLfos + kEnvelopes> v{};
@@ -77,7 +77,7 @@ TEST_CASE("io core (M5): the generators' volts after each cycle, for the editor;
   CHECK_FALSE(r.io->modulatorVolts(a, v));
 }
 
-TEST_CASE("io core (M6): the editor's frame: phases and stages with the volts; the outputs' volts with the meters") {
+TEST_CASE("io core: the editor's frame: phases and stages with the volts; the outputs' volts with the meters") {
   Rig r;
   InputsSnapshot in;
   REQUIRE(r.io->readInputs(in));
@@ -96,7 +96,7 @@ TEST_CASE("io core (M6): the editor's frame: phases and stages with the volts; t
   ModFrame f;
   REQUIRE(r.io->modulatorFrame(a, f));
   CHECK(f.phase[0] == doctest::Approx(std::fmod(double(2 * kFrames - 1) / 512, 1.0)));
-  CHECK(f.rate[0] == doctest::Approx(93.75));     // cycles per second (Codex plan round 1 #6)
+  CHECK(f.rate[0] == doctest::Approx(93.75));     // cycles per second
   CHECK(f.rate[1] == doctest::Approx(1.0));       // LFO 2: the default 1 Hz
   CHECK(f.stage[0] == uint8_t(EnvStage::Idle));   // Env 1: Grid, no transport
   CHECK(f.stage[1] != uint8_t(EnvStage::Idle));   // Env 2: looping
@@ -107,7 +107,7 @@ TEST_CASE("io core (M6): the editor's frame: phases and stages with the volts; t
   REQUIRE(r.io->readInputs(in));
   CHECK(in.outputVolts[0] == doctest::Approx(3.0).epsilon(1e-5));
   CHECK(in.outputVolts[1] == 0.f);
-  // Codex gate 2 #3: a silenced cycle publishes the zeros it wrote, not the last driven volts.
+  // A silenced cycle publishes the zeros it wrote, not the last driven volts.
   r.io->setSilenced(true);
   r.run();
   REQUIRE(r.io->readInputs(in));
@@ -116,8 +116,8 @@ TEST_CASE("io core (M6): the editor's frame: phases and stages with the volts; t
   r.io->setSilenced(false);
 }
 
-TEST_CASE("io core (M6): a bank's fade settles once the io thread rendered a whole fade with it, not when it was pushed") {
-  // Codex gate 2 #2: the fading removal retires a route only once the bank that switched it off has been rendered for
+TEST_CASE("io core: a bank's fade settles once the io thread rendered a whole fade with it, not when it was pushed") {
+  // The fading removal retires a route only once the bank that switched it off has been rendered for
   // kRouteFadeMs (481 frames at 48 kHz) since the io thread took it, however late the io thread takes it, and however
   // soon the next bank follows.
   Rig r;
@@ -161,7 +161,7 @@ TEST_CASE("io core (M6): a bank's fade settles once the io thread rendered a who
   CHECK(r.io->routeFadeSettled(a + IoCore::kMaxInstances, s3 + 5));
 }
 
-TEST_CASE("io core (M5): a suspension stops a synced LFO at the last tempo, not at the stop's 120 BPM; the lift brings the song back") {
+TEST_CASE("io core: a suspension stops a synced LFO at the last tempo, not at the stop's 120 BPM; the lift brings the song back") {
   Rig r;
   const uint32_t a = r.io->allocate();
   RouteBank b = gridMixer();
@@ -198,7 +198,7 @@ TEST_CASE("io core (M5): a suspension stops a synced LFO at the last tempo, not 
   CHECK(v[0] == doctest::Approx(5.0 * (2.0 * (beat - std::floor(beat)) - 1.0)));
 }
 
-TEST_CASE("io core (M5): a non-finite input sample reads low for an Input envelope (threshold -1 V), end to end from the HAL") {
+TEST_CASE("io core: a non-finite input sample reads low for an Input envelope (threshold -1 V), end to end from the HAL") {
   // runIoCycle -> IoCore::render -> the renderer. ES-8 in 1..4 on device inputs 13..16 of one 20-channel stream.
   auto io = std::make_unique<IoCore>();
   io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
@@ -237,10 +237,10 @@ TEST_CASE("io core (M5): a non-finite input sample reads low for an Input envelo
   }
   CHECK(peakInvalid == 0.f);                   // not finite: low, the envelope never starts
   CHECK(last == doctest::Approx(0.5));         // 0 V, finite: high, sustaining at 5 V
-  CHECK(io->counters().nonFinite == 6u * kFrames);   // the routes' zero substitution and its count stay (M4)
+  CHECK(io->counters().nonFinite == 6u * kFrames);   // the routes' zero substitution and its count stay
 }
 
-TEST_CASE("io core (M5): modulatorVolts is false for a retiring (zombie) slot, which keeps its id and last values") {
+TEST_CASE("io core: modulatorVolts is false for a retiring (zombie) slot, which keeps its id and last values") {
   Rig r;
   const uint32_t a = r.io->allocate();
   RouteBank b = gridMixer();
@@ -255,7 +255,7 @@ TEST_CASE("io core (M5): modulatorVolts is false for a retiring (zombie) slot, w
   CHECK(v[0] == 7.f);   // untouched
 }
 
-TEST_CASE("io core (M5): modulatorVolts never returns another instance's or a cleared publication across release and reuse") {
+TEST_CASE("io core: modulatorVolts never returns another instance's or a cleared publication across release and reuse") {
   // An io thread renders without pause; main retires instances and reuses their slot; a reader reads the retired ids.
   // Even instances run two square LFOs (exactly +-5 V); odd ones, on the same slot, two saws. Any true read of an even id
   // must hold +-5 V in both: a cleared publication (0 V) or the next instance's (a saw) is a stale read.

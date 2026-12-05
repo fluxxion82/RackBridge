@@ -1,5 +1,5 @@
 #pragma once
-// M7 (design §2, §7.3): the ESX-8CV's time-multiplexed header byte. Eight 12-bit DACs, sent one after the other, three
+// The ESX-8CV's time-multiplexed header byte. Eight 12-bit DACs, sent one after the other, three
 // bytes each (24 per round), as Expert Sleepers' MIT-licensed esx8cvencoder~ does without "SMUX proof"; a DAC changes only
 // when it has received its three bytes, so digital silence (zero bytes) updates nothing and an ESX-8CV keeps its last
 // voltage until it is sent code 2048. Pure, constexpr where it can be, io-thread safe.
@@ -23,7 +23,7 @@ constexpr uint8_t cv12Byte(int dac, int state, uint16_t code) noexcept RB_NONBLO
                     : uint8_t((dac > 3 ? 0x40u : 0x20u) | (v >> 10) | (uint32_t(dac & 3) << 2));
 }
 
-// Design §7.3: code = round(volts x 2048 / range) + 2048, clamped to 0..4095 (range: the volts at full scale, ±5.333 V
+// Code = round(volts x 2048 / range) + 2048, clamped to 0..4095 (range: the volts at full scale, ±5.333 V
 // calibrated or ±9.3 V wide); a non-finite value reads 0 V.
 inline uint16_t cv12Code(double volts, double rangeVolts) noexcept RB_NONBLOCKING {
   if (!std::isfinite(volts) || !(rangeVolts > 0.0)) return kCv12Zero;

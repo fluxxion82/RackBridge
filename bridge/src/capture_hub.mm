@@ -1,4 +1,4 @@
-// Direct capture's hub (design §9.3, capture_hub.h) and its CoreAudio HAL. Objective-C++ only for blocks and a dispatch
+// Direct capture's hub (capture_hub.h) and its CoreAudio HAL. Objective-C++ only for blocks and a dispatch
 // queue (the device listeners), as input_capture.mm; no Objective-C class and no Objective-C syntax (the microphone
 // authorization is read through the Objective-C runtime's C API), so it builds as C++ too, with or without ARC.
 #include "rackbridge/bridge/capture_hub.h"

@@ -1,5 +1,5 @@
 #pragma once
-// The input trim run (design §7): a reference ES-8 output, DMM-trimmed and patched into the input, is sent known
+// The input trim run: a reference ES-8 output, DMM-trimmed and patched into the input, is sent known
 // volts; the input's raw samples are read back, a line V = gain x sample + offset fitted and checked. A state machine
 // the worker advances one step per tick (CalibrationWorker, WorkerTask), over three abstract edges so the tests drive
 // it with fakes: LevelSink (main pushes the reference level: a trimmed SetCv, not raw, on the claimed output),
@@ -11,10 +11,10 @@
 // ring it consumes.
 //
 // One step per tick, in order kTrimFitVolts (-4, -2, 0, +2, +4 V) then kTrimCheckVolts (-3, +3 V), each scaled by
-// trimLevelScale(input's volts, reference's volts) (M7 Task 17a, Decision 56: 1 for two Expert Sleepers ports):
+// trimLevelScale(input's volts, reference's volts) (1 for two Expert Sleepers ports):
 //  - sink.set(volts); everything the source holds when it returns was recorded before the push and is skipped;
 //  - settle: max(kMinSettleSeconds, kSettleLatencies x (output + input latency)) of frames skipped, the latencies read
-//    at every step (M3's rule);
+//    at every step (the calibrator's rule);
 //  - windows of kWindowSeconds (whole cycles): a window with a cycle that did not deliver the input refuses InputLost;
 //    one with a raw sample at or beyond kTrimClipFraction refuses Clipping; two consecutive windows whose means agree
 //    within kStableVolts (in raw terms: kStableVolts / the input's voltsFs) and whose ripple (max - min) stays within
@@ -23,7 +23,7 @@
 // kTrimMaxResidualVolts it refuses CheckFailed, naming that check's volts. Then Result.
 // Ends early: cancel (Cancelled), the source lost or no record for kStallSeconds (InputLost), a refused level
 // (SinkFailed). lost() is also checked before every level and before a stable mean or the result is accepted, so a
-// restart while records still arrive never yields a step or a result (batch B, rev7). After the end tick() returns
+// restart while records still arrive never yields a step or a result (batch B). After the end tick() returns
 // false and makes no sink call.
 #include <array>
 #include <atomic>
@@ -100,7 +100,7 @@ struct TrimOutcome {
 
 class InputTrimmer final : public WorkerTask {
 public:
-  static constexpr double kMinSettleSeconds = 0.15, kSettleLatencies = 3.0;   // M3's settle
+  static constexpr double kMinSettleSeconds = 0.15, kSettleLatencies = 3.0;   // the calibrator's settle
   static constexpr double kWindowSeconds = 0.1;
   static constexpr int kMaxWindows = 8;
   static constexpr double kStableVolts = 0.0005;     // two windows' means within 0.5 mV
@@ -108,7 +108,7 @@ public:
   static constexpr double kStallSeconds = 1.0;
   static constexpr double kPollSeconds = 0.005;
 
-  // M7 Task 17a: inputVolts, referenceVolts: the two ports' volts at full scale (StudioTable; 10 on Expert Sleepers ports).
+  // inputVolts, referenceVolts: the two ports' volts at full scale (StudioTable; 10 on Expert Sleepers ports).
   InputTrimmer(LevelSink& sink, InputStatsSource& source, Clock& clock, int input, double inputVolts = kUntrimmedGain,
                double referenceVolts = kUntrimmedGain);
   // Main: begin with the next tick. Refused (false, error) unless Idle, or for an input outside 1..4.

@@ -29,7 +29,7 @@ std::array<float, kTableNotes> doubledTable() {   // 2 V per octave: a table far
 }
 }  // namespace
 
-TEST_CASE("routes: the units table of design §3") {
+TEST_CASE("routes: the units table") {
   const UnitInfo cal = routeUnit(RouteDest::VoicePitch, PitchMode::Calibrated);
   CHECK(cal.unit == RouteUnit::Semitones);
   CHECK(cal.perVolt == 12.0);
@@ -92,7 +92,7 @@ TEST_CASE("routes: normaliseRoute clamps fields and refuses what cannot route") 
   Route bad = route(0, RouteDest::Mixer, 1);
   CHECK_FALSE(normaliseRoute(bad));            // id 0 is an empty slot
   bad = route(1, RouteDest::Mixer, 1, 29);
-  CHECK_FALSE(normaliseRoute(bad));            // sources 1..28: inputs 1..4, two LFOs, two envelopes (M5), inputs 5..24 (M7)
+  CHECK_FALSE(normaliseRoute(bad));            // sources 1..28: inputs 1..4, two LFOs, two envelopes, inputs 5..24
   bad = route(1, RouteDest::Mixer, 1, 0);
   CHECK_FALSE(normaliseRoute(bad));
   bad = route(1, RouteDest::Mixer, 9);
@@ -110,7 +110,7 @@ TEST_CASE("routes: normaliseRoute clamps fields and refuses what cannot route") 
 TEST_CASE("routes: normaliseBank keeps 8 routes per instance, 4 per Mixer output, unique ids, mixed outputs only") {
   RouteBank b;
   b.voices = 9;
-  b.voice[1].out = 128;   // M7: ordinals 0..kMaxPorts-1
+  b.voice[1].out = 128;   // Ordinals 0..kMaxPorts-1
   b.cv[0].out = -4;
   for (int i = 0; i < 10; ++i) b.routes[size_t(i)] = route(uint16_t(i + 1), RouteDest::VoiceFine, 1);
   b.routes[2].id = 1;   // repeats route 1
@@ -189,10 +189,10 @@ TEST_CASE("routes: quantize holds whole semitones with hysteresis") {
   CHECK(run(s, r, 2.0 / 12.0 + 0.0001, 1, 0.0, 1.0) == 2.0);
 }
 
-TEST_CASE("routes: the output algebra of design §3") {
+TEST_CASE("routes: the output algebra") {
   OutputSums none;
   bool clipped = false;
-  // Linear with nothing routed is the M2 level, bit for bit (scale and offset as the renderer applies them).
+  // Linear with nothing routed is the plain level, bit for bit (scale and offset as the renderer applies them).
   const double note = 67.25;
   const float legacy = linearPitch(note) * 0.98f + 0.01f;
   CHECK(pitchLinear(note, none, 0.98f, 0.01f, clipped) == legacy);
@@ -220,7 +220,7 @@ TEST_CASE("routes: the output algebra of design §3") {
   CHECK(pitchLinear(60.0, big, 1.f, 0.f, clipped) == 1.f);
   CHECK(clipped);
   // A saturated Linear note is clamped before the trim, as the renderer clamps the producer's level: with nothing routed
-  // it is the M3 value bit for bit (note 192 at scale 0.9 is 0.9 FS, not 0.99), and a small raw route moves it from there.
+  // it is the plain value bit for bit (note 192 at scale 0.9 is 0.9 FS, not 0.99), and a small raw route moves it from there.
   for (const double n : {192.0, -72.0}) {
     const float m3 = std::min(1.f, std::max(-1.f, std::min(1.f, std::max(-1.f, linearPitch(n))) * 0.9f + 0.013f));
     CHECK(pitchLinear(n, none, 0.9f, 0.013f, clipped) == m3);
@@ -240,7 +240,7 @@ TEST_CASE("routes: the output algebra of design §3") {
   clipped = false;
   pct.percent = -10.0;   // 10 % of +-10 V is 2 V
   CHECK(cvSlotLevel(0.0, pct, CvRangeMode::Pm10, 0.9f, 0.02f, clipped) == doctest::Approx(-0.2 * 0.9 + 0.02));
-  CHECK(cvSlotLevel(0.37f, none, CvRangeMode::Zero10, 0.97f, -0.01f, clipped) == 0.37f * 0.97f - 0.01f);   // unrouted: the M2 level
+  CHECK(cvSlotLevel(0.37f, none, CvRangeMode::Zero10, 0.97f, -0.01f, clipped) == 0.37f * 0.97f - 0.01f);   // unrouted: the plain level
   CHECK_FALSE(clipped);
   // Mixer: the volts sum through the trim.
   OutputSums mix;
@@ -346,7 +346,7 @@ TEST_CASE("routes: a NaN reaching the algebra writes 0 and lights the clip") {
   CHECK(clipped);
 }
 
-TEST_CASE("routes (M5): the sources widen past the inputs, and a voice's Aux output is volts") {
+TEST_CASE("routes: the sources widen past the inputs, and a voice's Aux output is volts") {
   CHECK(isInputSource(1));
   CHECK(isInputSource(4));
   CHECK_FALSE(isInputSource(5));
@@ -379,7 +379,7 @@ TEST_CASE("routes (M5): the sources widen past the inputs, and a voice's Aux out
   CHECK(mixerLevel(s, 1.f, 0.f, clipped) == doctest::Approx(0.4f));   // the Aux output's algebra
 }
 
-TEST_CASE("routes (M5): normaliseBank cleans the gate and Aux ports and the generators' settings") {
+TEST_CASE("routes: normaliseBank cleans the gate and Aux ports and the generators' settings") {
   RouteBank b;
   b.voices = 2;
   b.voice[0].gate = 15;    // ES-5 gate 8
@@ -404,7 +404,7 @@ TEST_CASE("routes (M5): normaliseBank cleans the gate and Aux ports and the gene
   CHECK(b.routes[1].source == uint8_t(RouteSource::Lfo2));
 }
 
-// Fix H8 (the M6 Live checklist, Note 6): the clip test is strict (> full scale), so +-10 V reaches the rails unclipped
+// The clip test is strict (> full scale), so +-10 V reaches the rails unclipped
 // through an untrimmed output; a trim that scales or offsets past a rail clips (the rig's ES-8 out 2: scale 1.00806,
 // offset +0.00202, so +10 V asks for 1.0101 of full scale and clamps; E13 step 4 uses Depth 9).
 TEST_CASE("routes: a Mixer output at +-10 V clips only when its trim pushes it past a rail") {

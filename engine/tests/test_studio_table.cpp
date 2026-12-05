@@ -124,7 +124,7 @@ TEST_CASE("studio table: topology A ordinals, labels, availability and the right
   CHECK_FALSE(t.outputs()[16].available);
 }
 
-TEST_CASE("studio table: volts at full scale per port, a generic interface's ports, AC-coupled inputs (Decision 56)") {
+TEST_CASE("studio table: volts at full scale per port, a generic interface's ports, AC-coupled inputs") {
   Studio s = topologyA();
   s.devices.push_back({"dev2", "MOTU-UID", "UltraLite-mk5"});
   StudioModule g;
@@ -151,7 +151,7 @@ TEST_CASE("studio table: volts at full scale per port, a generic interface's por
   const TableInput* in = t.input(t.inputOrdinal("generic.in1"));
   REQUIRE(in);
   CHECK(in->voltsFs == 5.0);
-  CHECK_FALSE(in->dc);                      // AC-coupled unless the user says DC (design §4.5)
+  CHECK_FALSE(in->dc);                      // AC-coupled unless the user says DC
   CHECK_FALSE(in->available);
   CHECK(t.deviceInputs("dev2").size() == 2);   // the inputs exist, at their device-local indices
   CHECK(t.input(t.inputOrdinal("es8.in1"))->voltsFs == 10.0);
@@ -175,7 +175,7 @@ TEST_CASE("studio table: volts at full scale per port, a generic interface's por
   CHECK(DeviceOutputTable{}.inputVolts[23] == 10.f);
 }
 
-TEST_CASE("studio port resolver: an AC-coupled input does not resolve and says why (Decision 56)") {
+TEST_CASE("studio port resolver: an AC-coupled input does not resolve and says why") {
   Studio s = migrated();   // es8 ins 13, 0, 15, 16 on dev1
   StudioModule g;
   g.id = "generic";
@@ -226,7 +226,7 @@ TEST_CASE("device output table: levels, the ES-5 encoder, trims and inputs") {
   CHECK_FALSE(d.port[0].here);
   CHECK(d.es5Count == 0);
   CHECK(d.inputs == 0);
-  // Phase C: an ESX-8GT on header 2 is that header's gates.
+  // An ESX-8GT on header 2 is that header's gates.
   const Studio a = topologyA();
   REQUIRE(deviceOutputTable(a, StudioTable(a), "dev1", {}, d) == "");
   CHECK(d.es5[0].header[1] == HeaderKind::Gates);
@@ -236,9 +236,9 @@ TEST_CASE("device output table: levels, the ES-5 encoder, trims and inputs") {
   CHECK(d.port[31].bit == 7);
 }
 
-TEST_CASE("studio port resolver: names on the instance's device and the reasons it gives (design §6.3)") {
+TEST_CASE("studio port resolver: names on the instance's device and the reasons it gives") {
   Studio s = topologyA();
-  s.modules.pop_back();   // phase B: no expander
+  s.modules.pop_back();   // No expander
   s.devices.push_back({"dev2", "ES9-UID", "ES-9"});
   StudioModule es9;
   es9.id = "es9";
@@ -278,9 +278,9 @@ TEST_CASE("studio port resolver: names on the instance's device and the reasons 
   CHECK(nine.output("es9.out8") == PortId(31));
 }
 
-// ---- review fix batch A ---------------------------------------------------------------------------------------------
+// ---- Batch A ---------------------------------------------------------------------------------------------
 
-TEST_CASE("studio table review fixes: a refused studio's ports past kMaxPorts and ES-5s past kMaxModules (Opus Task 6 #3, #4)") {
+TEST_CASE("studio table: a refused studio's ports past kMaxPorts and ES-5s past kMaxModules") {
   Studio big = topologyA();
   big.modules.resize(1);   // es8: ordinals 0-7
   for (int g = 0; g < 4; ++g) {
@@ -316,7 +316,7 @@ TEST_CASE("studio table review fixes: a refused studio's ports past kMaxPorts an
   CHECK(t.ports == 0);
 }
 
-TEST_CASE("studio table review fixes: an ES-9's ES-5 reserves no host output (Decision 3)") {
+TEST_CASE("studio table: an ES-9's ES-5 reserves no host output") {
   Studio s;
   s.devices.push_back({"dev1", "ES9-UID", "ES-9"});
   s.liveDevice = {"ES9-UID", "ES-9", 1};

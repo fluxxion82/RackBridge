@@ -1,5 +1,5 @@
 #pragma once
-// Review round 3 (design §8.4): a completed-publication guard for a device's timing. The writer (a client's buffer-size
+// Review round 3: a completed-publication guard for a device's timing. The writer (a client's buffer-size
 // or latency listener, on its control queue) brackets every update with begin() and end(): the sequence is odd while an
 // update is in progress and even once its timing is stored. A reader takes a snapshot only between two equal even
 // reads of the sequence, so it never accepts facts a running update is about to replace, and it can later ask whether

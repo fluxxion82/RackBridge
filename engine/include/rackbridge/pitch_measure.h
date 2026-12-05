@@ -1,5 +1,5 @@
 #pragma once
-// The pitch detector of the calibrator (design §3.1): one window of input samples in, its frequency out.
+// The pitch detector of the calibrator: one window of input samples in, its frequency out.
 // Thread: the calibrator's worker only. It allocates its scratch once, in the constructor (sized for 1 s at
 // 96 kHz), and measure() does not allocate after that; it is still never called on an io or render thread, so
 // pitch_measure.cpp is NOT in the -Werror=function-effects list and carries no RB_NONBLOCKING.
@@ -58,7 +58,7 @@ struct PitchResult {
   bool ok() const { return failure == PitchFailure::None; }
 };
 
-// The DC removal of design §3.1, 1.: a one-pole high-pass at 5 Hz over a stream of samples in arrival order. Its
+// The DC removal: a one-pole high-pass at 5 Hz over a stream of samples in arrival order. Its
 // state persists across calls, so consecutive windows of a stream see no start transient. The stream starts at the
 // first sample after reset() (taken as the filter's history, so an offset makes no step); the first window scored
 // must follow at least kPreRollSeconds of filtered samples (filtered() counts them). A NaN or infinite input sample

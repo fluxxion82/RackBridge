@@ -1,9 +1,9 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase E: what leads to the fix besides the header's notice, from the same predicate
-/// (`RackProblem`): the overview's recovery line and button (design §2.2), Edit setup's three numbered lines while the
-/// setup's interface is not connected (design §2.4).
+/// What leads to the fix besides the header's notice, from the same predicate
+/// (`RackProblem`): the overview's recovery line and button, Edit setup's three numbered lines while the
+/// setup's interface is not connected.
 final class RecoveryTests: XCTestCase {
   /// snapshot-running (instance 7, the ES-8 behind the Clarett, "dev1", playing), changed by `edit`.
   private func running(_ edit: (inout Snapshot) -> Void = { _ in }) throws -> Snapshot {
@@ -54,7 +54,7 @@ final class RecoveryTests: XCTestCase {
     ])
     var empty = draft
     empty.devices = []
-    let noInterface = [   // Phase G: a new install's lines
+    let noInterface = [   // A new install's lines
       "1. Below, add the interface RackBridge plays on: an ES-8 or ES-9 with its module in one step, any other as an interface.",
       "2. Under Live plays on, choose the interface Live plays on.",
       "3. After adding the interface, add its modules under Modules. Each opens with what it is connected to and the channels it uses: change them if yours differ. Then press Apply setup.",
@@ -77,7 +77,7 @@ final class RecoveryTests: XCTestCase {
     XCTAssertEqual(SetupSteps.lines(none, draft: empty), noInterface, "no interface in the setup: each line true as it is read (the lines stand inside Audio interface; Modules is not on the page yet)")
   }
 
-  /// Review round 1 of phase E: a recovery asked for from a snapshot that no longer shows the setup refused is not sent;
+  /// Review round 1 of a recovery asked for from a snapshot that no longer shows the setup refused is not sent;
   /// one sent and refused by the plug-in (another editor repaired the setup first), or a snapshot showing the setup no
   /// longer refused, ends the wait, so another editor's setup puts a held draft in `moved` again.
   func testAStaleRecoveryNeitherGoesOutNorHidesMoved() throws {

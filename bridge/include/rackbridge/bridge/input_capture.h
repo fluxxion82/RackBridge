@@ -1,5 +1,5 @@
 #pragma once
-// Input capture (design §4.1): a second, input-only IOProc on any CoreAudio device with inputs, one channel into a
+// Input capture: a second, input-only IOProc on any CoreAudio device with inputs, one channel into a
 // ring the calibrator's worker reads. Alive only while the plug-in listens or sweeps. The Bridge owns the one
 // instance of the process (Bridge::inputCapture()). The capture proc is independent of the output proc: a device
 // stop or restart of the output client leaves it running (the plug-in's run ends on the new generation, and that
@@ -27,7 +27,7 @@
 // unread (Calibrator, its first tick). written(), read() and overruns() are monotonic across starts, so the worker's
 // sample positions stay valid.
 // Microphone permission: an IOProc with an input stream on is what macOS asks permission for; the plug-in asks
-// first (AVCaptureDevice, design §5). inputs() only reads properties and triggers nothing.
+// first (AVCaptureDevice). inputs() only reads properties and triggers nothing.
 #include <CoreAudio/CoreAudio.h>
 #include <array>
 #include <atomic>
@@ -70,7 +70,7 @@ struct StreamUsage {
 };
 // `streams` flags, all off except stream `on` (-1: none), for the proc `proc`.
 StreamUsage streamUsage(void* proc, uint32_t streams, int on);
-// M4: the same with every stream whose bit is set in `onMask` on (stream k: bit k; streams past 63 stay off).
+// The same with every stream whose bit is set in `onMask` on (stream k: bit k; streams past 63 stay off).
 StreamUsage streamUsageMask(void* proc, uint32_t streams, uint64_t onMask);
 // Writes one scope's usage for `proc` and reads it back (coreaudio_client.mm step 7's pattern): noErr only when the
 // HAL returned the same flags. Main or the output client's control queue (HAL calls, allocates).

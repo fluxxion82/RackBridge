@@ -270,10 +270,10 @@ TEST_CASE("io cycle: a first buffer with channels but zero bytes is zero frames:
   CHECK(read(c).sampleTime == 500);
 }
 
-// ---- M4: the duplex input side ----
+// ---- The duplex input side ----
 
 namespace {
-// The Clarett 8Pre's input scope (M3 errata): one interleaved float32 stream of 20 channels; ES-8 in 1..4 = 13..16.
+// The Clarett 8Pre's input scope (errata): one interleaved float32 stream of 20 channels; ES-8 in 1..4 = 13..16.
 InputPlan clarettPlan() {
   return planInputs({20}, {true}, {{12, 13, 14, 15}});
 }
@@ -287,7 +287,7 @@ HalBuffers clarettInput(UInt32 frames) {
 }
 }  // namespace
 
-TEST_CASE("io cycle (M4): planInputs locates ES-8 in 1..4 and refuses what the device cannot carry") {
+TEST_CASE("io cycle: planInputs locates ES-8 in 1..4 and refuses what the device cannot carry") {
   const InputPlan p = clarettPlan();
   REQUIRE(p.on);
   CHECK(p.error.empty());
@@ -324,7 +324,7 @@ TEST_CASE("io cycle (M4): planInputs locates ES-8 in 1..4 and refuses what the d
   CHECK(last.streamMask == (uint64_t(1) << 63));
 }
 
-TEST_CASE("io cycle (M4): a duplex cycle copies ES-8 in 1..4 out of the input list; non-finite samples read 0, counted") {
+TEST_CASE("io cycle: a duplex cycle copies ES-8 in 1..4 out of the input list; non-finite samples read 0, counted") {
   Client c(4, 64);
   c.st.plan = clarettPlan();
   HalBuffers out({{4, 16}});
@@ -339,7 +339,7 @@ TEST_CASE("io cycle (M4): a duplex cycle copies ES-8 in 1..4 out of the input li
   CHECK(c.lastInput.mapped == 0x0f);
   CHECK(c.lastInput.valid == 0x0f);
   CHECK(c.lastInput.nonFinite == 2);
-  CHECK(c.lastInput.nonFiniteInputs == 0b1010);   // M5: in 2 and in 4 had one each
+  CHECK(c.lastInput.nonFiniteInputs == 0b1010);   // In 2 and in 4 had one each
   CHECK(r.input.valid == 0x0f);
   REQUIRE(c.lastInput.chans[0] == c.inPtrs[0]);
   for (UInt32 f = 0; f < 16; ++f) {
@@ -352,7 +352,7 @@ TEST_CASE("io cycle (M4): a duplex cycle copies ES-8 in 1..4 out of the input li
   CHECK(out.at(0, 0, 0) == marker(0, 0));    // the output renders as before
 }
 
-TEST_CASE("io cycle (M4): each input shape resolveTap knows is read: per-channel buffers, the enabled stream alone") {
+TEST_CASE("io cycle: each input shape resolveTap knows is read: per-channel buffers, the enabled stream alone") {
   Client c(2, 32);
   c.st.plan = planInputs({8, 12}, {true, true}, {{12, 13, -1, -1}});   // the second stream's channels 5 and 6
   HalBuffers out({{2, 8}});
@@ -376,7 +376,7 @@ TEST_CASE("io cycle (M4): each input shape resolveTap knows is read: per-channel
   CHECK(c.inScratch[1][5] == 0.75f);
 }
 
-TEST_CASE("io cycle (M4): a cycle whose input fails validation renders its output with every input lost") {
+TEST_CASE("io cycle: a cycle whose input fails validation renders its output with every input lost") {
   struct Case { const char* what; bool nullList; bool nullTime; AudioTimeStamp inT; std::vector<BufSpec> specs; };
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const Case cases[] = {
@@ -409,8 +409,8 @@ TEST_CASE("io cycle (M4): a cycle whose input fails validation renders its outpu
   }
 }
 
-TEST_CASE("io cycle (M4): with the plan off the input list is ignored; the old entry point reads no input") {
-  Client c(4, 64);   // plan off: M3's output-only client
+TEST_CASE("io cycle: with the plan off the input list is ignored; the old entry point reads no input") {
+  Client c(4, 64);   // plan off: an output-only client
   HalBuffers out({{4, 16}});
   HalBuffers in = clarettInput(16);
   const AudioTimeStamp now = nowTs(), outT = outTs(1000.0), inT = inTs(0.0);
@@ -431,8 +431,8 @@ TEST_CASE("io cycle (M4): with the plan off the input list is ignored; the old e
   CHECK(small.inScratch[0][7] == inMark(12, 7));
 }
 
-TEST_CASE("io cycle (M4): one buffer for a plan with two streams on is ambiguous: no input is read from it") {
-  // Batch B (Codex B gate): two stereo streams, ES-8 in 1 on device input 1 (stream 1), in 2 on input 3 (stream 2).
+TEST_CASE("io cycle: one buffer for a plan with two streams on is ambiguous: no input is read from it") {
+  // Batch B: two stereo streams, ES-8 in 1 on device input 1 (stream 1), in 2 on input 3 (stream 2).
   Client c(2, 32);
   c.st.plan = planInputs({2, 2}, {true, true}, {{0, 2, -1, -1}});
   REQUIRE(c.st.plan.on);
@@ -453,7 +453,7 @@ TEST_CASE("io cycle (M4): one buffer for a plan with two streams on is ambiguous
   CHECK(c.inScratch[1][3] == -0.25f);
 }
 
-TEST_CASE("io cycle (M4): inputs are validated one by one: a bad stream loses only the inputs on it") {
+TEST_CASE("io cycle: inputs are validated one by one: a bad stream loses only the inputs on it") {
   Client c(2, 32);
   c.st.plan = planInputs({8, 12}, {true, true}, {{0, 12, 1, -1}});   // in 1 and 3 on stream 1, in 2 on stream 2
   REQUIRE(c.st.plan.mapped == 0b111);
@@ -476,7 +476,7 @@ TEST_CASE("io cycle (M4): inputs are validated one by one: a bad stream loses on
   CHECK(c.inScratch[1][4] == -0.3f);
 }
 
-TEST_CASE("io cycle (M7): up to kMaxDeviceInputs inputs: an ES-9's 14 jacks on its first 14 channels, a short list unmapped past it") {
+TEST_CASE("io cycle: up to kMaxDeviceInputs inputs: an ES-9's 14 jacks on its first 14 channels, a short list unmapped past it") {
   CHECK(InputBlock::kInputs == 24);
   InputChannels ch;
   for (int i = 0; i < 14; ++i) ch[size_t(i)] = i;
@@ -497,8 +497,8 @@ TEST_CASE("io cycle (M7): up to kMaxDeviceInputs inputs: an ES-9's 14 jacks on i
   CHECK(q.mapped == (1u << 23));
 }
 
-TEST_CASE("phase D fixes (T15-1): one input the device cannot carry is left out; the others stay on") {
-  // Task 15's review: with 24 inputs one mis-set jack (an ES-6 or interface channel past the device) turned every input
+TEST_CASE("one input the device cannot carry is left out; the others stay on") {
+  // With 24 inputs one mis-set jack (an ES-6 or interface channel past the device) turned every input
   // off. Now that input alone is skipped, its reason kept; the plan is refused only when no input can be mapped.
   const InputPlan p = planInputs({8}, {true}, {{0, 99}});
   REQUIRE(p.on);

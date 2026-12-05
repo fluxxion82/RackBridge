@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Hardware page 0.2.1 (step 5c): the timing trim in 0.01 ms steps through the whole path: the field's rule
+/// Hardware page 0.2.1: the timing trim in 0.01 ms steps through the whole path: the field's rule
 /// (`TrimMs.deviceClamped`), its text (`StatusText.deviceTrim`), the edit the page keeps, the Apply command and the
 /// saved value read back (the engine's half: test_studio_apply.cpp). The process-wide trim keeps 0.1 ms.
 final class DeviceTrimTests: XCTestCase {
@@ -64,7 +64,7 @@ final class DeviceTrimTests: XCTestCase {
   }
 
   /// The field is greyed while Live plays on this interface: the empty record ("The same interface") standing for it,
-  /// or (review of 0.2.1, finding 3) Live's record and this one resolving to the same connected device by the engine's
+  /// or Live's record and this one resolving to the same connected device by the engine's
   /// UID/name rule; when either is not connected, only the empty record greys it.
   func testLivePlaysOnThisInterface() {
     let es8 = DetectedDevice(uid: "es8-uid", name: "ES-8", outputs: 16, inputs: 12)

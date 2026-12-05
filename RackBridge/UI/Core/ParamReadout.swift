@@ -1,6 +1,6 @@
 import Foundation
 
-/// A slider's readout (M4 fixes, studio-todo "Sliders: exact values"): the text shown for a plain parameter value,
+/// A slider's readout (fixes, studio-todo "Sliders: exact values"): the text shown for a plain parameter value,
 /// and the plain value for text typed into the readout (nil: not a number, the field restores). A typed value outside
 /// the parameter's range is clamped to it, as a drag to the end would be.
 struct ParamReadout {

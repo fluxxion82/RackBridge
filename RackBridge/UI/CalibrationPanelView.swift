@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The calibration panel on a voice's calibration page (design §6): Listen, Settings, Sweep and Result, or the reason a run
+/// The calibration panel on a voice's calibration page: Listen, Settings, Sweep and Result, or the reason a run
 /// was aborted. Everything it shows and enables comes from `CalibrationPanelModel` (UI/Core); the drafts (the
 /// picker's selection, the name, A4 and the range) are `RackBridgeState.calibrationDrafts` (UI/Core
 /// `CalibrationDrafts`), filled once per panel: never from this view's onAppear, which a Form runs again whenever a
@@ -43,12 +43,12 @@ struct CalibrationPanelView: View {
   }
 
   @ViewBuilder private var listen: some View {
-    // Fix F (gate E): the button under the menu, aligned right. Beside it, the line's one-line width (the menu is as wide
+    // The button under the menu, aligned right. Beside it, the line's one-line width (the menu is as wide
     // as its longest input) passed what Live's wider text leaves of 420 pt (the layout harness's every-page check).
     VStack(alignment: .trailing, spacing: 6) {
       Picker("Listen on", selection: $state.calibrationDrafts.selection) {
         if chosen == nil { Text("Choose an input").tag("") }
-        // v9.12 (the owner's scenario of 2026-11-10): the channels the studio's inputs map first, titled by the port
+        // The channels the studio's inputs map first, titled by the port
         // ("ES-8 in 1 · Clarett 8Pre › ADAT 1"), then every other channel (AC-coupled jacks included: a VCO's audio).
         if model.studioChoices.isEmpty {
           ForEach(model.choices) { Text($0.title).tag($0.id) }
@@ -155,7 +155,7 @@ struct CalibrationPanelView: View {
       .font(.caption)
       .foregroundStyle(.secondary)
       .fitsWidth()
-    // Fix G: Discard under the two saves; the three on one line asked for 340 pt, past what 420 pt leaves in Live.
+    // Discard under the two saves; the three on one line asked for 340 pt, past what 420 pt leaves in Live.
     VStack(alignment: .leading, spacing: 6) {
       HStack {
         Button(model.saveAndUseTitle) { state.saveCalibration(use: true, name: name) }
@@ -186,6 +186,6 @@ struct PanelLineView: View {
       case .error: Label(line.text, systemImage: "exclamationmark.circle").foregroundStyle(.red)
       }
     }
-    .fitsWidth()   // fix G: wraps in the row, asks for no more
+    .fitsWidth()   // wraps in the row, asks for no more
   }
 }

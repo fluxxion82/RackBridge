@@ -10,7 +10,7 @@ import Foundation
 /// intercepts these key events for the editor's window (an editable field's, or Copy on selectable text) and performs
 /// the action on the field editor, except undo and redo, which it consumes without acting; this is the pure mapping.
 ///
-/// Escape (`cancel`, M6 gate A #7) is the same story the other way round: Live closes its plug-in window on Escape, so
+/// Escape (`cancel`) is the same story the other way round: Live closes its plug-in window on Escape, so
 /// in a knob's type-in it discarded the draft and closed the whole window. `EditorRootView` takes Escape for an
 /// editable field of ours before Live sees it and hands it to that field's editor alone (SwiftUI's `onExitCommand`).
 enum EditKeyAction: Equatable {
@@ -33,9 +33,9 @@ enum EditKeyAction: Equatable {
     }
   }
 
-  /// M6 (design §10.2): ⌘Z / ⇧⌘Z go to the editor's own history when no editable field of the editor is being edited
+  /// ⌘Z / ⇧⌘Z go to the editor's own history when no editable field of the editor is being edited
   /// (a field's own undo stays consumed: its undo manager is the host's). The view hands the key on to the host when the
-  /// history has nothing to send. Fix E (Codex gate 5 #2): only when the focus is this editor's, or nobody's in a window
+  /// history has nothing to send. Fix E: only when the focus is this editor's, or nobody's in a window
   /// holding this editor alone: an editable text outside the editor (the host's, a sibling's) and another editor in the
   /// same window keep their own ⌘Z.
   static func goesToHistory(_ action: EditKeyAction, focus: EditFocus) -> Bool {
@@ -48,7 +48,7 @@ enum EditKeyAction: Equatable {
     }
   }
 
-  /// Fix I1 (the Live checklist, recheck of fix H): Escape while the keyboard is on a view of this editor that is no box
+  /// Escape while the keyboard is on a view of this editor that is no box
   /// being edited (a knob that a drag or a click focused, selectable text) frees that focus before the window gets the
   /// key, so it reaches the window as it does before any knob is touched (the window its own first responder), and Live
   /// closes the window. With the knob's SwiftUI focus left in place Escape never reached Live, and nothing took it away.
@@ -61,7 +61,7 @@ enum EditKeyAction: Equatable {
   }
 }
 
-/// Fix E (Codex gate 5 #2): where the keyboard focus of the editor's window is, as `EditorRootView` sees it from its
+/// Where the keyboard focus of the editor's window is, as `EditorRootView` sees it from its
 /// first responder.
 enum EditFocus: Equatable {
   /// A text view inside this editor (a field's editor when `editable`; selectable text otherwise).

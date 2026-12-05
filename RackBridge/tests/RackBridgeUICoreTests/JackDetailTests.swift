@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase C (design §2.2, §4.2): one jack's page from a snapshot: holder, range, volts or "not shown",
+/// One jack's page from a snapshot: holder, range, volts or "not shown",
 /// the output trim, an input's meter and trim, Previous and Next within the module, a jack of another interface.
 final class JackDetailTests: XCTestCase {
   private func detail(_ s: Snapshot, _ port: String) throws -> JackDetail { try XCTUnwrap(JackDetail(s, port: port), port) }
@@ -110,7 +110,7 @@ final class JackDetailTests: XCTestCase {
     XCTAssertTrue(d.trimsInput)
   }
 
-  /// Design §2.2: while the inputs are switched off (`inputs.allowed` false) the input says so and offers Turn inputs on,
+  /// While the inputs are switched off (`inputs.allowed` false) the input says so and offers Turn inputs on,
   /// which sends the Device page switch's command (EditorCoreJackTests); `requestInputs` is not offered (the editor and
   /// the plug-in refuse it while the switch is off). Once the switch is on, the allowed-but-idle input offers Turn on.
   func testAnInputWhileTheInputsAreSwitchedOff() throws {

@@ -1,5 +1,5 @@
 #pragma once
-// The calibrator's worker (design §7, thread *worker*): a private serial dispatch queue that runs
+// The calibrator's worker (thread *worker*): a private serial dispatch queue that runs
 // Calibrator::tick() until it returns false. The state machine itself is synchronous (the tests call tick()
 // directly); this wrapper only gives it a thread. Plain C++ over libdispatch's function API (dispatch_async_f), no
 // blocks.
@@ -16,7 +16,7 @@
 
 namespace rackbridge::bridge {
 
-// M4: what the worker loops: the calibrator (M3) and the input trimmer (M4). tick() on the worker only, one unit of
+// What the worker loops: the calibrator and the input trimmer. tick() on the worker only, one unit of
 // work, false once the run is over; cancel() from any thread (an atomic the task polls), after which tick() returns
 // false promptly.
 class WorkerTask {

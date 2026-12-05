@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M6 (design §10.2, round 3): EditorCore records the modulation state before every modulator and route edit it sends;
+/// EditorCore records the modulation state before every modulator and route edit it sends;
 /// ⌘Z / ⇧⌘Z restore it whole (`restoreModulation`, stamped); a drag is one step; the history ends at another instance,
 /// role or state load; with nothing to undo the key is the host's.
 final class EditorCoreUndoTests: XCTestCase {
@@ -29,7 +29,7 @@ final class EditorCoreUndoTests: XCTestCase {
     receive(&c, s, at: 0)
     let start = ModulationState(s)
     XCTAssertTrue(c.undo(now: t0).isEmpty, "nothing to undo: the key is the host's")
-    c.beginGesture()   // a knob drag (Codex plan round 1 #8)
+    c.beginGesture()   // a knob drag
     _ = c.setModulator(kind: .env, index: 1, ModulatorFields(attackMs: 20), now: t0)
     s.instance.voice.mod.env[0].attackMs = 20
     receive(&c, s, at: 0.1)
@@ -94,7 +94,7 @@ final class EditorCoreUndoTests: XCTestCase {
     XCTAssertEqual(c.editStamp, EditStamp(role: "cv", stateLoads: 1), "edits go out stamped with the snapshot's state")
   }
 
-  /// Codex plan round 1 #3: an edit from a row drawn before a state load (a draft committed after it, a drag's last
+  /// An edit from a row drawn before a state load (a draft committed after it, a drag's last
   /// value) carries the old load count and is discarded: it would overwrite the loaded value and become an entry.
   func testAnEditDrawnBeforeAStateLoadIsDiscarded() {
     var c = EditorCore()
@@ -112,7 +112,7 @@ final class EditorCoreUndoTests: XCTestCase {
                    [.send(.editRoute(id: 4, RouteFields(amount: 0.1)))])
   }
 
-  /// Codex plan round 3 #1: the snapshot that acknowledges a restore's serial is what was applied, whatever was left out
+  /// The snapshot that acknowledges a restore's serial is what was applied, whatever was left out
   /// (a released Mixer output's route) or renumbered; edits after it go by that state, not the one asked for.
   func testTheAcknowledgedStateIsTheRestoresResult() {
     var c = EditorCore()
@@ -179,7 +179,7 @@ final class EditorCoreUndoTests: XCTestCase {
     XCTAssertNil(c.restoring, "the window passed")
   }
 
-  /// Fix E (Codex gate 5 #1): a snapshot the editor cannot read disables it; ⌘Z and ⇧⌘Z then send nothing (the stale
+  /// A snapshot the editor cannot read disables it; ⌘Z and ⇧⌘Z then send nothing (the stale
   /// snapshot's state is no base for a restore) and keep the history for when a good one comes.
   func testUndoAndRedoWaitWhileTheSnapshotCannotBeRead() {
     var c = EditorCore()
@@ -206,7 +206,7 @@ final class EditorCoreUndoTests: XCTestCase {
     XCTAssertEqual(c.undo(now: t0.addingTimeInterval(0.8)).count, 1, "a good snapshot again: undo works")
   }
 
-  /// Fix E (review 17-18 #5): the keys are the host's only with nothing done and nothing undone.
+  /// The keys are the host's only with nothing done and nothing undone.
   func testTheKeysAreTheHostsOnlyWithAnEmptyHistory() {
     var c = EditorCore()
     var s = snapshot([])
@@ -221,7 +221,7 @@ final class EditorCoreUndoTests: XCTestCase {
     XCTAssertTrue(c.historyTakesKeys, "everything undone: one ⌘Z too many beeps, Live's set stays as it is")
   }
 
-  /// Fix H4 (E14 step 3): a drag that came back to its start leaves an entry that undo skips; with only such entries
+  /// A drag that came back to its start leaves an entry that undo skips; with only such entries
   /// left the stacks drain (nothing sent) and the keys are the host's again. Re-picking the current shape sends nothing
   /// and records nothing.
   func testUndoSkipsAndDrainsStepsThatChangeNothing() {
@@ -311,7 +311,7 @@ final class EditorCoreUndoTests: XCTestCase {
     XCTAssertFalse(c.historyTakesKeys)
   }
 
-  /// Fix H round 2 (Codex gate H1, review m2): two edits with no snapshot between them, then a refused undo: the stacks go
+  /// Round 2: two edits with no snapshot between them, then a refused undo: the stacks go
   /// back as they were, though the acknowledging snapshot settles the entries.
   func testARefusedRestoreOfUnsettledEditsPutsTheStacksBack() {
     var c = EditorCore()
@@ -360,7 +360,7 @@ final class EditorCoreUndoTests: XCTestCase {
     XCTAssertTrue(c.historyKey(redo: false, now: t0.addingTimeInterval(3.1)).taken, "nothing left to undo, redo held: beeps")
   }
 
-  /// Fix E (review 17-18 #8): a restore the plug-in refused (not stale, not a partial apply) undid nothing: its step goes
+  /// A restore the plug-in refused (not stale, not a partial apply) undid nothing: its step goes
   /// back, so the next ⌘Z tries it again instead of skipping it. A partial apply keeps the move.
   func testARefusedRestorePutsItsStepBack() {
     var c = EditorCore()

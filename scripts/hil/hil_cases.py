@@ -1,4 +1,4 @@
-"""Case registry for the hardware test rig (docs/plans/2026-10-28-hil-rig.md, Tasks 5 and 7-11).
+"""Case registry for the hardware test rig.
 
 A case is a dict with the keys rb_hil reads (name, envelope, params, transport, timeline, duration_ms) plus the
 orchestrator's (group, needs, fatal, config, tables, scope, checks). Pure Python 3.9, no third-party imports.
@@ -158,7 +158,7 @@ def _trim_of(cfg, port):
 
 
 def out1_trim(cfg, case_config=None):
-    """(scale, offset) of ES-8 out 1 after the case's config is merged over cfg (M7 Task 22: by name, through the
+    """(scale, offset) of ES-8 out 1 after the case's config is merged over cfg (by name, through the
     effective config, whatever cfg's version)."""
     return _trim_of(hil_host.effective_config(cfg, case_config), "es8.out1")
 
@@ -180,7 +180,7 @@ def _case(name, group, envelope, timeline, checks, params=None, duration_ms=None
 # ---- Cases ----
 
 def probe_case(ch2, cfg):
-    """Task 7: probe factor and DC sanity on a CV slot, pm10."""
+    """Probe factor and DC sanity on a CV slot, pm10."""
     sc, so = out1_trim(cfg)
     slots = {1: ("es8.out1", "pm10", 0)}
     params = {5: 50}
@@ -316,7 +316,7 @@ def survey_cases(output, check_trim=False):
         c["config"] = {} if check_trim else identity_trims([output])
         c["check_trim"] = check_trim
         # Out 7 carries ES-5 data when the ES-5 is on es8's pair 4. Release it in scratch only for this single-output
-        # survey: the ES-5 module removed from the case's studio (M7 Task 22, in place of es5Enabled false).
+        # survey: the ES-5 module removed from the case's studio (in place of es5Enabled false).
         if output == 7:
             hil_host.remove_module(c["config"], "es5")
         c["survey_output"] = output
@@ -325,7 +325,7 @@ def survey_cases(output, check_trim=False):
 
 
 def out_trim_n(cfg, ch):
-    """(scale, offset) of ES-8 out `ch` in cfg (M7 Task 22: by name, es8.out<ch>, a v2 cfg read as the engine migrates it)."""
+    """(scale, offset) of ES-8 out `ch` in cfg (by name, es8.out<ch>, a v2 cfg read as the engine migrates it)."""
     return _trim_of(hil_host.v3_config(cfg), "es8.out%d" % ch)
 
 
@@ -337,7 +337,7 @@ def identity_trims(channels):
     return config
 
 
-# ---- Task 8: pitch (Voice, Mono, Voices 1, pitch1 es8.out1, gate1 es5.gate1, Linear) ----
+# ---- Pitch (Voice, Mono, Voices 1, pitch1 es8.out1, gate1 es5.gate1, Linear) ----
 
 PITCH_PARAMS = {2: 0, 3: 0, 4: 2}
 
@@ -447,7 +447,7 @@ def pitch_cases(cfg):
     return out
 
 
-# ---- Task 9: gate, velocity, mod (Voice, Mono, Voices 1, pitch1 none, gate1 es8.out1) ----
+# ---- Gate, velocity, mod (Voice, Mono, Voices 1, pitch1 none, gate1 es8.out1) ----
 
 def _gate_env(legato=False):
     return voice_env([(None, "es8.out1", "")], legato=legato)
@@ -541,7 +541,7 @@ def gate_cases(cfg):
     return out
 
 
-# ---- Task 10: CV, slew, trim and table ----
+# ---- CV, slew, trim and table ----
 
 TRIM_REF = hil_host.output_trim({}, "es8.out1", 1.0, 0.0)
 TRIM = hil_host.output_trim({}, "es8.out1", 1.05, -0.01)
@@ -708,7 +708,7 @@ def table_case(cfg, ref0):
     return c
 
 
-# ---- Task 11: poly, unison, clock and two channels ----
+# ---- Poly, unison, clock and two channels ----
 
 def poly_cases(ch2, cfg):
     sc, so = out1_trim(cfg)
@@ -1017,18 +1017,18 @@ def ch2_cases(cfg):
                   scope={"ch1": {"scale": 1.0, "offset": 0.0}, "ch2": {"scale": 1.0, "offset": -2.5}})]
 
 
-# ---- M4: the loopback (ES-8 out 2 patched into ES-8 in 1; run.py --loopback) ----
+# ---- The loopback (ES-8 out 2 patched into ES-8 in 1; run.py --loopback) ----
 #
 # The ES-8 inputs arrive over the ADAT return (ES-8 in 1 = Clarett input 13). A route that reads an input turns the
 # inputs on: the bridge restarts once with the duplex IOProc, after the microphone check. rb_hil is a command-line
 # host, so the permission is the terminal's that runs it: the first run asks (the prompt waits for an answer; deny
 # and the inputs stay off, every check fails). Untrimmed, an ES-8 input reads about 4.5 % low, beyond the rig's 3 %
 # tolerances, so the two level cases are built only once config.json holds a trim of ES-8 in 1 (Calibrate page, Trim
-# inputs, ES-8 out 2 as the reference: docs/testing/m4-live-checklist.md); the delay case needs none.
+# inputs, ES-8 out 2 as the reference); the delay case needs none.
 
 def route_json(rid, dest, index, amount=1.0, offset=0.0, mode="calibrated", source=1, slew_ms=0.0, on=True,
                quantize=False):
-    """A route as the instance state keeps it (engine/src/config.cpp routeJson). source: ES-8 in 1-4, or (M5) a source
+    """A route as the instance state keeps it (engine/src/config.cpp routeJson). source: ES-8 in 1-4, or a source
     name ("lfo1", "env2")."""
     return {"id": rid, "source": source if isinstance(source, str) else "es8.in%d" % source, "dest": dest, "index": index,
             "mode": mode,
@@ -1041,7 +1041,7 @@ def mixer_env(outputs, routes):
 
 def has_input_trim(cfg, n=1):
     """config.json holds a trim of ES-8 in n the engine keeps (any device: the rig runs on the studio's one interface);
-    M7: by its input port (es8.in<n>) or v0.1's input number; hil_host.read_input_trims is the engine's reader."""
+    By its input port (es8.in<n>) or v0.1's input number; hil_host.read_input_trims is the engine's reader."""
     return any(t["inputPort"] == "es8.in%d" % n for t in hil_host.read_input_trims(cfg))
 
 
@@ -1059,7 +1059,7 @@ LOOP_NEEDS = ["ch1", "loopback"]
 
 
 # The loopback cases read ES-8 in 1: the Device page's inputs switch is forced on for them (merged over the owner's
-# config by hil_host.effective_config), whatever the owner left it at (fable review, v7).
+# config by hil_host.effective_config), whatever the owner left it at.
 LOOP_CONFIG = {"inputsAllowed": True}
 
 
@@ -1069,7 +1069,7 @@ def loopback_cases(ch2, cfg):
     sc1, so1 = out_trim_n(cfg, 1)
     sc2, so2 = out_trim_n(cfg, 2)
     if has_input_trim(cfg):
-        # loop-trim-check (design §7's check voltages): a Mixer holds out 1 and out 2. Out 2 is a constant (a route on
+        # loop-trim-check: a Mixer holds out 1 and out 2. Out 2 is a constant (a route on
         # ES-8 in 1 with amount 0: its offset alone, -3, 0, +3 V, stepped by state loads); out 1 is ES-8 in 1, amount 1,
         # so out 1 repeats out 2's jack volts (read by the trimmed ES-8 in 1) through out 1's trim.
         tl = Timeline()
@@ -1088,7 +1088,7 @@ def loopback_cases(ch2, cfg):
                          notes="needs ES-8 out 2 patched into ES-8 in 1 and a trim of ES-8 in 1 in config.json"))
 
         # loop-pitch: a Voice whose mod output (out 2, mod wheel) is patched into ES-8 in 1, added to voice 1's pitch
-        # (out 1) by a raw route: out 1 = Linear(60) + the input's volts (design §3: scale x (linear + raw / 10) + offset).
+        # (out 1) by a raw route: out 1 = Linear(60) + the input's volts (scale x (linear + raw / 10) + offset).
         tl = Timeline()
         tl.note(500, 60)
         t = 600
@@ -1105,7 +1105,7 @@ def loopback_cases(ch2, cfg):
         out.append(_case("loop-pitch", "loopback", env, tl, checks, params=PITCH_PARAMS, needs=list(LOOP_NEEDS), config=dict(LOOP_CONFIG),
                          notes="needs ES-8 out 2 patched into ES-8 in 1 and a trim of ES-8 in 1 in config.json"))
 
-    # loop-delay: the input-to-output delay from a step (design §11: CV latency of about 10-20 ms at 512 frames is the
+    # loop-delay: the input-to-output delay from a step (CV latency of about 10-20 ms at 512 frames is the
     # promise). The mod output (out 2, CH2) steps 0 -> 127; out 1 (CH1) follows through ES-8 in 1 and a raw pitch
     # route. Both rise from 0 V to about 5 V: CH1's 2.5 V crossing minus CH2's is the delay, between 0 (out 1 cannot
     # lead its input) and 30 ms, and reported. No trim needed: the crossing is half way whatever the input's gain.
@@ -1131,7 +1131,7 @@ def loopback_cases(ch2, cfg):
     return out
 
 
-# ---- M5: the modulators (docs/plans/2026-11-03-m5-lfo-envelope.md, Task 14) ----
+# ---- The modulators ----
 #
 # CH1 on ES-8 out 1, as every case. The LFO cases put LFO 1 onto a Mixer output (out 1) at amount 0.5, so the +-5 V
 # wave is +-2.5 V at the jack (inside the ES-8's swing); the envelope cases put Env 1 onto voice 1's Aux output (out 1)
@@ -1160,7 +1160,7 @@ def aux_env(routes, envs=None):
 
 
 def mod_cases(cfg):
-    """lfo-free, lfo-sync, env-gate and aux-level (design §10)."""
+    """lfo-free, lfo-sync, env-gate and aux-level"""
     sc, so = out1_trim(cfg)
     out = []
     amp_hi, amp_lo = hm.out_volts(0.25, sc, so), hm.out_volts(-0.25, sc, so)   # +-5 V x 0.5, through the trim
@@ -1212,7 +1212,7 @@ def mod_cases(cfg):
     return out
 
 
-# ---- M7 Task 15a: the phase-D timing case (Gate D's Part 1; run.py --timing-live) ----
+# ---- The phase-D timing case (the Part 1; run.py --timing-live) ----
 
 TOPOLOGY_A = "scripts/hil/fixtures/config-topology-a.json"   # relative to the repo: v3, no v2 device keys
 TIMING_TEMPO = 120
@@ -1272,13 +1272,13 @@ def payload_ports(env):
     out = []
     v = env.get("voice") or {}
     for s in v.get("slots") or []:
-        out += [s.get("pitchPort"), s.get("gatePort"), s.get("auxPort")]   # M5: a voice's Aux output
+        out += [s.get("pitchPort"), s.get("gatePort"), s.get("auxPort")]   # A voice's Aux output
     out += [v.get("velocityPort"), v.get("modPort")]
     for s in (env.get("cv") or {}).get("slots") or []:
         out.append(s.get("port"))
     c = env.get("clock") or {}
     out += [c.get("clockPort"), c.get("runPort"), c.get("resetPort")]
-    # M4: a Mixer claims its outputs ("mix<n>" on ES-8 out n).
+    # A Mixer claims its outputs ("mix<n>" on ES-8 out n).
     out += ["es8.out%d" % n for n in (env.get("mixer") or {}).get("outputs") or [] if isinstance(n, int)]
     return [p for p in out if p is not None]
 

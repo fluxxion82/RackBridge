@@ -1,4 +1,4 @@
-// Phase H ("Connected to", config v4): every module records how it is wired. An ES-6 names the ES-8 or ES-3 whose
+// "Connected to" (config v4): every module records how it is wired. An ES-6 names the ES-8 or ES-3 whose
 // header it is on (`host`); an ES-3, an ES-8 over ADAT (standalone) and an ES-6 name the ADAT port their lightpipe goes
 // to (`adatPort`: "" an ADAT port of their own interface, else an ES-8 on USB on that device). studioError validates
 // it; a config.json before version 4 has it filled in once from the rules the editor used to infer it.
@@ -216,7 +216,7 @@ TEST_CASE("wiring: config v4 writes and reads the wiring; a version 3 file has i
   CHECK(st.studioRefused == "");
   CHECK(module(st, "es3-2").adatPort == "");
   CHECK(module(st, "es3-2").wiringToConfirm);
-  CHECK(module(st, "es3").wiringToConfirm);   // review round 2: which ES-3 has the port is a guess too
+  CHECK(module(st, "es3").wiringToConfirm);   // Which ES-3 has the port is a guess too
   // Review round 2: a device whose name only contains "ES-8" may be an aggregate ("ES-8 + Clarett"): to confirm.
   json named = json::parse(kTopologyA);
   named["devices"][0]["name"] = "ES-8 + Clarett";
@@ -233,7 +233,7 @@ TEST_CASE("wiring: config v4 writes and reads the wiring; a version 3 file has i
   CHECK(module(sp, "es6-2").adatPort == "");   // the ES-8's ADAT input is the first ES-6's
 }
 
-TEST_CASE("wiring: channels to check are written, read and never refused (review round 2)") {
+TEST_CASE("wiring: channels to check are written, read and never refused") {
   json j = json::parse(kTopologyA);
   j["version"] = 4;
   j["modules"][1]["adatPort"] = "es8";
@@ -265,7 +265,7 @@ TEST_CASE("wiring: the reader refuses a wiring key on a type that takes none, or
   CHECK(read(j.dump()).studioRefused == "modules[1]: \"adatPort\" is not a string");
 }
 
-// Review 1c (Codex): an absent ADAT port is "an ADAT port of the interface, unspecified": never counted, any number on
+// Review 1c: an absent ADAT port is "an ADAT port of the interface, unspecified": never counted, any number on
 // one device, whatever the device is named; only an ES-8's port, named by its id, is counted (one user per direction).
 TEST_CASE("wiring: an absent ADAT port is never counted and a device's name changes nothing") {
   // On a record named "ES-8": an absent ES-3, ES-6 and standalone ES-8 beside the ones naming the ES-8: valid.
@@ -311,7 +311,7 @@ TEST_CASE("wiring: an absent ADAT port is never counted and a device's name chan
   CHECK(studioError(c) == "device input 1 is read twice (ES-6 in 1 and ES-6 2 in 1)");
 }
 
-TEST_CASE("wiring: version 3 files migrate without refusing an interface's ADAT ports (review 1c)") {
+TEST_CASE("wiring: version 3 files migrate without refusing an interface's ADAT ports") {
   // Two independent banks of a Clarett's ADAT inputs: two ES-3s, each clocking an ES-6, distinct channels: loads, the
   // ES-6s on the headers in order (two possible: to confirm), both on their interface's own ADAT inputs.
   const char* banks = R"({"version":3,"trimMs":0.0,"inputTrims":[],"inputsAllowed":true,

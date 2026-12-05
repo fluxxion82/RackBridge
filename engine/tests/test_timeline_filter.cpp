@@ -1,4 +1,4 @@
-// M7 v9 (Decision 60, design §8.3 "Filtered timelines"): TimelineFilter on synthetic timelines and on real Clarett cycles.
+// TimelineFilter on synthetic timelines and on real Clarett cycles.
 #include "doctest/doctest.h"
 #include "rackbridge/timeline_filter.h"
 #include <cmath>
@@ -41,7 +41,7 @@ struct Line {
   int cyclesIn(double seconds) const { return int(std::llround(seconds * rate / frames)); }
 };
 
-// Task 9b's late anchor period: from cycle k0 the stamps are late by d; the HAL's scalar rises by d / 3.6 s from the
+// the late anchor period: from cycle k0 the stamps are late by d; the HAL's scalar rises by d / 3.6 s from the
 // next cycle on and the stamps ramp with it, for `cycles` cycles (one anchor period: 8192 frames); then the line again.
 void latePeriod(std::vector<Cycle>& cs, int k0, int cycles, double d) {
   const double jump = d / 3.6e9;   // the HAL scalar's rise (d in ns over 3.6 s)
@@ -95,7 +95,7 @@ TEST_CASE("timeline filter: a clean line at +-100 ppm is tracked from ready on, 
     Line l;
     l.scalar = 1.0 + ppm * 1e-6;
     std::vector<Cycle> cs = l.make(l.cyclesIn(10.0));
-    for (Cycle& c : cs) c.scalar = 1.0;   // the HAL says nothing (v9.1: the filter never uses its scalar anyway)
+    for (Cycle& c : cs) c.scalar = 1.0;   // the HAL says nothing (the filter never uses its scalar anyway)
     TimelineFilter f;
     const Trace t = run(f, cs, l.rate);
     CHECK(maxAbs(t.err, size_t(l.cyclesIn(timeline::kReadySeconds))) < 5'000.0);   // the start-up measured the rate
@@ -193,8 +193,8 @@ TEST_CASE("timeline filter: a start on a late anchor period is corrected by fast
   CHECK(maxAbs(t.err, 32) < 5'000.0);
 }
 
-TEST_CASE("timeline filter (v9.1): starts on late anchor periods of 8192, 16384 and 32768 frames are corrected before ready") {
-  // The HAL scalar carries the late period's jump from the very first cycle (Codex round 1 on v9: a start inside a late
+TEST_CASE("timeline filter: starts on late anchor periods of 8192, 16384 and 32768 frames are corrected before ready") {
+  // The HAL scalar carries the late period's jump from the very first cycle (a start inside a late
   // period seeded the period from it). Starts before the period, on its first cycle, one cycle in, in the middle and on
   // its last cycle; from ready on the line stays within 60 us of the truth with at most 2 re-anchors.
   for (const double rate : {44100.0, 48000.0}) {
@@ -224,10 +224,10 @@ TEST_CASE("timeline filter (v9.1): starts on late anchor periods of 8192, 16384 
   }
 }
 
-TEST_CASE("timeline filter (v9.3): a start on a late period within the clamp leaves at most its size plus 2 us from ready on") {
-  // Codex round 2 on v9.2: a late period of 60 or 80 us never crosses the clamp, so fast-down cannot see its end; the line
+TEST_CASE("timeline filter: a start on a late period within the clamp leaves at most its size plus 2 us from ready on") {
+  // A late period of 60 or 80 us never crosses the clamp, so fast-down cannot see its end; the line
   // started on it carries that offset and the loop pulls it in (about 79 us at ready for 80 us over 32768 frames at
-  // 44.1 kHz). Codex round 3 (v9.4): the start-up's rate estimate, taken partly on the period's ramp, adds a little at
+  // 44.1 kHz). The start-up's rate estimate, taken partly on the period's ramp, adds a little at
   // -100 ppm (worst over this grid +0.91 us: 80.60 us for 80 us); the bound is the period's size plus 2 us. A period
   // beyond the clamp (120 us; 100 us with its ramp, except where a +100 ppm device's own slope keeps the step back inside
   // the clamp) is corrected before ready by fast-down.
@@ -290,8 +290,8 @@ TEST_CASE("timeline filter: a sample-time break re-anchors at once and keeps the
   CHECK_FALSE(o.ready);
 }
 
-TEST_CASE("timeline filter (v9.2): a sample-time break inside a late anchor period is corrected at the period's end") {
-  // Fable review of v9.1: a break re-anchors on whatever stamp it meets; inside a late period that stamp is late. The
+TEST_CASE("timeline filter: a sample-time break inside a late anchor period is corrected at the period's end") {
+  // A break re-anchors on whatever stamp it meets; inside a late period that stamp is late. The
   // break opens a one-shot fast-down window, so the period's step back re-anchors at once (2 re-anchors in all).
   for (const double rate : {44100.0, 48000.0}) {
     CAPTURE(rate);
@@ -315,7 +315,7 @@ TEST_CASE("timeline filter (v9.2): a sample-time break inside a late anchor peri
   }
 }
 
-TEST_CASE("timeline filter (v9.2): late anchor periods of 16384 and 32768 frames after ready are clamped, never re-anchored") {
+TEST_CASE("timeline filter: late anchor periods of 16384 and 32768 frames after ready are clamped, never re-anchored") {
   // A 2 ms late period well after the start: no re-anchor; the line leaks about 2 x its length x C / tau, then heals.
   for (const double rate : {44100.0, 48000.0}) {
     for (const int periodFrames : {16384, 32768}) {
@@ -464,7 +464,7 @@ double realError(const RealCycle& c, const TimelineOutput& o) {
 }
 }  // namespace
 
-TEST_CASE("timeline filter: real Clarett cycles (Task 9b, 48k-b256-2): late anchors of 1.4 and 2.1 ms move the line < 60 us") {
+TEST_CASE("timeline filter: real Clarett cycles (48k-b256-2): late anchors of 1.4 and 2.1 ms move the line < 60 us") {
   const std::vector<RealCycle> cs = loadFixture();
   REQUIRE(cs.size() == 3750);
   TimelineFilter f;
@@ -497,8 +497,8 @@ TEST_CASE("timeline filter: real Clarett cycles (Task 9b, 48k-b256-2): late anch
                      << f.outliers());
 }
 
-TEST_CASE("timeline filter (v9.1): a start at every cycle of the real Clarett cycles holds within 60 us from ready on") {
-  // Codex round 1 on v9: a start one cycle into the 2.1 ms late period gave 67 re-anchors and 190 us. Every cycle of the
+TEST_CASE("timeline filter: a start at every cycle of the real Clarett cycles holds within 60 us from ready on") {
+  // A start one cycle into the 2.1 ms late period gave 67 re-anchors and 190 us. Every cycle of the
   // excerpt is a start (before, at the edges of and throughout each late period); each run goes to the excerpt's end.
   const std::vector<RealCycle> cs = loadFixture();
   REQUIRE(cs.size() == 3750);
@@ -528,7 +528,7 @@ TEST_CASE("timeline filter (v9.1): a start at every cycle of the real Clarett cy
                  << "), at most " << worstReanchors << " re-anchors");
 }
 
-TEST_CASE("timeline filter (Task 12a): outliers more than 1 ms off the line also count as large; cumulative like the others") {
+TEST_CASE("timeline filter: outliers more than 1 ms off the line also count as large; cumulative like the others") {
   Line l;
   l.frames = 64;
   std::vector<Cycle> cs = l.make(l.cyclesIn(10.0));
@@ -543,7 +543,7 @@ TEST_CASE("timeline filter (Task 12a): outliers more than 1 ms off the line also
   CHECK(f.largeOutliers() == 128);
 }
 
-TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a late period leaves the line where it was") {
+TEST_CASE("a cycle without timestamps inside a late period leaves the line where it was") {
   // 48 kHz / 256 frames, a +2 ms late anchor period of 32 cycles after warm-up, its 11th cycle without valid timestamps
   // (the HAL synthesised them: the filter is told the frames only). The device's samples are continuous, so the next
   // valid cycle is judged against the line advanced by the gap: clamped like any late stamp, never re-anchored onto it.
@@ -566,7 +566,7 @@ TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a
   }
 }
 
-TEST_CASE("phase D fixes: gaps that hide a sample skip, a gap before the first cycle, and several gaps in a row") {
+TEST_CASE("gaps that hide a sample skip, a gap before the first cycle, and several gaps in a row") {
   Line l;
   std::vector<Cycle> cs = l.make(l.cyclesIn(4.0));
   TimelineFilter f;
@@ -589,10 +589,10 @@ TEST_CASE("phase D fixes: gaps that hide a sample skip, a gap before the first c
   CHECK(g.reanchors() == 1);
 }
 
-TEST_CASE("phase D fixes (Codex gate D1 #3): starts on late stamps at 4096 and 8192 frames are corrected before ready") {
+TEST_CASE("starts on late stamps at 4096 and 8192 frames are corrected before ready") {
   // The fast-down window is measured to the start of the cycle being judged (the span since the window opened), ready
   // to the end of the cycles seen: 8192-frame cycles at 48 kHz, five late (853 ms) then the step back at 853 ms, inside
-  // the window although that cycle ends at 1.024 s (Codex: ready with ~1.98 ms error before the fix).
+  // the window although that cycle ends at 1.024 s.
   for (const double rate : {44100.0, 48000.0}) {
     for (const uint32_t frames : {4096u, 8192u}) {
       for (const double d : {2'000'000.0, 150'000.0}) {
@@ -619,7 +619,7 @@ TEST_CASE("phase D fixes (Codex gate D1 #3): starts on late stamps at 4096 and 8
   }
 }
 
-TEST_CASE("phase D fixes (Codex gate D1 #3): buffer changes to and from 8192 frames keep the line; a late 8192-frame cycle is clamped") {
+TEST_CASE("buffer changes to and from 8192 frames keep the line; a late 8192-frame cycle is clamped") {
   Line l;
   l.scalar = 0.99996;
   // 3 s of 256-frame cycles, 3 s of 8192-frame cycles (one of them 2 ms late), 3 s of 512-frame cycles, continuous.
@@ -647,7 +647,7 @@ TEST_CASE("phase D fixes (Codex gate D1 #3): buffer changes to and from 8192 fra
   CHECK(std::fabs(t.err.back()) < 5'000.0);
 }
 
-TEST_CASE("phase D fixes B (Codex fixD #6): a gap that closes an uncorrected start-up window restarts the warm-up") {
+TEST_CASE("a gap that closes an uncorrected start-up window restarts the warm-up") {
   // 48 kHz / 256 frames: a start on stamps 2 ms late for 853.3 ms (160 cycles), the timestamps missing from 800 ms to
   // 1013.3 ms (cycles 150-189). The gap's frames close the fast-down window before the first clean stamp is seen; before
   // the fix ready came at 1210.7 ms with the line ~1.98 ms late. Now the warm-up starts again at the first valid cycle.
@@ -676,7 +676,7 @@ TEST_CASE("phase D fixes B (Codex fixD #6): a gap that closes an uncorrected sta
 }
 
 namespace {
-// Phase D fixes C: a start on stamps 2 ms late for cycles 0-159 (48 kHz / 256: 853.3 ms), sample-time breaks (+48 samples)
+// A start on stamps 2 ms late for cycles 0-159 (48 kHz / 256: 853.3 ms), sample-time breaks (+48 samples)
 // at `breaks`, timestamps missing over `gaps` ([from, to) cycles); the largest error from the first ready on.
 double startUpError(const std::vector<int>& breaks, const std::vector<std::pair<int, int>>& gaps, bool& ready) {
   Line l;
@@ -702,9 +702,9 @@ double startUpError(const std::vector<int>& breaks, const std::vector<std::pair<
 }
 }  // namespace
 
-TEST_CASE("phase D fixes C (Codex fixD2 #2): before ready, any correction window a gap closes unused restarts the warm-up") {
+TEST_CASE("before ready, any correction window a gap closes unused restarts the warm-up") {
   bool ready = false;
-  // Codex's sequence: a break at cycle 1 reopens the window; the gap over cycles 150-189 then closes that one unused.
+  // Sequence: a break at cycle 1 reopens the window; the gap over cycles 150-189 then closes that one unused.
   CHECK(startUpError({1}, {{150, 190}}, ready) < 60'000.0);
   CHECK(ready);
   // Two breaks before ready.
@@ -719,7 +719,7 @@ TEST_CASE("phase D fixes C (Codex fixD2 #2): before ready, any correction window
   CHECK(ready);
 }
 
-TEST_CASE("phase D fixes D: lines() moves at every start and re-anchor, never at a clamped stamp or a gap") {
+TEST_CASE("lines() moves at every start and re-anchor, never at a clamped stamp or a gap") {
   Line l;
   std::vector<Cycle> cs = l.make(l.cyclesIn(6.0));
   latePeriod(cs, l.cyclesIn(2.0), 32, 2'000'000.0);   // clamped: no new line
@@ -743,8 +743,8 @@ TEST_CASE("phase D fixes D: lines() moves at every start and re-anchor, never at
   CHECK(f.lines() == 3);                               // a new start after reset()
 }
 
-TEST_CASE("timeline filter (Task 15c): lastRestart() names the rule of the newest new line: start, rate, break, fast-down, step") {
-  // The io core classifies a cut by the rule that restarted the line (Task 15c, S12-B): only a sample-time break is a break
+TEST_CASE("timeline filter: lastRestart() names the rule of the newest new line: start, rate, break, fast-down, step") {
+  // The io core classifies a cut by the rule that restarted the line: only a sample-time break is a break
   // of the destination itself; a start, a new rate, a fast-down or a step re-anchor happened on continuous samples.
   using R = TimelineFilter::Restart;
   Line l;
@@ -800,7 +800,7 @@ TEST_CASE("timeline filter (Task 15c): lastRestart() names the rule of the newes
 }
 
 namespace {
-// Gate D rerun (2026-11-11, timing-live-64-44100, the first run after a 48 -> 44.1 kHz change): the tap filter's period
+// The tap filter's period
 // came out about 650 ppm short and the step rule put it back at every Step (131 re-anchors, 23292 outliers, the clock
 // up to 541 us early for 170 s). These helpers rebuild that start-up.
 
@@ -846,8 +846,8 @@ void rateStep(std::vector<Cycle>& cs, int k0, double ppm, const Line& l) {
 }
 }  // namespace
 
-TEST_CASE("Gate D rerun (the 650 ppm loop): a late period, its rebound and a fast-down at start-up leave no period error") {
-  // 44.1 kHz / 256 frames (the Clarett's cycles at Gate D). At 0.5 s a 2.3 ms late anchor period (32 cycles, the HAL
+TEST_CASE("a late period, its rebound and a fast-down at start-up leave no period error") {
+  // 44.1 kHz / 256 frames (the Clarett's cycles at). At 0.5 s a 2.3 ms late anchor period (32 cycles, the HAL
   // scalar up by D / 3.6 s = 640 ppm), then one anchor period of the HAL's rebound (scalar 640 ppm low, stamps ramping
   // early). The rebound's ramp crosses -C inside the start's fast-down window: fast-down anchors on an early stamp and
   // discards the slopes, but the start-up kept its clocks, so it ended at ready on the median of the rebound's 8 short
@@ -871,7 +871,7 @@ TEST_CASE("Gate D rerun (the 650 ppm loop): a late period, its rebound and a fas
   MESSAGE("re-anchors " << f.reanchors() << ", outliers " << f.outliers() << ", final scalar "
                         << (t.scalar.back() - 1.0) * 1e6 << " ppm");
   // The start-up must not hand over a period taken from one HAL anchor period: at most one Step corrects it, and nothing
-  // is published (ready) while the restarted start-up's provisional median carries the line (Codex on 7c036f0 #2: ready
+  // is published (ready) while the restarted start-up's provisional median carries the line (ready
   // at 1 s on -640 ppm, 0.637 ms early before the Step).
   CHECK(f.reanchors() <= 2);
   size_t ready = 0;
@@ -882,7 +882,7 @@ TEST_CASE("Gate D rerun (the 650 ppm loop): a late period, its rebound and a fas
   CHECK(std::fabs(t.scalar.back() - 1.0) < 1e-6);
 }
 
-TEST_CASE("Gate D rerun: a period wrong by 200, 650 or 999 ppm either way is corrected at the second same-sign Step") {
+TEST_CASE("a period wrong by 200, 650 or 999 ppm either way is corrected at the second same-sign Step") {
   // The device's true rate moves after the start-up (the filter's period is then wrong by that much): beyond about
   // 140 ppm the loop's clamped transient exceeds C, the run passes kStepSeconds and the Step restores the run's period.
   // Before the fix that period came back at every Step (650 ppm: a Step every 1.2 s for about 170 s); now the second
@@ -917,7 +917,7 @@ TEST_CASE("Gate D rerun: a period wrong by 200, 650 or 999 ppm either way is cor
   }
 }
 
-TEST_CASE("Gate D rerun: a rate change beyond the slope gate is not chased silently: the Steps go on and show") {
+TEST_CASE("a rate change beyond the slope gate is not chased silently: the Steps go on and show") {
   // 1500 ppm is outside kStartSlopeGate (a HAL step, never a clock): the chord is refused and the Step restores the run's
   // period, so the loop Steps about every 1.1 s (reanchors() keeps moving, liveReanchors on the status) while its
   // in-clamp pushes learn the period slowly; the line is never silently wrong.
@@ -937,7 +937,7 @@ TEST_CASE("Gate D rerun: a rate change beyond the slope gate is not chased silen
   }
 }
 
-TEST_CASE("Gate D rerun: genuine host steps restore the run's period and adopt no chord") {
+TEST_CASE("genuine host steps restore the run's period and adopt no chord") {
   // A single true step (no chord: there is no earlier Step), two same-sign steps further apart than kChordSeconds, and
   // two steps of opposite sign close together: each Step restores the period from before its run, exactly (the -1 ms
   // step 0.5 s after the first Step falls in its fast-down window: a fast-down, which keeps the period).
@@ -970,7 +970,7 @@ TEST_CASE("Gate D rerun: genuine host steps restore the run's period and adopt n
   }
 }
 
-TEST_CASE("Gate D rerun: Clarett late anchor periods (the HAL scalar corrupted for one anchor period) leave the period") {
+TEST_CASE("Clarett late anchor periods (the HAL scalar corrupted for one anchor period) leave the period") {
   // After ready: late periods of 2 ms, 300 us and 80 us, each with the HAL's scalar jump (D / 3.6 s) and ramp. The
   // filter never uses the scalar; the clamped pushes move the period by a few ppm at most and the loop pulls it back.
   for (const double rate : {44100.0, 48000.0}) {
@@ -992,7 +992,7 @@ TEST_CASE("Gate D rerun: Clarett late anchor periods (the HAL scalar corrupted f
   }
 }
 
-TEST_CASE("Gate D rerun: a late anchor period at a looped Step's anchor delays the chord's correction, never holds it") {
+TEST_CASE("a late anchor period at a looped Step's anchor delays the chord's correction, never holds it") {
   // The chord is taken between two raw stamps; one inside a late period skews it by D / span. A 300 us late period
   // around the second Step's anchor: that chord (about 250 ppm off) or a refusal, then the next same-sign pair corrects.
   for (const double d : {300'000.0, 2'000'000.0}) {
@@ -1016,7 +1016,7 @@ TEST_CASE("Gate D rerun: a late anchor period at a looped Step's anchor delays t
   }
 }
 
-TEST_CASE("Codex on 7c036f0 #1: close genuine host steps are never taken for a period error (no chord without slope evidence)") {
+TEST_CASE("close genuine host steps are never taken for a period error (no chord without slope evidence)") {
   // 44.1 kHz / 256 frames, sample times continuous. Same-sign +-1 ms host steps 1.5 s apart (the second Step's anchor
   // chord carries the second step: about 668 ppm), opposite-sign steps 2.2 s apart, and a step, a dropout (a sample-time
   // break, or timestamps missing for 10 cycles) and another same-sign step. The run before each Step is flat after its
@@ -1075,7 +1075,7 @@ TEST_CASE("Codex on 7c036f0 #1: close genuine host steps are never taken for a p
   }
 }
 
-TEST_CASE("Codex on 7c036f0 #2: time to ready at 64/256/2048 frames and 44.1/48/96 kHz, with and without a start-up fast-down") {
+TEST_CASE("time to ready at 64/256/2048 frames and 44.1/48/96 kHz, with and without a start-up fast-down") {
   // A clean start is ready after 1 s, as ever. A start on a 2 ms late period that ends inside the start's fast-down
   // window (as late as the window allows) restarts the start-up at the fast-down; ready waits for the restarted
   // start-up to end: 1 s of it with slopes covering kStartCoverFrames, or 2 s of it at most. Worst case: the window's
@@ -1110,7 +1110,7 @@ TEST_CASE("Codex on 7c036f0 #2: time to ready at 64/256/2048 frames and 44.1/48/
 }
 
 
-TEST_CASE("Codex on 1b9c24f #1: a gap that closes a break's window unused during a restarted start-up restarts the warm-up") {
+TEST_CASE("a gap that closes a break's window unused during a restarted start-up restarts the warm-up") {
   // 44.1 kHz / 256 frames: the start 2 ms late until 0.8 s (fast-down at the step back restarts the start-up), a second
   // 2 ms late period from 1.25 s with a sample-time break inside it at 1.3 s (the break anchors on a late stamp and opens
   // a window), timestamps missing from 1.4 s to 2.5 s (the window closes unused inside the gap). readyFrames_ had passed

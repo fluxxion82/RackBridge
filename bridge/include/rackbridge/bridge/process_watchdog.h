@@ -1,8 +1,8 @@
 #pragma once
-// The process watchdog (M4 fixes, R19): suspends an instance whose host stopped calling process() in real time
+// The process watchdog (fixes): suspends an instance whose host stopped calling process() in real time
 // without telling it. Live's device activator sends an instrument neither setActive(false) nor a bypass (an
 // instrument declares no kIsBypass parameter), and a frozen track's device is not called once the freeze has rendered;
-// meanwhile the bridge's io thread keeps rendering the instance's routes from the ES-8 inputs (and M5's generators),
+// meanwhile the bridge's io thread keeps rendering the instance's routes from the ES-8 inputs (and the generators),
 // so the rack followed the inputs with the device off. The suspension gate (suspension_gate.h) sees only activations,
 // offline blocks and bypasses; this sees the calls stop.
 //
@@ -11,7 +11,7 @@
 // load, is caught too), observe() returns true exactly once, and the caller suspends the slot, then arms the gate
 // (SuspensionGate::armAfterStall), so the next real-time block lifts as after an activation. Count-based: a stalled
 // main thread only delays a suspension (the first tick after the stall sees the count moved), it never causes one.
-// The timeout is the renderer's clock liveness window (M1: 0.25 s) or four of the host's maximum blocks, whichever is
+// The timeout is the renderer's clock liveness window (0.25 s) or four of the host's maximum blocks, whichever is
 // longer, with no upper bound: Live calls an instrument once per buffer, playing or stopped, and no wrapper limits the
 // block size, so a cap could fall between two healthy calls (65536 frames at 44.1 kHz are 1.49 s apart).
 //
@@ -21,7 +21,7 @@
 // with the fresh time; the moved count is taken instead, stamped with a clock read after it, so it rebases and cannot
 // fire. observe() is the pure core (tests drive it with fake time points).
 //
-// Invariant (M5 coordination, "Notes for M5" in docs/plans/2026-11-03-m4-fixes.md): a stall changes no transport
+// Invariant: a stall changes no transport
 // state of its own. The caller only suspends the slot (the io core's existing stop for a suspended slot) and arms the
 // gate; the gate's active flag is untouched, so the plug-in never sends a stopped Transport because of a stall, and
 // the host's last running state is cleared only by a stop the host itself sends.

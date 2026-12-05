@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// M7 Task 18 (design §11.1), simplified in 0.2.1; instance-and-rack phase D: Rack › Edit setup. The audio interface
+/// Simplified in 0.2.1; Rack › Edit setup. The audio interface
 /// RackBridge plays on (status, Change…; without one, the connected interfaces to choose from); the interface Live plays
 /// on; the modules per interface (Add, Edit, Remove), the generic interface's form; Advanced. Every edit goes to the
 /// draft (`HardwarePage`, one for the whole rack); the plug-in checks it (`checkStudio`) and only a checked, valid draft
@@ -12,7 +12,7 @@ struct HardwareView: View {
   @MainActor static var animatesScroll = true
   @EnvironmentObject var state: RackBridgeState
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  /// Phase D: the row the place names (`Place.setup(focus:)`): brought into view and flashed once the page appears.
+  /// The row the place names (`Place.setup(focus:)`): brought into view and flashed once the page appears.
   var focus: SetupFocus? = nil
 
   var body: some View {
@@ -38,7 +38,7 @@ struct HardwareView: View {
       AdvancedSection(snapshot: s)
     }
     .formStyle(.grouped)
-    .modifier(JumpRequests(proxy: proxy))   // a "custom" mark's jump; phase E: a Show pressed on this page
+    .modifier(JumpRequests(proxy: proxy))   // a "custom" mark's jump; a Show pressed on this page
     .onAppear { if let f = focus { RowJump.focus(state, proxy, row: f.row, reduceMotion: reduceMotion) } }
     }
     // Hardware page 0.2.1: Advanced opens by itself once per appearance when a field is custom (`HardwarePage.appeared`).
@@ -47,10 +47,10 @@ struct HardwareView: View {
   }
 }
 
-/// The rack pages' jump (Hardware page 0.2.1's custom mark; phase D: a place's focus on Edit setup and on Audio and
+/// The rack pages' jump (Hardware page 0.2.1's custom mark; a place's focus on Edit setup and on Audio and
 /// timing): bring the row into view, then flash it through `HardwarePage`'s highlight for 1.2 s (Reduce Motion: the
 /// scroll only). One jump at a time per editor: only one rack page shows. Which jump is the editor's latest, and for which
-/// page, is the editor's own (`RackBridgeState.beginJump`, `isCurrent`: phase E), never shared between instances.
+/// page, is the editor's own (`RackBridgeState.beginJump`, `isCurrent`), never shared between instances.
 enum RowJump {
   /// Where the row lands: a little below the top edge (the row's own point at 30 % of its height meets the window's at
   /// 30 % of its height), so the section title above it stays in view; `.top` hid it.
@@ -85,11 +85,11 @@ enum RowJump {
   }
 }
 
-/// A jump asked for on the page shown (`HardwarePage.scrollTarget`): a "custom" mark's on Edit setup (review in Live: it
-/// opened Advanced); phase E, a notice's Show pressed on the page it points to (Edit setup, Audio and timing). Once the
+/// A jump asked for on the page shown (`HardwarePage.scrollTarget`): a "custom" mark's on Edit setup (it
+/// opened Advanced); a notice's Show pressed on the page it points to (Edit setup, Audio and timing). Once the
 /// rows exist (they are the form's own rows, so the reader finds their ids), the request is taken once and the row
 /// brought into view and flashed (Reduce Motion: just the scroll). Like a place's focus (`RowJump.focus`), the request
-/// belongs to the page and the activation that saw it (review round 1 of phase E and its confirmation): when the editor
+/// belongs to the page and the activation that saw it: when the editor
 /// left the page within the delay, the request was dropped with the page (`RackBridgeState`, at the change of place) and
 /// the old page's callback does nothing, even when the editor came back to the same place; when a newer jump of this
 /// editor started, that one owns it. Another editor's jumps never touch it.
@@ -113,7 +113,7 @@ struct JumpRequests: ViewModifier {
 }
 
 /// A row a jump lands on: its id (a row of the form itself, so `scrollTo` finds it) and the flash while the highlight
-/// names it, drawn behind the row's content (review round 1 of phase D: a `listRowBackground` flash was never drawn in
+/// names it, drawn behind the row's content (a `listRowBackground` flash was never drawn in
 /// the harness's windows, so nothing could show that the row landed in view; the row's content fills its width).
 struct JumpTarget: ViewModifier {
   @EnvironmentObject var state: RackBridgeState
@@ -123,7 +123,7 @@ struct JumpTarget: ViewModifier {
     content
       .background {
         if state.hardware.highlighted == id {
-          // Decorative: it never takes a click meant for the row's controls (Codex, plan confirmation).
+          // Decorative: it never takes a click meant for the row's controls.
           RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.25)).padding(-5).allowsHitTesting(false)
         }
       }
@@ -133,9 +133,9 @@ struct JumpTarget: ViewModifier {
   }
 }
 
-/// Hardware page 0.2.1, owner's review: the mark on a row with fields that are not their ordinary values, naming them
+/// Hardware page 0.2.1: the mark on a row with fields that are not their ordinary values, naming them
 /// ("custom: timing trim, buffer"). A button (it takes the keyboard focus as any button does): it opens Advanced and
-/// brings those fields into view, or (phase D) an interface's opens Audio and timing at its trim and buffer. On a line
+/// brings those fields into view, or an interface's opens Audio and timing at its trim and buffer. On a line
 /// of its own under the row's name, wrapping, so it never widens the row.
 private struct CustomMark: View {
   let fields: [String]
@@ -211,17 +211,17 @@ private struct WrappingButton: View {
   }
 }
 
-/// config.json's studio was refused: shown as read, never saved over but by a valid Apply; the one recovery (v8, F4).
+/// config.json's studio was refused: shown as read, never saved over but by a valid Apply; the one recovery.
 private struct RefusedSection: View {
   @EnvironmentObject var state: RackBridgeState
   let refused: String
-  /// Gate F #7: the typed draft could take the file's studio (else "Setup as written" shows it).
+  /// The typed draft could take the file's studio (else "Setup as written" shows it).
   var readable = true
 
   var body: some View {
     Section {
       Caption(HardwareText.refused(refused), color: .red)   // the reason as the engine wrote it (labels inside)
-        .modifier(JumpTarget(id: SetupFocus.refused.row))   // phase E: the refused notice's Show
+        .modifier(JumpTarget(id: SetupFocus.refused.row))   // The refused notice's Show
       Caption(readable ? HardwareText.refusedReadable : HardwareText.refusedUnreadable)
       WrappingButton(HardwareText.recover) { state.recoverStudio() }
       Caption(HardwareText.recoverLine)
@@ -231,7 +231,7 @@ private struct RefusedSection: View {
   }
 }
 
-/// Gate F #7: the studio as config.json writes it, when the typed draft cannot take it (a key of the wrong type): shown
+/// The studio as config.json writes it, when the typed draft cannot take it (a key of the wrong type): shown
 /// as written, with why, never passed off as an empty draft.
 private struct UnreadableSection: View {
   let raw: HardwarePage.Unreadable
@@ -247,7 +247,7 @@ private struct UnreadableSection: View {
   }
 }
 
-/// v9.12 (Step 2b): M6's map on a plain ES-8 over USB: the check's text and the one button that assigns exactly the
+/// v0.1's map on a plain ES-8 over USB: the check's text and the one button that assigns exactly the
 /// ES-8's USB channels.
 private struct RepairSection: View {
   @EnvironmentObject var state: RackBridgeState
@@ -282,7 +282,7 @@ private struct InterfaceSection: View {
     let steps = SetupSteps.lines(snapshot, draft: draft)
     Section {
       if !steps.isEmpty {
-        // Phase E (design §2.4): while the interface is not connected, the three numbered lines over the section's rows;
+        // While the interface is not connected, the three numbered lines over the section's rows;
         // the Audio interface focus (the offline notice's Show) lands here, the interface's row and its Change… below.
         VStack(alignment: .leading, spacing: 4) {
           ForEach(steps, id: \.self) { Text($0).fitsWidth() }
@@ -292,7 +292,7 @@ private struct InterfaceSection: View {
       }
       ForEach(Array(layout.records.enumerated()), id: \.element) { k, id in
         if let d = draft.devices.first(where: { $0.id == id }) {
-          // Phase D: the first record is the Audio interface focus, unless the numbered lines stand over it (phase E).
+          // The first record is the Audio interface focus, unless the numbered lines stand over it.
           DeviceRow(snapshot: snapshot, device: d, detected: detected)
             .modifier(JumpTarget(id: k == 0 && steps.isEmpty ? SetupFocus.audioInterface.row : "\(SetupFocus.audioInterface.row).\(id)"))
         }
@@ -300,17 +300,17 @@ private struct InterfaceSection: View {
       if let line = layout.severalLine { Caption(line, color: .orange) }
       if layout.records.isEmpty {
         Text(HardwareDraft.emptyInterfaceLine).fitsWidth()
-        // Phase G: the dead end, stated: no interface connected, nothing can be added.
+        // The dead end, stated: no interface connected, nothing can be added.
         if layout.addRows.isEmpty { Caption(HardwareText.noneConnected, color: .orange) } else { Caption(HardwareText.detectedDevicesLine) }
       }
       ForEach(layout.addRows, id: \.device.uid) { row in
         let d = row.device
         VStack(alignment: .leading, spacing: 4) {
           Text(row.title).fitsWidth()
-          // Phase G: the row's buttons one under the other (side by side the two texts asked for more than 396 pt).
+          // The row's buttons one under the other (side by side the two texts asked for more than 396 pt).
           VStack(alignment: .leading, spacing: 4) {
             if let sug = row.suggestion {
-              // Phase G: the interface and its module, whose Edit form opens with what it assumed.
+              // The interface and its module, whose Edit form opens with what it assumed.
               Button(sug.title) {
                 state.addHardware { draft in draft.addDevice(uid: d.uid, name: d.name).map { draft.addBase(sug.type, device: $0) } }
               }
@@ -336,8 +336,8 @@ private struct InterfaceSection: View {
   }
 }
 
-/// One interface record: its name, status, start error, notices, the replaced line, Change… and (Phase G) Remove
-/// interface with its confirmation (its trim and buffer are on Audio and timing, phase D).
+/// One interface record: its name, status, start error, notices, the replaced line, Change… and Remove
+/// interface with its confirmation (its trim and buffer are on Audio and timing).
 private struct DeviceRow: View {
   @EnvironmentObject var state: RackBridgeState
   @Environment(\.menusInert) private var inert
@@ -356,15 +356,15 @@ private struct DeviceRow: View {
           state.go(.audio(focus: .interface(device.id)))
         }
       }
-      // Phase G: "connected · not applied yet" (an interface just added) is information, not an error.
+      // "connected · not applied yet" (an interface just added) is information, not an error.
       Caption(status, color: status.hasPrefix("running") || status.hasPrefix("connected") ? .secondary
                 : status == HardwarePage.notConnected ? .orange : status == "stopped" ? .secondary : .red)
       if let e = HardwarePage.startError(device, snapshot) { Caption(e, color: .orange) }
-      // T18-3: the bridge's notices for this device (a buffer size not applied on Live's own device, …).
+      // The bridge's notices for this device (a buffer size not applied on Live's own device, …).
       ForEach(HardwarePage.notices(device, snapshot), id: \.self) { Caption($0, color: .orange) }
-      // T18-4: a replaced record starts without the trim and buffer size of the device it replaced.
+      // A replaced record starts without the trim and buffer size of the device it replaced.
       if page.replaced(device.id) { Caption("Replaced: its trim and buffer size start afresh (those were the previous device's).") }
-      // Phase G: Change… chose an interface that cannot hold the modules as mapped: one sentence here, two ways on.
+      // Change… chose an interface that cannot hold the modules as mapped: one sentence here, two ways on.
       if let misfit = page.misfit(device.id, detected: detected) {
         Caption(misfit, color: .orange)
         if page.removing == StartEmpty.key(device.id) {
@@ -395,11 +395,11 @@ private struct DeviceRow: View {
       }
       if page.removing == InterfaceRemoval.key(device.id) { InterfaceRemoval(snapshot: snapshot, device: device) }
     }
-    .frame(maxWidth: .infinity, alignment: .leading)   // phase D: a focus's flash spans the row
+    .frame(maxWidth: .infinity, alignment: .leading)   // A focus's flash spans the row
   }
 }
 
-/// Phase G: "Start this interface empty"'s confirmation, under the interface's row: the modules that go and the instances
+/// "Start this interface empty"'s confirmation, under the interface's row: the modules that go and the instances
 /// that lose ports (as a module's Remove lists them), then Remove or Keep.
 private struct StartEmpty: View {
   @EnvironmentObject var state: RackBridgeState
@@ -416,7 +416,7 @@ private struct StartEmpty: View {
     VStack(alignment: .leading, spacing: 4) {
       Caption("Removes \(labels.joined(separator: ", ")) from \(device.name)." + (losses.isEmpty ? "" : " \(HardwareDraft.lossLine(losses))."),
               color: .orange)
-        .fixedSize(horizontal: false, vertical: true)   // Gate G: in the row it was cut to one line at 420 pt (the losses lost)
+        .fixedSize(horizontal: false, vertical: true)   // In the row it was cut to one line at 420 pt (the losses lost)
       HStack(spacing: 8) {
         Button(HardwareText.removeModules) {
           state.editHardware { $0.emptyDevice(device.id) }
@@ -461,7 +461,7 @@ private struct LiveDeviceSection: View {
           .accessibilityLabel(HardwareTitle.livePlaysOn)
         Spacer(minLength: 0)
       }
-      .modifier(JumpTarget(id: SetupFocus.livePlaysOn.row))   // phase D: the sample-rate notice's Show (phase E)
+      .modifier(JumpTarget(id: SetupFocus.livePlaysOn.row))   // The sample-rate notice's Show
       let fields = state.hardware.custom(snapshot).liveFields
       if !fields.isEmpty {
         CustomMark(fields: fields, accessibility: HardwarePage.Custom.accessibility(fields)) {
@@ -492,12 +492,12 @@ private struct ModulesSection: View {
         ModuleRow(snapshot: snapshot, module: row.module, detected: detected)
       }
       Menu {
-        // Phase H: one flat list of every module; an entry this setup has nowhere to connect is greyed, its help says why.
-        // A module added opens in its Edit form, Connected to first (Phase G: what it assumed, to change).
+        // One flat list of every module; an entry this setup has nowhere to connect is greyed, its help says why.
+        // A module added opens in its Edit form, Connected to first (what it assumed, to change).
         ForEach(draft.addChoices(device: device.id), id: \.type) { c in
           Button(c.title) {
             if c.type == "generic" { state.setHardwareView { $0.openGeneric(device: device.id) } }
-            else { state.addHardware { $0.addFromMenu(c.type, device: device.id, detected: detected) } }   // Task 5: named banks
+            else { state.addHardware { $0.addFromMenu(c.type, device: device.id, detected: detected) } }   // Named banks
           }
           .disabled(c.why != nil)
           .help(c.why ?? "")
@@ -528,14 +528,14 @@ private struct ModuleRow: View {
       HStack(spacing: 8) {
         Text(module.label).fitsWidth(ideal: 120)   // beside two buttons: the row asks for no more than the page gives
         Button(editing ? "Done" : "Edit") { state.setHardwareView { $0.editing = editing ? nil : module.id } }
-          .accessibilityLabel("\(editing ? "Done editing" : "Edit") \(module.label)")   // T18-8: one label per module
+          .accessibilityLabel("\(editing ? "Done editing" : "Edit") \(module.label)")   // One label per module
         Button("Remove") { state.setHardwareView { $0.removing = module.id } }
           .accessibilityLabel("Remove \(module.label)")
       }
       Caption(HardwareDraft.moduleLine(module, in: draft))
       let fields = page.custom(snapshot).moduleFields(module.id)
       if !fields.isEmpty {
-        // Phase G: a module's channels and pair are in its Edit form; the mark opens it.
+        // A module's channels and pair are in its Edit form; the mark opens it.
         CustomMark(fields: fields, accessibility: HardwarePage.Custom.editAccessibility(fields, module: module.label)) {
           state.setHardwareView { $0.showModule(module.id) }
         }
@@ -550,7 +550,7 @@ private struct ModuleRow: View {
   }
 }
 
-/// Removing a module lists what goes with it and the instances that lose ports first (design §11.1, F14).
+/// Removing a module lists what goes with it and the instances that lose ports first (F14).
 private struct RemoveConfirm: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
@@ -579,7 +579,7 @@ private struct RemoveConfirm: View {
   }
 }
 
-/// A module's fields (Hardware page 0.2.1). Phase H: Connected to first (what is physically possible for its type in
+/// A module's fields (Hardware page 0.2.1). Connected to first (what is physically possible for its type in
 /// this setup; changing it re-defaults what depends on it), then those fields (an expander's header, a base module's first
 /// output and input with each jack's channel, an ES-5's pair or data channels), the sentence of what it uses with the
 /// lines saying where that is a guess, the check's error when it names this module; then its label, the ESX-8CV's range,
@@ -602,7 +602,7 @@ private struct ModuleEditor: View {
       let impossible = draft.impossibleWiring(module.id)
       if let w = impossible { Caption(w, color: .red) }
       if module.type == "es6" { LightpipeMenu(module: module, detected: detected) }
-      // Phase H: an interface's own ADAT port is an assumption; a wiring the migration chose asks to be confirmed.
+      // An interface's own ADAT port is an assumption; a wiring the migration chose asks to be confirmed.
       ForEach(HardwareText.connectionCaptions(for: module, in: draft), id: \.self) { Caption($0, color: $0 == HardwareText.wiringToConfirm ? .orange : .secondary) }
       if module.wiringToConfirm == true {
         Button(HardwareText.wiredSo) { state.editHardware { $0.confirmWiring(module.id) } }.fixedSize()
@@ -617,7 +617,7 @@ private struct ModuleEditor: View {
       Caption(HardwareDraft.placement(module, in: draft))
       ForEach(HardwareText.formCaptions(for: module, in: draft, detected: detected), id: \.self) { Caption($0) }
       if draft.guessed.contains(module.id), module.onDevice {
-        // Phase H: the guessed channels are right as they are (the check line goes, as after an edit).
+        // The guessed channels are right as they are (the check line goes, as after an edit).
         Button(HardwareText.channelsChecked) { state.editHardware { $0.guessed.remove(module.id) } }.fixedSize()
       }
       if let e = state.hardware.fieldError(module, snapshot), e != impossible.map({ StatusText.plain($0) }) { Caption(e, color: .red) }
@@ -645,11 +645,11 @@ private struct ModuleEditor: View {
   }
 }
 
-/// Phase H: a module's Connected to, one menu of what this setup offers for its type (`HardwareDraft.connectionChoices`:
+/// A module's Connected to, one menu of what this setup offers for its type (`HardwareDraft.connectionChoices`:
 /// USB or an interface's ADAT out for an ES-8, an ADAT out for an ES-3, a header for an ES-5, ES-6 or ESX, its own jacks
 /// for a generic interface); a choice re-defaults what depends on it (`connect`). It replaced the ES-8's "Connected by"
 /// and the hosted modules' "On".
-/// Phase H: an ES-6's second wiring field: where its lightpipe goes (an ES-8's ADAT input, or an ADAT input of its
+/// An ES-6's second wiring field: where its lightpipe goes (an ES-8's ADAT input, or an ADAT input of its
 /// interface), its inputs set again at that bank's positions (`setLightpipe`).
 private struct LightpipeMenu: View {
   @EnvironmentObject var state: RackBridgeState
@@ -696,8 +696,8 @@ private struct ConnectedToMenu: View {
 
 /// Hardware page 0.2.1: the rare field at the bottom, closed by default (`HardwarePage.advancedOpen`, view state). Its
 /// first row opens and closes it; open, Live's output channel is a row of the form itself with the id a "custom" mark
-/// scrolls to (review in Live: inside a DisclosureGroup's content ids were never found, so the jump did nothing), and
-/// its one line says what it is for. Phase G: a module's channels and pair are in its Edit form, Remove interface on the
+/// scrolls to (inside a DisclosureGroup's content ids were never found, so the jump did nothing), and
+/// its one line says what it is for. A module's channels and pair are in its Edit form, Remove interface on the
 /// interface's row. The row a jump lands on flashes (`HardwarePage.highlighted`).
 private struct AdvancedSection: View {
   @EnvironmentObject var state: RackBridgeState
@@ -732,7 +732,7 @@ private struct AdvancedSection: View {
   }
 }
 
-/// Owner's review; Phase G: Remove interface's confirmation, under the interface's row in the Audio interface section,
+/// Remove interface's confirmation, under the interface's row in the Audio interface section,
 /// with the instances that lose ports.
 private struct InterfaceRemoval: View {
   @EnvironmentObject var state: RackBridgeState
@@ -753,7 +753,7 @@ private struct InterfaceRemoval: View {
       Caption("Removes \(device.name) and every module on it." + (losses.isEmpty ? "" : " \(HardwareDraft.lossLine(losses))."),
               color: losses.isEmpty ? .secondary : .orange)
       HStack(spacing: 8) {
-        // Phase G: named as the row's button it confirms (a module row's Remove is another button on the same page).
+        // Named as the row's button it confirms (a module row's Remove is another button on the same page).
         Button(HardwareText.removeInterface) {
           state.editHardware { $0.removeDevice(device.id) }
           state.setHardwareView { $0.removing = nil }
@@ -788,9 +788,9 @@ private struct LiveChannel: View {
   }
 }
 
-/// Phase G: a module's channels in its Edit form (they were in Advanced): First output / First input and Per-jack
+/// A module's channels in its Edit form (they were in Advanced): First output / First input and Per-jack
 /// channels for a base module but a generic interface (whose form holds them); an ES-5's pair on an ES-8 or ES-3, set as
-/// the ES-5 is connected (review round 1), and its two data channels on an ES-9. Phase H: their lines follow the form's
+/// the ES-5 is connected, and its two data channels on an ES-9. Their lines follow the form's
 /// sentence (`HardwareText.formCaptions`).
 private struct ModuleChannels: View {
   @EnvironmentObject var state: RackBridgeState
@@ -880,7 +880,7 @@ private struct PerJackChannels: View {
   }
 }
 
-/// Design §4.5: a generic interface (add or edit): label, outputs 0-32 and inputs 0-24 from their first channels, the
+/// A generic interface (add or edit): label, outputs 0-32 and inputs 0-24 from their first channels, the
 /// volts at full scale (no default), the DC flag; the hint and the cabling warning.
 private struct GenericFormSection: View {
   @EnvironmentObject var state: RackBridgeState

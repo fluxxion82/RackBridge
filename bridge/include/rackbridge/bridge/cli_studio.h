@@ -1,5 +1,5 @@
 #pragma once
-// M7 Task 22: bridge_cli --print-studio. Reads config.json (never through ConfigStore::load(), which can write) and
+// bridge_cli --print-studio. Reads config.json (never through ConfigStore::load(), which can write) and
 // prints the studio as the v3 file a save would write (toJson: studioJson's keys "devices", "nextDeviceId", "liveDevice",
 // "modules", the trims by port name, none of v2's device keys) with "origin" ("migrated" or "explicit") and, for a
 // refused studio, "refused" (the reason; the studio as read, see printStudioText). No device, no bridge, no lock. Header-only: its users (bridge_cli, bridge_tests) add engine/third_party for
@@ -15,7 +15,7 @@ namespace rackbridge::bridge::cli {
 
 inline const char* studioOriginName(StudioOrigin o) { return o == StudioOrigin::Explicit ? "explicit" : "migrated"; }
 
-// The printed JSON (keys sorted, two-space indent). Task 22/23 fixes: a studio the reader refused for a reason other than
+// The printed JSON (keys sorted, two-space indent). A studio the reader refused for a reason other than
 // studioError() (studioAsRead kept: `studio` holds only what was read up to the fault) prints its studio keys as written
 // (those the file has, as the Hardware page shows it, shownStudioJson), the rest as a save would write it; one whose text
 // is not a JSON object (a config.json that does not parse) prints no studio and no other key read from it, only the
@@ -53,7 +53,7 @@ inline int printStudioFromText(const std::string& text, const std::string& label
   return 0;
 }
 
-// <dir>/config.json printed into `out` (0), or why not into `err` (1). Read-only by construction (Task 22/23 fixes): the
+// <dir>/config.json printed into `out` (0), or why not into `err` (1). Read-only by construction: the
 // file's bytes are read once (readConfigText) and parsed by printStudioFromText; nothing here can create, rename or write
 // a file (ConfigStore::load() would write the defaults for a missing file and rename a broken one to .broken).
 inline int printStudioFromDir(const std::filesystem::path& dir, std::string& out, std::string& err) {

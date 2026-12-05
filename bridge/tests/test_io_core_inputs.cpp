@@ -1,4 +1,4 @@
-// M4: the io core's input edge (trims, meters, counters, the trim run's stream) and the route banks' publication.
+// The io core's input edge (trims, meters, counters, the trim run's stream) and the route banks' publication.
 #include "doctest/doctest.h"
 #include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
@@ -119,7 +119,7 @@ TEST_CASE("io core inputs: a published Mixer bank renders the trimmed inputs; he
 }
 
 TEST_CASE("io core inputs: a hold settles once the io thread rendered the fade; a fence adds its frames; a start clears holds") {
-  // Codex round 1 #7, #10: hold entry and exit are io-acknowledged; the ticket settles only after the 10 ms fade (480
+  // Hold entry and exit are io-acknowledged; the ticket settles only after the 10 ms fade (480
   // frames at 48 kHz, plus one) has been rendered in cycles that read the change.
   Rig r;
   const uint32_t a = r.io->allocate();
@@ -156,16 +156,16 @@ TEST_CASE("io core inputs: a hold settles once the io thread rendered the fade; 
   r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});   // a start: every hold goes (its run ended)
   CHECK(r.io->inputHeld() == 0);
   CHECK(r.io->outputHeld() == maskPorts(0));
-  CHECK(r.io->setInputHeld(25, true) != 0);                 // out of range (M7: inputs 1..24): no change, a ticket all the same
+  CHECK(r.io->setInputHeld(25, true) != 0);                 // out of range (inputs 1..24): no change, a ticket all the same
   CHECK(r.io->inputHeld() == 0);
-  r.io->setInputHeld(9, true);                              // in range since M7 (review fix Opus Task 6 #7)
+  r.io->setInputHeld(9, true);                              // in range
   CHECK(r.io->inputHeld() == (1u << 8));
   r.io->setInputHeld(24, true);
   CHECK(r.io->inputHeld() == ((1u << 8) | (1u << 23)));
 }
 
 TEST_CASE("io core inputs: a later hold change never shortens an outstanding fence") {
-  // Codex round 3 #2: a fence posted, then another caller's change with no fence (an output hold lifted): the fence's
+  // A fence posted, then another caller's change with no fence (an output hold lifted): the fence's
   // ticket, and the later one, settle only after the fence's whole duration from its own first cycle.
   Rig r;
   r.io->setOutputHeld(PortId(V01Port::Es8Out, 1), true);
@@ -179,7 +179,7 @@ TEST_CASE("io core inputs: a later hold change never shortens an outstanding fen
   }
   CHECK(frames >= 5000 + 481);                              // the fence's deadline, not the later change's
   CHECK(r.io->holdSettled(later));
-  // Codex round 4: both writes before the io thread's next cycle: the fence is carried into the later word.
+  // Both writes before the io thread's next cycle: the fence is carried into the later word.
   r.io->setOutputHeld(PortId(V01Port::Es8Out, 2), true);
   const uint32_t fence2 = r.io->holdFence(5000);
   const uint32_t later2 = r.io->setOutputHeld(PortId(V01Port::Es8Out, 2), false);
@@ -201,7 +201,7 @@ TEST_CASE("io core inputs: a later hold change never shortens an outstanding fen
 }
 
 TEST_CASE("io core inputs: a restart drops an unseen fence; a fresh hold settles after the fade alone") {
-  // Codex round 5: a fence posted, then a stop (reclaim) or a start (prepare) before any cycle saw it.
+  // A fence posted, then a stop (reclaim) or a start (prepare) before any cycle saw it.
   for (int path = 0; path < 2; ++path) {
     CAPTURE(path);
     Rig r;
@@ -392,7 +392,7 @@ TEST_CASE("io core inputs: readers on other threads see whole snapshots while th
   CHECK(s.in[3].clips == 60);
 }
 
-// ---- Fix batch B (rev5, rev7 reviews) ----
+// ---- Fix batch B (rev7 reviews) ----
 
 namespace {
 // Renders 64-frame cycles until `ticket` settles; the frames rendered, or -1 after `max` frames.
@@ -584,11 +584,11 @@ TEST_CASE("io core inputs: readers see whole snapshots across prepare's and recl
   CHECK(reads.load() > 0);
 }
 
-TEST_CASE("io core inputs (M7): input 20 is metered, trimmed and handed to the routes like input 1") {
+TEST_CASE("io core inputs: input 20 is metered, trimmed and handed to the routes like input 1") {
   Rig r;
   const uint32_t a = r.io->allocate();
   r.io->setInputTrim(20, 10.5, 0.1, true);
-  // Phase D fixes (T15-2): a Mixer route reading input 20 (source sourceOfInput(19)) on out 2 renders its trimmed volts.
+  // A Mixer route reading input 20 (source sourceOfInput(19)) on out 2 renders its trimmed volts.
   REQUIRE(r.io->publishRoutes(a, mixer(2, {int(sourceOfInput(19))})) == RoutePublish::Pushed);
   std::vector<float> x(kFrames, 0.2f);
   for (int k = 0; k < 2; ++k) {   // the route fades in over 10 ms: the second cycle ends at full level

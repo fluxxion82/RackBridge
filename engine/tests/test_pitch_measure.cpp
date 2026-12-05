@@ -321,7 +321,7 @@ TEST_CASE("pitch measure: the fine stage only takes a converged interior peak wi
   CHECK_FALSE(pm.finePeriod(flat.data(), flat.size(), 6000.0));   // no curvature: no peak
 }
 
-// Design §3.1: a 1 s window at 44.1 kHz costs under 10 ms. Enforced in an optimised build (NDEBUG, which the Release
+// A 1 s window at 44.1 kHz costs under 10 ms. Enforced in an optimised build (NDEBUG, which the Release
 // configuration defines: check.sh's "engine Release timing" section, part of --all); the Debug and sanitizer builds
 // only bound it at 250 ms so they cannot flake, and print the time.
 TEST_CASE("pitch measure: a 1 s window at 44.1 kHz costs under 10 ms") {

@@ -117,7 +117,7 @@ std::vector<DeviceInfo> listOutputDevices() {
       std::string n = stringProp(id, kAudioObjectPropertyElementName, kAudioObjectPropertyScopeOutput, c);
       d.channelNames.push_back(n.empty() ? "Out " + std::to_string(c) : n);
     }
-    d.inputChannelNames.reserve(d.inputChannels);   // M7: bridge_cli --list prints them (the hardware facts, Task 0)
+    d.inputChannelNames.reserve(d.inputChannels);   // bridge_cli --list prints them (the hardware facts)
     for (uint32_t c = 1; c <= d.inputChannels; ++c) {
       std::string n = stringProp(id, kAudioObjectPropertyElementName, kAudioObjectPropertyScopeInput, c);
       d.inputChannelNames.push_back(n.empty() ? "In " + std::to_string(c) : n);
@@ -216,16 +216,16 @@ struct CoreAudioClient::Impl {
   RenderFn render;
   std::vector<std::vector<float>> scratch;
   std::vector<float*> scratchPtrs;
-  std::vector<std::vector<float>> inScratch;   // M4: one per ES-8 input, maxFrames each, while the plan is on
+  std::vector<std::vector<float>> inScratch;   // One per ES-8 input, maxFrames each, while the plan is on
   std::vector<float*> inScratchPtrs;
   IoCycleState io;
 
   mutable std::mutex errMutex;
   std::string lastError;
-  std::string inputError;   // M4, under errMutex
+  std::string inputError;   // under errMutex
   mutable std::mutex timingMutex;
   DeviceTiming timing;
-  TimingPublication publication;   // review round 3: the listeners' completed publications (timingSnapshot)
+  TimingPublication publication;   // The listeners' completed publications (timingSnapshot)
 
   bool onQueue() const { return dispatch_get_specific(&gQueueKey) == this; }
   void runSync(void (^work)()) { if (onQueue()) work(); else dispatch_sync(queue, work); }
@@ -273,7 +273,7 @@ struct CoreAudioClient::Impl {
 };
 
 void CoreAudioClient::Impl::teardownLocked(ClientState next) {
-  // M3: published first, before AudioDeviceStop blocks and long before generation() moves below: a commit point that
+  // Published first, before AudioDeviceStop blocks and long before generation() moves below: a commit point that
   // reads invalidations() after this line refuses (Bridge::clientInvalidations, the plug-in's Save).
   self->invalidations_.fetch_add(1, std::memory_order_seq_cst);
   if (self->onTeardownBegin) self->onTeardownBegin();
@@ -343,7 +343,7 @@ OSStatus CoreAudioClient::Impl::readTiming(AudioDeviceID d, DeviceTiming& t, uin
   t.bufferFrames = buf;
   t.safetyOffset = safety;
   t.outputLatency = devLatency + streamLatency;
-  // M4: the input side, optional (0 when a read fails: the trim's settle then leans on its 150 ms floor).
+  // The input side, optional (0 when a read fails: the trim's settle then leans on its 150 ms floor).
   UInt32 inSafety = 0, inLatency = 0, inStreamLatency = 0;
   if (getProp(d, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeInput, inSafety) != noErr) inSafety = 0;
   if (getProp(d, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeInput, inLatency) != noErr) inLatency = 0;
@@ -355,7 +355,7 @@ OSStatus CoreAudioClient::Impl::readTiming(AudioDeviceID d, DeviceTiming& t, uin
   return noErr;
 }
 
-// M4, step 7: the HAL reads and the usage write around setupInputs() (pure, tested), then the input scratch. True when
+// The HAL reads and the usage write around setupInputs() (pure, tested), then the input scratch. True when
 // the plan is on; false with nothing changed (inputError set when inputs were asked for): the caller switches every
 // input stream off as before when the decision says allOff.
 bool CoreAudioClient::Impl::planInputsLocked(const InputRequest& inputs, const std::vector<AudioStreamID>& inStreams) {
@@ -376,7 +376,7 @@ bool CoreAudioClient::Impl::planInputsLocked(const InputRequest& inputs, const s
     StreamUsage usage = streamUsageMask(reinterpret_cast<void*>(proc), uint32_t(streams), mask);
     return applyStreamUsage(device, kAudioObjectPropertyScopeInput, proc, usage);
   });
-  if (!setup.error.empty() || !setup.plan.skipped.empty()) {   // phase D fixes (T15-1): an input left out says why too
+  if (!setup.error.empty() || !setup.plan.skipped.empty()) {   // An input left out says why too
     std::lock_guard<std::mutex> l(errMutex);
     inputError = !setup.error.empty() ? setup.error : setup.plan.skipped;
   }
@@ -410,7 +410,7 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
   Float64 sr = 0;
   st = getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, sr);
   if (st != noErr) return fail(error, statusText("could not read sample rate", st));
-  // M7 (design §4.3, §8.7): which rates a studio device may run at is its modules' rule, checked by the bridge
+  // Which rates a studio device may run at is its modules' rule, checked by the bridge
   // (studioError with the device's rate) before it starts an engine; the timing tap runs at Live's rate, whatever it
   // is. The client only refuses what the renderer cannot (Renderer clamps to 8 k..384 k).
   if (!(sr >= 8000.0 && sr <= 384000.0)) {
@@ -439,7 +439,7 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
   st = readTiming(dev, t, &maxFrames, &deviceMaxFrames);
   if (st != noErr) return fail(error, statusText("could not read device timing", st));
   { std::lock_guard<std::mutex> l(timingMutex); timing = t; }
-  publication.set(t);   // review round 3: before any listener is installed (step 8)
+  publication.set(t);   // Before any listener is installed (step 8)
   // The device's maximum buffer size, published in every timing snapshot (TimingSnapshot::maxFrames): it bounds
   // the plug-in's cycle-offset guard and, unlike bufferFrames, cannot lag a buffer-size change. It comes from the
   // same BufferFrameSizeRange read as the scratch size, but unclamped (the scratch clamp is ours, not the device's).
@@ -463,7 +463,7 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
   if (st != noErr || !procId) { procId = nullptr; return fail(error, statusText("AudioDeviceCreateIOProcID failed", st)); }
 
   // 7. Input streams off for our IOProc: output-only IO, so the host is never asked for microphone access on our behalf.
-  //    M4: unless the bridge asks for the ES-8 inputs (its enable latch, after the plug-in's permission check): then
+  //    Unless the bridge asks for the ES-8 inputs (its enable latch, after the plug-in's permission check): then
   //    only the streams that carry them are on (planInputsLocked); if that fails, every input stream goes off as before.
   const auto inStreams = objectList(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
   if (!planInputsLocked(inputs, inStreams) && !inStreams.empty()) {   // setupInputs: allOff whenever streams exist and the plan is off
@@ -524,7 +524,7 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
       const uint64_t tok = token;
       const AudioDeviceID devId = device;
       if (!impl || impl->startToken != tok) return;
-      impl->publication.begin();   // review rounds 2-3: odd until the re-read timing is stored
+      impl->publication.begin();   // Rounds 2-3: odd until the re-read timing is stored
       DeviceTiming nt;
       if (impl->readTiming(devId, nt, nullptr) != noErr) { impl->publication.abort(); return; }   // the old timing stands
       {
@@ -537,7 +537,7 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
       impl->notify(ClientState::Running);
     });
   if (st == noErr) {
-    // Review round 1 (design §8.4: a latency change recomputes the alignment under a new epoch): the device's output
+    // Review round 1: the device's output
     // latency and every output stream's latency report through the buffer size's handler (the timing re-read, then
     // Running: the bridge restarts a foreign engine, and refreshes a same-device engine's flush wait).
     const AudioObjectPropertyAddress la = addr(kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput);

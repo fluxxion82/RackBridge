@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Phase G (setup for anyone's rig): the editor on a new install (the plug-in's first-run setup: no interface, no
+/// Setup for anyone's rig: the editor on a new install (the plug-in's first-run setup: no interface, no
 /// module, the bridge's "config: the studio has no device"), the page's model for adding and for Change…, and every
 /// first-run text read as a stranger reads it.
 final class FirstRunTests: XCTestCase {

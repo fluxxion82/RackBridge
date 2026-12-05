@@ -54,7 +54,7 @@ TEST_CASE("instance state round-trips, defaults to the clock role, and reads nul
   CHECK(back->clock.resetPort == PortRef("es5.gate3"));
   auto unknown = instanceStateFromJson(R"({"version":1,"role":"clock","label":"x","clock":{"clockPort":"es9.out1"}})", err);
   REQUIRE(unknown.has_value());
-  CHECK(unknown->clock.clockPort == "es9.out1");   // M7: a name this studio does not have is kept (design §5.4)
+  CHECK(unknown->clock.clockPort == "es9.out1");   // A name this studio does not have is kept
 }
 
 // ---- Per-field parsing, ranges, trim, and never-throwing serialisation ----
@@ -156,7 +156,7 @@ TEST_CASE("studio config: non-default fields round-trip") {
   std::string err;
   auto back = studioConfigFromJson(toJson(c), err);
   REQUIRE(back.has_value());
-  CHECK(back->version == kConfigVersion);   // Phase H: written as version 4
+  CHECK(back->version == kConfigVersion);   // Written as version 4
   int fv = 0;
   REQUIRE(studioConfigFromJson(toJson(c), err, &fv)); CHECK(fv == kConfigVersion);
   CHECK(back->es8OutDeviceChannels == c.es8OutDeviceChannels);
@@ -179,7 +179,7 @@ TEST_CASE("instance state: per-field defaults and edge cases") {
   std::string err;
   auto e = instanceStateFromJson("{}", err);
   REQUIRE(e.has_value());
-  CHECK(e->version == 3); CHECK(e->role == Role::Clock); CHECK(e->label.empty());   // M7: read as version 3
+  CHECK(e->version == 3); CHECK(e->role == Role::Clock); CHECK(e->label.empty());   // Read as version 3
   CHECK(e->clock.clockPort.empty()); CHECK(e->clock.runPort.empty());
   CHECK(e->clock.resetPort.empty());
   for (const char* t : {"{not json", "", "[]", "\"x\"", "null"}) {
@@ -234,7 +234,7 @@ TEST_CASE("studio config v2 carries a scale and offset per ES-8 output, bounded"
 
 TEST_CASE("instance state v2 keeps every role's settings and names the role") {
   InstanceState s;
-  CHECK(s.version == 3);   // M7
+  CHECK(s.version == 3);
   CHECK(s.role == Role::Clock);
   CHECK(s.voice.voices == 1);
   CHECK(s.voice.mode == VoiceMode::Mono);
@@ -279,7 +279,7 @@ TEST_CASE("instance state v2 tolerates a v1 payload and bad values") {
   const auto v1 = instanceStateFromJson(R"({"version":1,"role":"clock","label":"Clock A","clock":{"clockPort":"es5.gate1","runPort":null,"resetPort":null}})", err, &fileVersion);
   REQUIRE(v1);
   CHECK(fileVersion == 1);
-  CHECK(v1->version == 3);   // a version below 3 is normalised on read (M7): the next save writes v3; the caller sees the file's version
+  CHECK(v1->version == 3);   // a version below 3 is normalised on read: the next save writes v3; the caller sees the file's version
   const auto v9 = instanceStateFromJson(R"({"version":9,"role":"cv"})", err, &fileVersion);
   REQUIRE(v9);
   CHECK(fileVersion == 9);
@@ -332,7 +332,7 @@ TEST_CASE("toJson clamps non-finite and out-of-range values on write") {
   CHECK(bc->es8OutOffset[3] == 0.0);
 }
 
-// ---- M4 part 2: routes in the instance state, the Mixer role, the inputs switch ----
+// ---- Part 2: routes in the instance state, the Mixer role, the inputs switch ----
 
 namespace {
 Route route(uint16_t id, RouteDest d, uint8_t index, uint8_t source = 1) {
@@ -372,7 +372,7 @@ TEST_CASE("instance state: routes round-trip per role with stable names") {
   REQUIRE(back->voice.routes.size() == 3);
   const Route& b = back->voice.routes[0];
   CHECK(b.id == 3);
-  CHECK(b.source == 1);                       // M7: "an input", identified by its name
+  CHECK(b.source == 1);                       // "an input", identified by its name
   CHECK(routeInputName(b) == "es8.in2");
   CHECK(b.dest == RouteDest::VoicePitch);
   CHECK(b.index == 0);
@@ -393,7 +393,7 @@ TEST_CASE("instance state: routes round-trip per role with stable names") {
   CHECK(roleFromName("mixer") == Role::Mixer);
 }
 
-TEST_CASE("instance state: a state without routes, and bad routes, load as an M3 state would") {
+TEST_CASE("instance state: a state without routes, and bad routes, load as an older state would") {
   std::string err;
   const auto m3 = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"voices":2}})", err);
   REQUIRE(m3);
@@ -417,7 +417,7 @@ TEST_CASE("instance state: a state without routes, and bad routes, load as an M3
                                        err);
   REQUIRE(s);
   REQUIRE(s->voice.routes.size() == 2);
-  CHECK(s->voice.routes[0].id == 2);   // M7: an input this studio may not have is kept, unresolved (design §5.4)
+  CHECK(s->voice.routes[0].id == 2);   // An input this studio may not have is kept, unresolved
   CHECK(routeInputName(s->voice.routes[0]) == "es8.in5");
   const Route& r = s->voice.routes[1];
   CHECK(r.id == 6);
@@ -427,7 +427,7 @@ TEST_CASE("instance state: a state without routes, and bad routes, load as an M3
   CHECK(r.slewMs == doctest::Approx(0.0));   // clamped by normaliseRoute
   CHECK(s->mixer.outputPorts == std::array<PortRef, 8>{"es8.out1", "", "", "", "", "", "", "es8.out8"});
   CHECK(s->mixer.routes.empty());
-  // A finite number beyond float range lands on its field's bound, never on the default (Codex fix E3).
+  // A finite number beyond float range lands on its field's bound, never on the default.
   const auto big = instanceStateFromJson(R"({"role":"voice","voice":{"routes":[
       {"id":1,"source":"es8.in1","dest":"pitch","index":1,"amount":1e100,"offset":1e100,"slewMs":1e100},
       {"id":2,"source":"es8.in1","dest":"pitch","index":1,"amount":-1e100,"offset":-1e100,"slewMs":-1e100}]}})",
@@ -517,9 +517,9 @@ TEST_CASE("normaliseRoutes: the role's destinations, unique ids and the counts")
   CHECK(mutableRoleRoutes(st) == nullptr);
 }
 
-TEST_CASE("instance state (M5): generator sources and the Voice aux destination round-trip by name") {
+TEST_CASE("instance state: generator sources and the Voice aux destination round-trip by name") {
   for (int src = 1; src <= int(RouteSource::Env2); ++src) CHECK(routeSourceFromName(routeSourceName(src)) == src);
-  CHECK(routeSourceFromName("") == 0);   // M7: inputs 5..24 have no wire name; their routes name their ports
+  CHECK(routeSourceFromName("") == 0);   // Inputs 5..24 have no wire name; their routes name their ports
   CHECK(routeSourceName(1) == "es8.in1");
   CHECK(routeSourceName(5) == "lfo1");
   CHECK(routeSourceName(8) == "env2");
@@ -552,7 +552,7 @@ TEST_CASE("instance state (M5): generator sources and the Voice aux destination 
   CHECK(back->cv.routes[0].source == uint8_t(RouteSource::Lfo1));
 }
 
-TEST_CASE("instance state (M5): every role's generators round-trip with stable names") {
+TEST_CASE("instance state: every role's generators round-trip with stable names") {
   InstanceState s;
   s.role = Role::Cv;
   LfoSettings& l = s.voice.mod.lfo[1];
@@ -584,7 +584,7 @@ TEST_CASE("instance state (M5): every role's generators round-trip with stable n
   CHECK(text.find(R"("division":"1/16")") != std::string::npos);
   CHECK(text.find(R"("divisionKind":"triplet")") != std::string::npos);
   CHECK(text.find(R"("trigger":"grid")") != std::string::npos);
-  CHECK(text.find(R"("version":3)") != std::string::npos);   // M7: version 3 (the names), M5's keys additive
+  CHECK(text.find(R"("version":3)") != std::string::npos);   // Version 3 (the names), the generator keys additive
   std::string err;
   const auto back = instanceStateFromJson(text, err);
   REQUIRE(back);
@@ -618,8 +618,8 @@ TEST_CASE("instance state (M5): every role's generators round-trip with stable n
   CHECK(&roleMod(*back) == &back->cv.mod);
 }
 
-TEST_CASE("instance state (M6): new instances and missing keys take the role's generator defaults; saved values stay") {
-  // Owner decision 7 (review A7): in a Voice, Env 1 follows the gates; elsewhere both envelopes loop, slower; LFO 2 is not
+TEST_CASE("instance state: new instances and missing keys take the role's generator defaults; saved values stay") {
+  // Owner decision 7: in a Voice, Env 1 follows the gates; elsewhere both envelopes loop, slower; LFO 2 is not
   // LFO 1.
   const ModSettings voice = defaultModSettings(Role::Voice), cv = defaultModSettings(Role::Cv);
   CHECK(voice.env[0].trigger == EnvTrigger::Gate);
@@ -646,7 +646,7 @@ TEST_CASE("instance state (M6): new instances and missing keys take the role's g
   CHECK(sameModSettings(fresh.voice.mod, voice));
   CHECK(sameModSettings(fresh.cv.mod, cv));
   CHECK(sameModSettings(fresh.mixer.mod, cv));
-  // A state without "mod" (M4), or with keys missing, takes them; a saved M5 state keeps every value it wrote.
+  // A state without "mod", or with keys missing, takes them; a saved earlier state keeps every value it wrote.
   std::string err;
   const auto m4 = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"voices":1},"cv":{}})", err);
   REQUIRE(m4);
@@ -657,13 +657,13 @@ TEST_CASE("instance state (M6): new instances and missing keys take the role's g
   CHECK(partial->voice.mod.env[0].trigger == EnvTrigger::Gate);   // missing: the Voice default
   CHECK(partial->voice.mod.env[0].attackMs == 50.f);
   InstanceState saved;
-  saved.voice.mod = ModSettings{};   // an M5 instance: both envelopes Loop 10 / 300, LFO 2 a 1 Hz sine
+  saved.voice.mod = ModSettings{};   // an earlier instance: both envelopes Loop 10 / 300, LFO 2 a 1 Hz sine
   const auto back = instanceStateFromJson(toJson(saved), err);
   REQUIRE(back);
   CHECK(sameModSettings(back->voice.mod, ModSettings{}));
 }
 
-TEST_CASE("instance state (M5): an M4 state loads default generators; junk falls back field by field") {
+TEST_CASE("instance state: an older state loads default generators; junk falls back field by field") {
   std::string err;
   const auto m4 = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"voices":2,"routes":[]}})", err);
   REQUIRE(m4);
@@ -683,7 +683,7 @@ TEST_CASE("instance state (M5): an M4 state loads default generators; junk falls
   CHECK(l.division.base == DivisionBase::Quarter);
   CHECK(l.division.kind == DivisionKind::Dotted);
   const EnvSettings& e = junk->mixer.mod.env[0];
-  CHECK(e.trigger == EnvTrigger::Gate);   // kept outside a Voice: it reads 0 V there (design §5)
+  CHECK(e.trigger == EnvTrigger::Gate);   // kept outside a Voice: it reads 0 V there
   CHECK(e.attackMs == 0.5f);
   CHECK(e.releaseMs == 0.5f);
   CHECK(e.sustainPct == 100.f);
@@ -709,11 +709,11 @@ TEST_CASE("instance state (M5): an M4 state loads default generators; junk falls
   REQUIRE(back);
   CHECK(back->cv.mod.lfo[0].rateHz == 1.f);
   CHECK(back->cv.mod.lfo[1].rateHz == 100.f);
-  CHECK(back->cv.mod.env[0].input == 0);   // M7 review fix: no input (unresolved, reads low) stays so, never es8.in1
+  CHECK(back->cv.mod.env[0].input == 0);   // No input (unresolved, reads low) stays so, never es8.in1
   CHECK(back->cv.mod.env[1].sustainPct == 100.f);
 }
 
-TEST_CASE("instance state (M5): generator names, the inputs a role's routes read, settings compared") {
+TEST_CASE("instance state: generator names, the inputs a role's routes read, settings compared") {
   for (int i = 0; i <= int(LfoShape::SmoothRandom); ++i) CHECK(lfoShapeFromName(lfoShapeName(LfoShape(i))) == LfoShape(i));
   for (int i = 0; i <= int(EnvTrigger::Grid); ++i) CHECK(envTriggerFromName(envTriggerName(EnvTrigger(i))) == EnvTrigger(i));
   for (int i = 0; i <= int(DivisionBase::ThirtySecond); ++i)
@@ -786,7 +786,7 @@ TEST_CASE("instance state (M5): generator names, the inputs a role's routes read
   CHECK(mutableRoleMod(st) == &st.mixer.mod);
 }
 
-TEST_CASE("instance state (M5): a voice's Aux port round-trips per slot; an M4 slot has none") {
+TEST_CASE("instance state: a voice's Aux port round-trips per slot; an older slot has none") {
   InstanceState s;
   s.role = Role::Voice;
   s.voice.voices = 2;
@@ -808,7 +808,7 @@ TEST_CASE("instance state (M5): a voice's Aux port round-trips per slot; an M4 s
   CHECK(m4->voice.slots[0].auxPort.empty());
   const auto junk = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"slots":[{"auxPort":"es8.out9"}]}})", err);
   REQUIRE(junk);
-  CHECK(junk->voice.slots[0].auxPort == "es8.out9");   // M7: an unknown port name is kept (unresolved), as pitchPort's
+  CHECK(junk->voice.slots[0].auxPort == "es8.out9");   // An unknown port name is kept (unresolved), as pitchPort's
 }
 
 TEST_CASE("studio config: the inputs switch defaults on and round-trips") {

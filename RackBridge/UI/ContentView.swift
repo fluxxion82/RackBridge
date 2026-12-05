@@ -22,7 +22,7 @@ struct ContentView: View {
     VStack(spacing: 0) {
       if place.isRack {
         RackHeader(place: place)
-        // Phase D: the setup draft's bar on every rack page while it is not applied (design §2.3), fixed under the header.
+        // The setup draft's bar on every rack page while it is not applied, fixed under the header.
         if let bar = state.rackBar {
           Divider()
           RackBarView(bar: bar, place: place)
@@ -52,8 +52,8 @@ struct ContentView: View {
       }
       .id(place)   // §4.1 step 4: no view state carried from one place to the next
       .disabled(!state.editable)
-      .environment(\.editEpoch, state.snapshot?.stateLoads ?? 0)   // M6: a state load drops the knobs' and fields' drafts
-      .environment(\.restoreEpoch, state.snapshot?.restoreSerial ?? 0)   // fix E: an applied undo drops the knobs' held values
+      .environment(\.editEpoch, state.snapshot?.stateLoads ?? 0)   // A state load drops the knobs' and fields' drafts
+      .environment(\.restoreEpoch, state.snapshot?.restoreSerial ?? 0)   // an applied undo drops the knobs' held values
     }
     .frame(minWidth: 420, idealWidth: 600, maxWidth: .infinity, minHeight: 320, idealHeight: 560, maxHeight: .infinity)
     .background(.windowBackground)   // the plug-in view is transparent; hosts differ in what shows through

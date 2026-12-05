@@ -1,4 +1,4 @@
-// M7 (design §8.6): aggregate facts against the studio: encoded data refused on a resampled sub-device, notices,
+// Aggregate facts against the studio: encoded data refused on a resampled sub-device, notices,
 // nested aggregates, unreadable facts.
 #include "doctest/doctest.h"
 #include "rackbridge/aggregate.h"
@@ -93,7 +93,7 @@ TEST_CASE("aggregate: unreadable facts refuse encoded data; nested aggregates ar
   CHECK(c.notices.empty());
 }
 
-TEST_CASE("aggregate (review round 1): a clock device overrides the main sub-device and resamples every other one") {
+TEST_CASE("aggregate: a clock device overrides the main sub-device and resamples every other one") {
   const Studio s = topologyC();
   // The ES-8 is the main sub-device, its drift correction off, but a clock device (the Clarett's clock) is set: the HAL
   // drift-corrects every sub-device against it, so the ES-8 is resampled.
@@ -109,7 +109,7 @@ TEST_CASE("aggregate (review round 1): a clock device overrides the main sub-dev
   CHECK_FALSE(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error.empty());
 }
 
-TEST_CASE("aggregate (review round 1): a missing master, an unknown channel or an unwatched aggregate refuses encoded data") {
+TEST_CASE("aggregate: a missing master, an unknown channel or an unwatched aggregate refuses encoded data") {
   const Studio s = topologyC();
   AggregateFacts f = facts(false, false, "");   // the main sub-device read as nothing
   CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
@@ -130,7 +130,7 @@ TEST_CASE("aggregate (review round 1): a missing master, an unknown channel or a
   CHECK(facts(false, false, "x") != facts(true, false, "x"));
 }
 
-TEST_CASE("aggregate (review round 2): an unreadable earlier sub-device hides where every later channel is") {
+TEST_CASE("aggregate: an unreadable earlier sub-device hides where every later channel is") {
   const Studio s = topologyC();
   // The Clarett's count could not be read (it reads 0), the ES-8 is readable and the clock master: without the rule,
   // channels 27/28 would land on the ES-8's 27/28 and pass; they cannot be placed, so the ES-5 is refused.
@@ -143,7 +143,7 @@ TEST_CASE("aggregate (review round 2): an unreadable earlier sub-device hides wh
         "check the aggregate in Audio MIDI Setup)");
 }
 
-TEST_CASE("phase D fixes (T14-1): a multi-output (stacked) aggregate refuses encoded data; its level ports run") {
+TEST_CASE("a multi-output (stacked) aggregate refuses encoded data; its level ports run") {
   // A stacked aggregate gives every sub-device the same channels: its own output count is not the sum of its
   // sub-devices'. The ES-5 pair would map to the first sub-device while the drift-corrected ES-8 gets the data too.
   const Studio s = topologyC();
@@ -165,7 +165,7 @@ TEST_CASE("phase D fixes (T14-1): a multi-output (stacked) aggregate refuses enc
   CHECK(aggregateCheck(levels, "dev1", "Clarett + ES-8", f).error == "");
 }
 
-TEST_CASE("phase D fixes (T14-4): each refusal says what to do") {
+TEST_CASE("each refusal says what to do") {
   const Studio s = topologyC();
   AggregateFacts f = facts(false, false, "es8-uid");
   f.clockDeviceUid = "clarett-uid";   // the clock device forces drift correction on every other sub-device

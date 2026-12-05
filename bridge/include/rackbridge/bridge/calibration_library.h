@@ -8,7 +8,7 @@
 
 namespace rackbridge::bridge {
 
-// The calibration library (M2 design §6, M3 design §4.3): one Silent Way file per table, "<dir>/<name>.txt", and for a
+// The calibration library: one Silent Way file per table, "<dir>/<name>.txt", and for a
 // table the calibrator made, its measurements in "<dir>/<name>.json" (the sidecar; never listed). Only files with the
 // lowercase ".txt" extension are tables ("x.TXT" is not listed: load() and remove() would look for "x.txt", a
 // different file on a case-sensitive volume). Main thread (allocates,
@@ -67,7 +67,7 @@ public:
   // commit(), then rescan().
   bool save(const std::string& name, const CalibrationTable& table, const CalibrationSidecar& sidecar, std::string& error);
   // save() in two steps, for a caller that must make the placing atomic with its own state (the plug-in's Save
-  // commits under its state mutex, after its run's invalidation epoch check, M3 design §13). prepare() makes save()'s
+  // commits under its state mutex, after its run's invalidation epoch check). prepare() makes save()'s
   // checks and writes both temporaries into the directory (the slow part: no lock needed); nothing is listed or
   // placed; temporaries `out` still holds from an earlier prepare() are removed first. commit() checks the name again
   // and that no table took it since, then places them, the sidecar first, exactly as save() does, and does not

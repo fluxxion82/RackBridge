@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M4 fixes: exact slider values (a typed readout, stepper and arrow steps).
+/// Exact slider values (a typed readout, stepper and arrow steps).
 final class ParamReadoutTests: XCTestCase {
   func testTypedCvVoltsMapToThePercentOfTheRange() {
     let pm10 = ParamReadout.cv(range: "pm10")

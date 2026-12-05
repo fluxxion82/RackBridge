@@ -11,7 +11,7 @@ struct RackBar: Equatable {
   /// Top to bottom: the check's line, a refused `setStudio`, the losses.
   let lines: [PanelLine]
   /// Another editor applied a setup since this draft started: Continue with my changes and Use the applied setup stand in for
-  /// Revert setup and Apply setup (no merge: design §2.3).
+  /// Revert setup and Apply setup (no merge).
   let moved: Bool
   /// Revert setup (in `moved`: Use the applied setup, always offered).
   let canRevert: Bool
@@ -29,7 +29,7 @@ struct RackBar: Equatable {
 
   /// Addition B: every module of the applied setup the draft no longer has, by name ("ES-3, ES-5"), so a module a move
   /// took out (`rewire`) or one going with another (`remove`) is named before Apply, whether or not an instance holds
-  /// one of its ports; review h3: also one a move took out that was added in this draft (`HardwareDraft.autoRemoved`,
+  /// one of its ports; also one a move took out that was added in this draft (`HardwareDraft.autoRemoved`,
   /// not re-added since); nil when none goes.
   static func removedLine(_ page: HardwarePage) -> String? {
     let now = Set(page.draft.modules.map(\.id))

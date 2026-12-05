@@ -40,8 +40,8 @@ enum StatusText {
     pageNames(setupWords(text, refused: refused))
   }
 
-  /// Instance and Rack, phase A: the fixed plug-in and engine texts that name a 0.2.1 page, by the place that has it now
-  /// (the engine and the plug-in are not changed: design §2.5). Exact texts only: the engine's ES-8-over-USB refusal
+  /// The fixed plug-in and engine texts that name a 0.2.1 page, by the place that has it now
+  /// (the engine and the plug-in are not changed). Exact texts only: the engine's ES-8-over-USB refusal
   /// ends with ": on the Hardware page, use the ES-8's USB channels" (engine/src/studio.cpp:401-402, after the module's
   /// label), and RackBridge.mm's requestInputs refusal is one whole text.
   static func pageNames(_ text: String) -> String {
@@ -56,7 +56,7 @@ enum StatusText {
   private static func setupWords(_ text: String, refused: String?) -> String {
     let refusedFrame = "config.json: studio refused: "
     if let r = refused, !r.isEmpty, text == refusedFrame + r { return "config.json: setup refused: " + r }
-    if text == noDevice { return "no audio interface chosen yet" }   // Phase G: a new install, not a fault
+    if text == noDevice { return "no audio interface chosen yet" }   // A new install, not a fault
     if text == "draftFromMigrated: the studio is not refused" { return "draftFromMigrated: the setup is not refused" }
     let trimPrefix = "setOutputTrim: ", trimSuffix = " is not a level output of this studio"
     if text.hasPrefix(trimPrefix), text.hasSuffix(trimSuffix), text.count > trimPrefix.count + trimSuffix.count {
@@ -84,7 +84,7 @@ enum StatusText {
   /// The bridge's start refused for want of an interface in the setup (bridge.mm startLocked), as it reports it.
   static let noDevice = "config: the studio has no device"
 
-  /// Phase G: the setup has no interface yet (a new install): the bridge's error with that one reason. The header says
+  /// The setup has no interface yet (a new install): the bridge's error with that one reason. The header says
   /// "Not set up" with a grey dot, not "Error" in red.
   static func notSetUp(_ b: BridgeStatus) -> Bool { b.state == .error && b.error == noDevice }
 
@@ -114,7 +114,7 @@ enum StatusText {
     return r.isEmpty || r == "device lost"
   }
 
-  /// The header pill's candidates, longest first (M4 fixes, R21): the pill shows the first that fits on one line
+  /// The header pill's candidates, longest first (fixes): the pill shows the first that fits on one line
   /// (the last one wraps onto two lines when none does) and keeps `statusLine` as its tooltip. The last is the state
   /// alone ("Running"), except for a stopped, lost or failed bridge with a reason: that one is only the full line, so
   /// the reason is never hidden. No duplicates, order kept (the view identifies them by text): an error without a
@@ -157,7 +157,7 @@ enum StatusText {
     return "Live block \(n(s.hostBlockSize)) · device buffer \(buffer) · last block \(n(s.lastBlockFrames)) · offset \(s.lastCycleOffset)"
   }
 
-  /// Diagnostics' timing lines while the engine is foreign (v8, review F9 and F1: Gate D's real-Live part reads
+  /// Diagnostics' timing lines while the engine is foreign (the real-Live part reads
   /// them): `aligned` under the bridge's status, `timeline` and `counters` under the counters. Nil when the engine runs on
   /// Live's device.
   struct Timing: Equatable {
@@ -165,12 +165,12 @@ enum StatusText {
     /// (`bridge.commonDelayMs`, `deltaMs`, `liveBlocksHeld`, the engine's device and buffer; one decimal).
     let aligned: String
     /// "Live timeline: locked 1×, lost 0×, at most 2 blocks per Live cycle", then " · held: dropout" while the timeline
-    /// is held and (v9.12) " · cut 1×, fenced 2×" while either count is above 0.
+    /// is held and " · cut 1×, fenced 2×" while either count is above 0.
     let timeline: String
-    /// T16-1: what a user reports about an interface's timing, one line: the losses by reason with the last one, the
+    /// What a user reports about an interface's timing, one line: the losses by reason with the last one, the
     /// losses a break of Live's device corroborated, and the filters' outliers when the snapshot has them:
     /// "Losses: dropout 1 (last dropout) · Live breaks 1 · destination breaks 1 · outliers: Live 37 (3 over 1 ms), ES-8 4"
-    /// (Task 15c: the destination breaks are the cut record's eligible events, breaks of the engine's own device that cut).
+    /// (the destination breaks are the cut record's eligible events, breaks of the engine's own device that cut).
     let counters: String
   }
 
@@ -188,8 +188,8 @@ enum StatusText {
     let aligned = "Devices aligned \(ms(b.commonDelayMs)) ms after Live's audio · Δ \(ms(b.deltaMs)) ms · up to \(count(b.liveBlocksHeld)) Live blocks held · \(buffer)"
     var line = "Live timeline: locked \(count(t.locks))×, lost \(count(t.losses))×, at most \(count(t.maxBlocksPerCycle)) blocks per Live cycle"
     if t.held {
-      // v9.1: "no record" in the tap's first second after a start is waiting, not a fault; with the tap's error (T16-1:
-      // a line of its own, `deviceLines`), the timing stopped.
+      // "no record" in the tap's first second after a start is waiting, not a fault; with the tap's error (a line of its own,
+      // `deviceLines`), the timing stopped.
       let why = t.reason == "no record" ? (b.liveError.isEmpty ? "waiting for Live's timeline" : "Live's timing stopped") : t.reason
       line += " · held: \(why)"
     }
@@ -205,7 +205,7 @@ enum StatusText {
     return Timing(aligned: aligned, timeline: line, counters: counters)
   }
 
-  /// M7 Task 15c (GD-3): Diagnostics' line under the counters: the newest restart attempt and its cause,
+  /// Diagnostics' line under the counters: the newest restart attempt and its cause,
   /// "last restart: buffer, ES-8, 128 -> 256; started" (the detail's "buffer " dropped when it repeats the cause); nil
   /// when none is recorded.
   static func lastRestart(_ b: BridgeStatus) -> String? {
@@ -216,7 +216,7 @@ enum StatusText {
     return "last restart: " + parts.joined(separator: ", ") + (r.result.isEmpty ? "" : "; \(r.result)")
   }
 
-  /// T16-1: Diagnostics' "Live" row. While the engine is foreign: Live's device, its rate and buffer from the timing
+  /// Diagnostics' "Live" row. While the engine is foreign: Live's device, its rate and buffer from the timing
   /// tap ("Clarett 8Pre · 48 kHz · 256 frames"; "rate unknown" while the tap does not run). Otherwise Live plays on the
   /// engine's device or the engine is stopped: Live's device as configured and the host's rate. "–" when nothing is known.
   static func liveRow(_ s: Snapshot) -> String {
@@ -231,7 +231,7 @@ enum StatusText {
     return parts.isEmpty ? "–" : parts.joined(separator: " · ")
   }
 
-  /// T16-1 (design §8.4, Task 15b): Diagnostics' lines under the Live row, in any state, each while the bridge
+  /// Diagnostics' lines under the Live row, in any state, each while the bridge
   /// reports it: the modules' stream-latency residuals (shown, not compensated), the engine device's notices (a buffer
   /// size not applied on Live's device, a drift-corrected sub-device) and why Live's timeline is unknown (the tap failed).
   static func deviceLines(_ b: BridgeStatus) -> [PanelLine] {
@@ -240,7 +240,7 @@ enum StatusText {
       + (b.liveError.isEmpty ? [] : [PanelLine(text: plain(b.liveError), tone: .error)])
   }
 
-  /// v9.12 (T15-1): the note under the inputs' meters while they are read and the device left one out:
+  /// The note under the inputs' meters while they are read and the device left one out:
   /// "Left out: ES-8 in 2: device input 100 does not exist"; nil otherwise.
   static func inputsSkipped(_ i: InputsStatus) -> String? {
     guard i.on, let s = i.skipped, !s.isEmpty else { return nil }
@@ -303,7 +303,7 @@ enum Notices {
   /// Every notice that applies to `s`, in a fixed order: no slot, the rack's problem (`RackProblem`: at
   /// most one of refused, lost, offline, no interface, stopped: the reason nothing plays, read before a long command
   /// refusal), a refused command, the rewind, Live elsewhere or the render order, the
-  /// rates, the bridge's warning, the clock pending. A notice has at most one action (design §4.2). `rack`: the rack
+  /// rates, the bridge's warning, the clock pending. A notice has at most one action. `rack`: the rack
   /// header's list, whose problem notice carries its reason (`RackProblem.notice`).
   static func list(for s: Snapshot, rack: Bool = false, place: Place? = nil, visibleRows: Set<String> = []) -> [Notice] {
     // A Show that would show nothing new keeps its text and loses its button (`dropShowHere`).
@@ -327,10 +327,10 @@ enum Notices {
                         action: nil, id: "rewind"))
     }
     if liveElsewhere(s) {
-      // Gate F fixes (M2, Note 1): Restart audio cannot cure this one (in place of the render-order notice it causes).
+      // Restart audio cannot cure this one (in place of the render-order notice it causes).
       // Confirmation #2: the facts and the cure, no verdict: an offline render at another rate, or a rate change in
       // progress, gives the same mismatch on one device (the snapshot carries no offline flag to tell them apart).
-      // Phase E: Show opens Edit setup at Live plays on (design §4.2).
+      // Show opens Edit setup at Live plays on.
       out.append(Notice(level: .warning,
                         text: "Live runs at \(StatusText.sampleRate(s.hostSampleRate)), \(device) at "
                           + "\(StatusText.sampleRate(b.sampleRate)). If Live plays on another interface, choose it under "
@@ -344,7 +344,7 @@ enum Notices {
                         action: .restartAudio, id: "order"))
     }
     if sampleRateMismatch(s) {
-      // M7 (schema 7): Live on another device is supported (a foreign engine); the rates are information.
+      // Schema 7: Live on another device is supported (a foreign engine); the rates are information.
       let live = b.liveRate > 0 ? b.liveRate : s.hostSampleRate
       out.append(Notice(level: .info,
                         text: "Live's device runs at \(StatusText.sampleRate(live)), \(device) at \(StatusText.sampleRate(b.sampleRate))",
@@ -381,7 +381,7 @@ enum Notices {
     return d.name.isEmpty ? d.id : d.name
   }
 
-  /// Gate F fixes (M2, Note 1; review #4): the engine runs on Live's device as the studio records it (not foreign), yet
+  /// The engine runs on Live's device as the studio records it (not foreign), yet
   /// Live's rate differs from the device's: one device runs at one rate, so Live plays on another. Block sizes are no
   /// evidence (a host's maximum above the buffer, split blocks, an offline render's 4096 on one device): equal rates leave
   /// the render-order notice, which names both cures. An offline render at another rate than the device's, or a rate change
@@ -392,7 +392,7 @@ enum Notices {
     return b.state == .running && !b.foreign && s.hostSampleRate > 0 && b.sampleRate > 0 && s.hostSampleRate != b.sampleRate
   }
 
-  /// M7: the engine is foreign (Live on another device: `bridge.foreign`) and Live's device runs at another rate than the
+  /// The engine is foreign (Live on another device: `bridge.foreign`) and Live's device runs at another rate than the
   /// engine's (Live's device's rate while the tap runs, else the host's). Nothing otherwise: on Live's own device the
   /// rates agree, and the old "probably on another device" guess is gone.
   static func sampleRateMismatch(_ s: Snapshot) -> Bool {
@@ -430,7 +430,7 @@ extension Notices {
   }
 }
 
-/// Why the rack does not play (instance-and-rack §4.2, phase E), the first that applies of: the setup in config.json
+/// Why the rack does not play (instance-and-rack §4.2), the first that applies of: the setup in config.json
 /// refused (the bridge never starts a refused setup: bridge.mm startLocked), the interface lost while playing, the
 /// instance's interface not connected, the audio stopped or failed; nil while it plays or before its state is known.
 /// One source for the header's notice (`notice`), the overview's recovery line (`RackOverview.recovery`) and Edit setup's
@@ -504,11 +504,11 @@ enum RackProblem: Equatable {
     case .reconnected(let name):
       return Notice(level: .warning, text: "\(name) is connected again. Press Restart audio.", action: .restartAudio, id: "reconnected")
     case .offline(let name):
-      // Design §2.4: the first use (the default setup's interface is not here) and an unplugged cable alike.
+      // The first use (the default setup's interface is not here) and an unplugged cable alike.
       return Notice(level: .warning, text: "The saved setup plays on \(name), which is not connected. Plug it in, or choose another interface.",
                     action: show, id: "offline")
     case .noInterface:
-      // Phase G: a new install's first notice (its setup starts empty), so a warning, not an error.
+      // A new install's first notice (its setup starts empty), so a warning, not an error.
       return Notice(level: .warning, text: "No audio interface is chosen yet, so nothing plays. Choose the one RackBridge plays on.",
                     action: show, id: "noInterface")
     case .stopped(let failed, let reason):

@@ -15,7 +15,7 @@ from test_hil_run import FakeScope, args
 # Exact :WAV:PRE? reply saved in the a89c4fb hardware run's captures.json.
 EMPTY_RAW = '2,2,0,1,2.000000e-06,-2.000000e-03,0,2.056641e-02,-69,123'
 FULL_RAW = EMPTY_RAW.replace('2,2,0,1,', '2,2,12000,1,')
-# Gate D T2 (--timing-live): the preamble of a scope holding no record at all, spacing and origin zero too.
+# The preamble of a scope holding no record at all, spacing and origin zero too.
 NO_RECORD = '2,2,0,1,0.000000,0.000000,0,0.000000,0,0'
 
 

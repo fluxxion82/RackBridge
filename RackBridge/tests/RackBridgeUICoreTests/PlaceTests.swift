@@ -35,7 +35,7 @@ final class PlaceTests: XCTestCase {
     XCTAssertFalse(Place.jack(port: "").isValid)
   }
 
-  /// Phase C: the jack is a maintenance place (a test level, an input trim run) but not a calibration place, so `go`
+  /// The jack is a maintenance place (a test level, an input trim run) but not a calibration place, so `go`
   /// moves from one jack straight to another (Previous, Next).
   func testCalibrationAndMaintenancePlaces() {
     XCTAssertTrue(Place.calibrate(voice: 3).isCalibration)
@@ -84,7 +84,7 @@ final class PlaceTests: XCTestCase {
     XCTAssertEqual(Place.tables.backTitle(label: "Lead", width: width), "Voice")
   }
 
-  /// Phase D: a focus names the page's row (phase E's notices and Edit setup's custom mark open the page there); each
+  /// A focus names the page's row (the notices and Edit setup's custom mark open the page there); each
   /// focus is a place of its own (`go` moves between them; `ContentView` keys the page on it). Return applies the setup
   /// only on Edit setup, whatever its focus.
   func testFocusRowsAndEditSetup() {
@@ -98,7 +98,7 @@ final class PlaceTests: XCTestCase {
     for p in [Place.role, .rack, .audio(focus: nil), .diagnostics, jack, .tables] { XCTAssertFalse(p.isSetup, "\(p)") }
   }
 
-  /// Phase B: the calibration page's three states, derived from the request and the snapshot. A latched refusal wins
+  /// The calibration page's three states, derived from the request and the snapshot. A latched refusal wins
   /// (a refused re-open leaves an aborted panel of that voice showing); otherwise the panel shows while the snapshot
   /// shows this voice's, whatever the request says; "Opening…" until then.
   func testCalibratePage() {

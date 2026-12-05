@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase D (design §2.3, §4.2): the Rack bar from the setup draft (`HardwarePage`) and the snapshot.
+/// The Rack bar from the setup draft (`HardwarePage`) and the snapshot.
 /// Topology A: the ES-8 with the ES-3 and the ES-5, a MOTU; "Drums é" (2) holds ES-3 out 1, this instance (4 "Mod") holds
 /// ES-3 out 2.
 final class RackBarTests: XCTestCase {
@@ -44,7 +44,7 @@ final class RackBarTests: XCTestCase {
   func testACheckErrorAndARefusedApplyAreShownInPlainWords() throws {
     var s = try Fixture.snapshot(Fixture.studioA)
     var p = page(s)
-    p.edit { $0.addExpander("esx8cv", host: "es5") }   // review h4: a module the setup can hold (a second ES-3 there has no ADAT out)
+    p.edit { $0.addExpander("esx8cv", host: "es5") }   // h4: a module the setup can hold (a second ES-3 there has no ADAT out)
     _ = p.nextCheck()
     s.studio.check = StudioCheck(serial: 1, error: "not in this studio")
     let bar = try XCTUnwrap(RackBar(p, s))
@@ -176,7 +176,7 @@ final class RackBarTests: XCTestCase {
     XCTAssertEqual(kept.lines.first?.text, RackBar.checking + " Changes: Live's interface, modules.")
   }
 
-  /// A typed, valid trim not yet committed is a change (0.2.1 review, finding 1): the bar shows; a trim stepped back to
+  /// A typed, valid trim not yet committed is a change (0.2.1): the bar shows; a trim stepped back to
   /// the applied value is none.
   func testATypedTrimOrABufferEditedShowsTheBar() throws {
     let s = try Fixture.snapshot(Fixture.studioA)   // dev1: trim -1.25 ms, buffer 128

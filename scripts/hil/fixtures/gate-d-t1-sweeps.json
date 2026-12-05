@@ -1,5 +1,5 @@
 {
- "what": "Gate D T1 run 2026-11-11 13:05-13:16 (tooling 260d550): rb_hil as Live, ES-8 256 frames at 48 kHz, run.py --timing-live --measure-trim --click-level 0.3; the run's pulse-count sweeps as recorded (timing.json pulseSweeps) and its jitter captures' result",
+ "what": "Timing run 2026-11-11 13:05-13:16 (tooling 260d550): rb_hil as Live, ES-8 256 frames at 48 kHz, run.py --timing-live --measure-trim --click-level 0.3; the run's pulse-count sweeps as recorded (timing.json pulseSweeps) and its jitter captures' result",
  "tempo": 120,
  "clickLevel": 0.3,
  "commonDelayMs": 16.145834,

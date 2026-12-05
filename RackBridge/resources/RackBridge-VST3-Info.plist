@@ -7,7 +7,7 @@
 	<key>CFBundleExecutable</key>
 	<string>RackBridge</string>
 	<key>CFBundleGetInfoString</key>
-	<string>RackBridge v0.3.0 Copyright 2026 Sterling Albury</string>
+	<string>RackBridge v1.0.0 Copyright 2026 Sterling Albury</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.SterlingAlbury.vst3.RackBridge</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -17,11 +17,11 @@
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.0</string>
+	<string>1.0.0</string>
 	<key>CFBundleSignature</key>
 	<string>ERJC</string>
 	<key>CFBundleVersion</key>
-	<string>0.3.0</string>
+	<string>1.0.0</string>
 	<key>CSResourcesFileMapped</key>
 	<true/>
 	<key>LSMinimumSystemVersion</key>

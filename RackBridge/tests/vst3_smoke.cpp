@@ -4,7 +4,7 @@
 // entered and left the way a host does it (setProcessing(false), setActive(false), setupProcessing with the new
 // process mode, setActive(true), setProcessing(true): iPlug2 takes the offline flag from the stored ProcessSetup,
 // not from ProcessData::processMode) twice, playing and stopped, back to real time each time, asserts silent outputs, round-trips the state (envelope version 2) and loads
-// edge-case states (an unknown envelope version, version-1 M1 chunks with two parameter doubles, legacy payloads
+// edge-case states (an unknown envelope version, version-1 chunks with two parameter doubles, legacy payloads
 // without labelFollowsTrack, a valid envelope with a truncated parameter trailer, a template-format state, random
 // bytes), then loads a version-1 Clock set and renders the Voice role with note events (a VST3 event list) and the CV role
 // with a parameter set, silent each time. Run through run_vst3_smoke.sh, which sets
@@ -221,8 +221,8 @@ int main(int argc, char** argv) {
   // offline block); every offline block re-asserts the suspension; the first real-time block of an activation (or
   // after an offline block) lifts it on the render thread and rechecks that the instance is still active
   // (bridge/include/rackbridge/bridge/suspension_gate.h, unit-tested in bridge/tests/test_suspension_gate.cpp with
-  // these sequences). Nothing here can read the bridge's suspension flag, so the lift itself is the Live
-  // checklist's (VST3 and AU export items); this runs the render- and main-thread halves of the gate through the
+  // these sequences). Nothing here can read the bridge's suspension flag, so the lift itself is only seen in
+  // Live (VST3 and AU exports); this runs the render- and main-thread halves of the gate through the
   // real wrapper, and the outputs stay silent throughout.
   switchMode(kOffline);                                           // an export (or Freeze): the instance suspends itself
   for (int block = 0; block < 8; ++block) runBlock();
@@ -255,7 +255,7 @@ int main(int argc, char** argv) {
     CHECK_HOST(controller->setParamNormalized(id, controller->plainParamToNormalized(id, v)) == kResultOk);
   };
 
-  // Changed parameters survive the round trip: one of M1's (Clock: Pulse width) and one added in v2 (CV 3).
+  // Changed parameters survive the round trip: one of the first version's (Clock: Pulse width) and one added in v2 (CV 3).
   const double width = 12.5;
   const double cv3 = 37.5;
   setPlain(1, width);
@@ -314,7 +314,7 @@ int main(int argc, char** argv) {
     CHECK_HOST(!contains(after.bytes, "es5.gate2"));
   }
 
-  // Version-1 chunks (M1 sets): the JSON, then two parameter doubles (rate, pulse width). They load with their
+  // Version-1 chunks (sets): the JSON, then two parameter doubles (rate, pulse width). They load with their
   // payload; the parameters added in v2 take their defaults. Legacy payloads (saved before labelFollowsTrack): true
   // when the label is the default "Clock", false otherwise; an explicit field wins.
   auto envelope = [&](const std::string& payload, std::array<double, 2> rateWidth = {4.0, 5.0}) {
@@ -341,7 +341,7 @@ int main(int argc, char** argv) {
     CHECK_HOST(s.bytes[0] == 2);                             // the next save writes v2
     CHECK_HOST(contains(s.bytes, "\"label\":\"Drums\""));
     CHECK_HOST(contains(s.bytes, "\"labelFollowsTrack\":false"));
-    // A v1 set keeps its ports and its pulse width (M1 loaded the JSON of its own version only).
+    // A v1 set keeps its ports and its pulse width (loaded the JSON of its own version only).
     setPlain(0, 3.0);   // the rate away from the chunk's
     Stream v1Width = envelope("{\"version\":1,\"role\":\"clock\",\"label\":\"Drums\",\"clock\":{\"clockPort\":\"es5.gate1\",\"runPort\":null,\"resetPort\":null}}", {1.0, 12.5});
     CHECK_HOST(component->setState(&v1Width) == kResultOk);
@@ -471,7 +471,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  // The roles' render paths. A version-1 set (M1: the two doubles, the M1 JSON) keeps its label and ports and saves
+  // The roles' render paths. A version-1 set (the two doubles, the version-1 JSON) keeps its label and ports and saves
   // as version 2; the parameters added in v2 read their defaults.
   {
     setPlain(2, -2.0);   // Voice: Octave away from its default
@@ -539,7 +539,7 @@ int main(int argc, char** argv) {
     ctx.state |= ProcessContext::kPlaying;
     for (int block = 0; block < 8; ++block) runBlock(&notes);
   }
-  // M5: a Voice with an Aux port, a synced triangle LFO and a Gate envelope, routed onto the pitch and the Aux output;
+  // A Voice with an Aux port, a synced triangle LFO and a Gate envelope, routed onto the pitch and the Aux output;
   // the state keeps all of it (additive keys, version 2) and the blocks render with the transport playing.
   {
     Stream mod = envelope2(
@@ -573,10 +573,10 @@ int main(int argc, char** argv) {
     ctx.state &= ~ProcessContext::kPlaying;
   }
 
-  // Fix H3 (the Live checklist, E18 step 4): the editor's size is kept with the set. iPlug2's VST3 view reports
+  // The editor's size is kept with the set. iPlug2's VST3 view reports
   // GetEditorWidth/Height from getSize, which the host calls before it attaches the view, so a restored size must be
   // in place right after setState. No view is attached here (no window): a load while an editor is open does not
-  // resize it (the loaded size is the next open's), which only the Live checklist sees.
+  // resize it (the loaded size is the next open's), which only Live shows.
   {
     auto sizeOf = [](IPlugView* v) {
       ViewRect r{};

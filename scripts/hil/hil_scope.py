@@ -1,4 +1,4 @@
-"""Scope layer for the hardware test rig (docs/plans/2026-10-28-hil-rig.md, Task 6).
+"""Scope layer for the hardware test rig.
 
 Wraps rigol_mcp.scope (imported inside open(), so the dry run and the unit tests never need it). Every SCPI operation
 goes through _op: 100 ms after the previous one, three attempts with a reconnect on a communication fault.
@@ -111,7 +111,7 @@ def _numbers(reply, count):
 def _preamble(reply, allow_empty=False):
     values = _numbers(reply, 10)
     # allow_empty: a record that is not there yet reads as zero points; some scopes then also report spacing and origin
-    # zero (Gate D T2: '2,2,0,1,0.000000,0.000000,0,0.000000,0,0'), which is the same "no record", not a malformed reply.
+    # zero ('2,2,0,1,0.000000,0.000000,0,0.000000,0,0'), which is the same "no record", not a malformed reply.
     spacing_ok = values[4] > 0 or (allow_empty and values[2] == 0 and values[4] == 0)
     if not spacing_ok or values[2] < 0 or (values[2] == 0 and not allow_empty) or not values[2].is_integer():
         raise ValueError("invalid waveform point count or spacing")
@@ -406,9 +406,9 @@ class Scope:
 
     def arm(self, timebase, position, source, slope, level, free_running=False, points=hm.POINTS, acq_type="NORM"):
         """Single-shot capture armed and waiting. Returns {"state": "armed"|"captured"|"invalid", "why"}. acq_type "PEAK"
-        is peak detect (the pulse-count sweep used it until the GD-3 rerun: its record holds a minimum and a maximum in
+        is peak detect (the pulse-count sweep used it until it was replaced: its record holds a minimum and a maximum in
         neighbouring points, so a rise can read high, low, high; the sweeps are now plain deep records). It does not keep
-        every narrow pulse: Gate D T1's 1 s/div sweeps held every 5 ms clock gate but only every other 1 ms click, hence
+        every narrow pulse: the 1 s/div sweeps held every 5 ms clock gate but only every other 1 ms click, hence
         rb_hil's 50 ms click (hm.HOST_CLICK_S)."""
         self._mode = "capture"
         for attempt in range(2):

@@ -29,11 +29,11 @@ bool readConfigText(const fs::path& p, std::string& out) {
 }
 
 std::optional<StudioConfig> configFromFileText(const std::string& text, std::string& error) {
-  // An older file (M1's version 1) loads as the normalised version 2 and is left as it is: rewriting it here would
+  // An older file (version 1) loads as the normalised version 2 and is left as it is: rewriting it here would
   // be a read-modify-write that can rename a stale copy over another process's newer save. The next save writes v2.
   if (auto c = studioConfigFromJson(text, error)) return c;
-  // Review fix (Opus Phase A #6): a hand-edited v3 studio that no longer parses is refused and left as it is (design
-  // §5.2), not replaced by the defaults; M6's rename stays for any other broken file.
+  // Review fix: a hand-edited v3 studio that no longer parses is refused and left as it is,
+  // not replaced by the defaults; the rename stays for any other broken file.
   if (text.find("\"modules\"") == std::string::npos) return std::nullopt;
   StudioConfig r;
   r.version = 3;
@@ -95,7 +95,7 @@ StudioConfig ConfigStore::load() {
   try {
     const fs::path file = dir_ / "config.json";
     std::error_code ec;
-    // Phase G: a new install (or a file replaced) starts with an empty setup, never a device of anyone's rig.
+    // A new install (or a file replaced) starts with an empty setup, never a device of anyone's rig.
     if (!fs::exists(file, ec)) {
       if (ec) return unreadableConfig(file, ec.message());   // whether it is there cannot be told: never written over
       StudioConfig d = firstRunConfig();
@@ -149,18 +149,18 @@ StudioConfig ConfigStore::migratedDraft(const StudioConfig& c) const {
         d.es5Enabled = old->es5Enabled;
         d.es8OutScale = old->es8OutScale;
         d.es8OutOffset = old->es8OutOffset;
-        // Gate F fixes (H6, Note 6): the backup's input trims as its migration keeps them (by input port, "es8.in<n>",
+        // The backup's input trims as its migration keeps them (by input port, "es8.in<n>",
         // and device UID), each over the refused config's trim of that identity; the refused config's others stay.
         // Review #1: merged as the reader accepted them, never judged against the refused studio still in `d`.
         for (const InputTrim& t : old->inputTrims) storeInputTrim(d.inputTrims, t);
       }
   } catch (...) {
   }
-  // Review fix (Opus Phase A #7): the per-device corrections were keyed by the refused studio's device ids, which the
+  // Review fix: the per-device corrections were keyed by the refused studio's device ids, which the
   // draft hands out afresh (its dev1 is the migrated device, whatever the refused dev1 was): none carries over.
   d.deviceTrimMs.clear();
-  d.deviceBufferFrames.clear();   // Task 15b: keyed by those ids too
-  // Phase G: without the backup, no rig is invented: the recovery is an empty setup the user fills from what is detected.
+  d.deviceBufferFrames.clear();   // Keyed by those ids too
+  // Without the backup, no rig is invented: the recovery is an empty setup the user fills from what is detected.
   return fromBackup ? withMigratedStudio(d) : withEmptyStudio(d);
 }
 
@@ -183,8 +183,8 @@ bool ConfigStore::writeBackup(const std::string& text) const {
 ConfigStore::SaveOutcome ConfigStore::saveOutcome(const StudioConfig& c) {
   failure_.clear();
   try {
-    if (!c.studioRefused.empty()) return SaveOutcome::Withheld;   // M7: a refused studio's file is left as it is (§5.2)
-    // Review fix batch B (Codex #2): nor is a studio studioError() refuses ever written, whoever saves (the input switch,
+    if (!c.studioRefused.empty()) return SaveOutcome::Withheld;   // A refused studio's file is left as it is (§5.2)
+    // Review fix batch B: nor is a studio studioError() refuses ever written, whoever saves (the input switch,
     // a trim, setConfig): checked on the studio the writer serialises (toJson syncs a migrated one to its v2 fields).
     StudioConfig written = c;
     syncMigratedStudio(written);
@@ -203,7 +203,7 @@ bool ConfigStore::write(const StudioConfig& c) {
     const fs::path file = dir_ / "config.json";
     const std::string text = toJson(c);
     if (struct stat st; ::lstat((dir_ / "config.v2.json").c_str(), &st) != 0) {
-      // M7: before the first v3 save over a v1/v2 file, keep that file once. Review fixes (Codex A3, Opus Phase A #5):
+      // Before the first v3 save over a v1/v2 file, keep that file once. Review fixes:
       // published without replacing (writeBackup), and a backup that is due and fails fails the save, so config.json
       // stays the v1/v2 file and the next save tries again.
       std::string old, error;
@@ -213,7 +213,7 @@ bool ConfigStore::write(const StudioConfig& c) {
     int (*const renameFile)(const char*, const char*) = ops_.rename ? ops_.rename : ::rename;
     const fs::path tmp = writeTemp(file, text, ops_.fsync ? ops_.fsync : ::fsync);   // complete and synced first
     if (tmp.empty()) return false;
-    // Phase G review round 2: the file the last load could not read is kept, never moved, renamed or deleted: a hard
+    // The file the last load could not read is kept, never moved, renamed or deleted: a hard
     // link to a free recovery name (link never replaces), made only now that the replacement is complete. When no link
     // can be made the save fails and config.json stays as it was. Another store's replacement (a different file at
     // config.json) is not kept: that save is an ordinary save over it.

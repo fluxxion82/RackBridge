@@ -1,4 +1,4 @@
-// M5: the generators' volts publication (mod_publication.h), with its reads interleaved with writes at every point.
+// The generators' volts publication (mod_publication.h), with its reads interleaved with writes at every point.
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/mod_publication.h"
 using namespace rackbridge;
@@ -33,7 +33,7 @@ TEST_CASE("mod publication: a read returns the instance's own whole, live public
   CHECK(out == kUntouched);
 }
 
-TEST_CASE("mod publication: a frame carries the phases and the envelopes' stages with the volts, whole (M6)") {
+TEST_CASE("mod publication: a frame carries the phases and the envelopes' stages with the volts, whole") {
   ModPublication p;
   ModFrame f;
   f.volts = kSaws;
@@ -47,7 +47,7 @@ TEST_CASE("mod publication: a frame carries the phases and the envelopes' stages
   CHECK(out.phase == f.phase);
   CHECK(out.stage == f.stage);
   CHECK(out.rate == f.rate);
-  // Codex plan round 2 #5: the read carries the publication's identity, so the editor can tell a new cycle's frame from
+  // The read carries the publication's identity, so the editor can tell a new cycle's frame from
   // the same one read again (a stalled io thread).
   ModFrame again;
   REQUIRE(modRead(p, kA, again, [](size_t) {}));
@@ -56,7 +56,7 @@ TEST_CASE("mod publication: a frame carries the phases and the envelopes' stages
   modPublish(p, kA, f, true);   // the next cycle, the same values
   REQUIRE(modRead(p, kA, again, [](size_t) {}));
   CHECK(again.seq != out.seq);
-  // The volts-only write (M5's) publishes zero phases and idle stages; the volts-only read still works.
+  // The volts-only write publishes zero phases and idle stages; the volts-only read still works.
   modPublish(p, kA, kSquares, true);
   REQUIRE(modRead(p, kA, out, [](size_t) {}));
   CHECK(out.phase == std::array<float, ModPublication::kValues>{});
@@ -74,7 +74,7 @@ TEST_CASE("mod publication: a frame carries the phases and the envelopes' stages
 }
 
 TEST_CASE("mod publication: a release and a reuse during a read never pass (the cleared zeros, then the new instance live)") {
-  // Codex gate D: the reader reads the cleared zeros, the old identity still validates, then the reused slot's
+  // The reader reads the cleared zeros, the old identity still validates, then the reused slot's
   // instance publishes live. Here at every interleaving point: the release's clear, then B's first cycle.
   for (size_t at = 0; at < kPoints; ++at) {
     for (size_t reuse = at; reuse < kPoints; ++reuse) {

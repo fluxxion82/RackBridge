@@ -27,18 +27,18 @@ struct DeviceInfo {
   uint32_t outputChannels{0};
   uint32_t inputChannels{0};
   std::vector<std::string> channelNames;   // per output channel, may be generic ("Out N")
-  std::vector<std::string> inputChannelNames;   // M7: per input channel, may be generic ("In N")
-  double nominalRate{0};                   // M7: kAudioDevicePropertyNominalSampleRate, 0 when unreadable
+  std::vector<std::string> inputChannelNames;   // Per input channel, may be generic ("In N")
+  double nominalRate{0};                   // kAudioDevicePropertyNominalSampleRate, 0 when unreadable
 };
 
 // Any non-real-time thread (allocates, makes HAL calls): the main thread and the bridge's device-list listener
 // queue call it. Devices with at least one output channel, in HAL order.
 std::vector<DeviceInfo> listOutputDevices();
-// M7 phase D (design §8.4): a device's output timing for the alignment: nominal rate, buffer size, output safety offset
+// A device's output timing for the alignment: nominal rate, buffer size, output safety offset
 // and latency, and every output stream's first channel, channel count and latency. False when a required property
 // (rate, buffer size, the streams) cannot be read; an optional one (a stream's latency, the safety offset) reads 0.
 bool readDeviceLatency(AudioDeviceID dev, DeviceLatency& out);
-// M7 Task 15b: the HAL's BufferHal for a device (requestBufferFrames): kAudioDevicePropertyBufferFrameSizeRange (the
+// The HAL's BufferHal for a device (requestBufferFrames): kAudioDevicePropertyBufferFrameSizeRange (the
 // whole sizes inside it), and kAudioDevicePropertyBufferFrameSize set and read back (this process's setting; nothing
 // restores it). Main thread; compiled, never run by the tests (the first run is a hand check on hardware).
 BufferHal deviceBufferHal(AudioDeviceID dev);
@@ -48,18 +48,18 @@ std::optional<DeviceInfo> findDevice(const std::vector<DeviceInfo>& devs, const 
 
 enum class ClientState { Stopped, Running, DeviceLost, Error };
 
-// M4: what start() is asked for on the input side. on: the ES-8 inputs on device input channels `channels` (0-based,
-// -1 = not mapped; HardwareMap::es8InChannel); off: every input stream off for our IOProc, as M1-M3.
+// What start() is asked for on the input side. on: the ES-8 inputs on device input channels `channels` (0-based,
+// -1 = not mapped; HardwareMap::es8InChannel); off: every input stream off for our IOProc, as before inputs were read.
 struct InputRequest {
   bool on{false};
-  InputChannels channels;   // M7: up to kMaxDeviceInputs, unmapped by default
+  InputChannels channels;   // Up to kMaxDeviceInputs, unmapped by default
 };
 
-// M4, start() step 7's input decision, pure (the HAL reads and the stream-usage write are the caller's). inputStreams:
+// start()'s input decision, pure (the HAL reads and the stream-usage write are the caller's). inputStreams:
 // the device's input streams; channelsPerStream and streamIsFloat32: their configuration and virtual formats;
 // writeUsage(mask) switches exactly the masked input streams on for our IOProc and reads it back (noErr: taken).
 //  - no input stream: nothing to write (allOff false); asked for inputs: error "the device has no input streams";
-//  - not asked: allOff (every input stream off, M1-M3);
+//  - not asked: allOff (every input stream off);
 //  - asked: planInputs(); a refused plan, a plan whose stream count is not inputStreams, or a failed usage write gives
 //    the reason in error, plan off and allOff: the start goes on output-only (decision 7). Else plan on, allOff false.
 struct InputSetup {
@@ -95,16 +95,16 @@ public:
   // (and lastError()) alone. Reads the device's maximum buffer size once (kAudioDevicePropertyBufferFrameSizeRange,
   // output scope) and publishes it in every timing snapshot as maxFrames (0 when that query failed; the start
   // does not fail for it).
-  // M4: with inputs.on, step 7 switches on the input streams that carry the requested channels (planInputs) instead of
+  // With inputs.on, step 7 switches on the input streams that carry the requested channels (planInputs) instead of
   // switching every input stream off, and the IOProc hands each cycle's inputs to the render callback. A plan or a
   // stream-usage write that fails never fails the start: every input stream goes off as before, inputsOn() reads false
-  // and inputError() says why. The microphone permission is the caller's to check before asking (design §4).
+  // and inputError() says why. The microphone permission is the caller's to check before asking.
   bool start(AudioDeviceID dev, RenderFn render, std::string& error, const InputRequest& inputs = {});
   void stop();                               // main thread; idempotent in every state; state becomes Stopped
 
   ClientState state() const { return state_.load(std::memory_order_acquire); }
   std::string lastError() const;             // own small mutex
-  // M4: the running IOProc reads the ES-8 inputs (start() was asked for them and planned them); false while stopped.
+  // The running IOProc reads the ES-8 inputs (start() was asked for them and planned them); false while stopped.
   bool inputsOn() const { return inputsOn_.load(std::memory_order_acquire); }
   std::string inputError() const;            // why the last start asked for inputs and runs without; "" otherwise (own small mutex)
   DeviceTiming deviceTiming() const;         // own small mutex; re-read on buffer-size notifications
@@ -124,7 +124,7 @@ public:
   // two equal even sequence reads (false while a listener's update runs), and whether anything began since.
   bool timingSnapshot(DeviceTiming& out, uint64_t& seq) const;
   bool timingUnchanged(uint64_t seq) const;
-  // M3: moves (seq_cst) as every teardown begins, on the client's control queue (a device loss or a sample-rate change
+  // Moves (seq_cst) as every teardown begins, on the client's control queue (a device loss or a sample-rate change
   // tears down there directly; stop() and a failed start reach it through runSync), before the teardown stops the
   // IOProc or removes a listener; generation() moves only at the teardown's end. The plug-in's Save compares it at
   // its commit point (Bridge::clientInvalidations).

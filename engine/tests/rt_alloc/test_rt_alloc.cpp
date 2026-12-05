@@ -2,7 +2,7 @@
 // global operator new / delete with counting versions (memory still comes from malloc/free), and the test
 // measures the calls made inside the counted region. Only the operator new family is counted: direct
 // malloc/calloc/realloc/strdup calls are NOT seen, so the engine's audio-thread surface must not use them
-// (verified by grep in review). Nothing in the region may use doctest's assertion
+// (verified by grep). Nothing in the region may use doctest's assertion
 // macros, which may allocate; results are tallied in plain integers and checked afterwards.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
@@ -238,7 +238,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       // gate 8 instance 3's clock port, neither leased). Every 13 buffers the grant changes: outs 1..6 are withdrawn (their
       // levels zeroed, the pending commands of the old grant dropped), a straggler of the old grant is refused, then they
       // are granted again. A silenced render resets the renderer, leases included: from the silenced renders at b == 200 to the
-      // grant at 221 instance 1 has no lease and its commands pass as M1's.
+      // grant at 221 instance 1 has no lease and its commands pass as an unleased instance's.
       if (b == 1) {   // instance 2 leases its out 7 (ordinal 6), disjoint from instance 1's lease; dropInstance(2) at b == 100 clears it
         Command lease2; lease2.type = CommandType::SetLease; lease2.instanceId = 2; lease2.ports = maskPorts(0x0040); lease2.revision = 7;
         r.applyNow(lease2);
@@ -298,7 +298,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
         if (!r.queueCommand(c)) ++refused;
       }
 
-      // Pending cap: kMaxPending + 76 SetCv commands at once overflow the list (M7: 16384 entries).
+      // Pending cap: kMaxPending + 76 SetCv commands at once overflow the list (16384 entries).
       if (b == 50) {
         for (int i = 0; i < Renderer::kMaxPending + 76; ++i) {
           if (r.queueCommand(cv(1, 1 + i % 6, 0.1f, 0, grant))) ++burstAccepted; else ++burstRefused;
@@ -365,7 +365,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       if (b % 11 == 0) voiceEvents += voices->allOff(events);
       cvSum += cvFraction(double(b % 100) / 100.0, CvRangeMode(b % 4)) + velocityCv(b % 128, VelocityRange(b % 2)) + modCv(b % 128);
       // Slew, retrigger, raw, silenceInstance and a second clock through the renderer (the lease is above).
-      // Ports: slews on outs 1..6, the raw level on out 5, retriggers on ES-5 gates 4..6 (instance 1's M1 gates are
+      // Ports: slews on outs 1..6, the raw level on out 5, retriggers on ES-5 gates 4..6 (instance 1's plain gates are
       // 4..7); out 8 stays the sentinel's and gates 1..3 instance 1's clock ports.
       {
         Command slew = cv(1, 1 + b % 6, 0.5f, 0, grant); slew.dueSample = startSample; slew.slewMs = 5.0 + b % 20; r.queueCommand(slew);
@@ -446,7 +446,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   CHECK(r.stats().refused == 0);
   CHECK(refusedAfterSteal == refusedBeforeSteal);   // under the lease the steal is fenced, not refused as a collision
   CHECK(fencedAfterSteal == fencedBeforeSteal + 1);
-  CHECK(countAfterSteal == 2);              // instance 3's entry is live from b == 30 (Task 5 had 1, 1, 0, 1)
+  CHECK(countAfterSteal == 2);              // instance 3's entry is live from b == 30 (it was 1, 1, 0, 1 before)
   CHECK(countAfterNonOwnerRelease == 2);
   CHECK(countAfterRelease == 1);
   CHECK(countAfterReclaim == 2);
@@ -460,7 +460,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   CHECK(es5Off > 0);
 }
 
-TEST_CASE("rt alloc: the timeline filter (M7 v9) allocates nothing: tracking, late periods, steps, breaks, reset") {
+TEST_CASE("rt alloc: the timeline filter allocates nothing: tracking, late periods, steps, breaks, reset") {
   TimelineFilter f;
   uint64_t sum = 0;
   int ready = 0;
@@ -474,7 +474,7 @@ TEST_CASE("rt alloc: the timeline filter (M7 v9) allocates nothing: tracking, la
       if (k >= 500) host += 1'000'000.0;                                     // a true step (re-anchors after 1 s)
       const double scalar = k >= 301 && k <= 332 ? 1.00057 : 1.00001;
       if (k == 1100) f.reset();
-      if (k == 310 || k == 1100) { f.gap(256); continue; }   // phase D fixes: a cycle without timestamps (none after reset)
+      if (k == 310 || k == 1100) { f.gap(256); continue; }   // A cycle without timestamps (none after reset)
       const TimelineOutput o = f.update(TimelineInput{sample, uint64_t(std::llround(host)), 256, 48000.0, scalar});
       const TimelineOutput bad = f.update(TimelineInput{sample, 1, 256, k % 2 ? 0.0 : -1.0, 1.0});   // passed through
       sum += o.hostNanos + bad.hostNanos;
@@ -487,7 +487,7 @@ TEST_CASE("rt alloc: the timeline filter (M7 v9) allocates nothing: tracking, la
   CHECK(f.reanchors() == 2);   // the step and the break (reset() keeps the count; its first cycle is no re-anchor)
 }
 
-TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the algebra and the clip flags") {
+TEST_CASE("rt alloc: routes allocate nothing: banks, inputs, fades, the algebra and the clip flags") {
   auto renderer = std::make_unique<Renderer>();
   auto banks = std::make_unique<std::array<RouteBank, 4>>();
   auto data = std::make_unique<std::array<std::array<float, kFrames>, kChans>>();
@@ -580,7 +580,7 @@ TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the alg
   CHECK(r.leaseRevision(1) == 3);
 }
 
-TEST_CASE("rt alloc: generators (M5) allocate nothing: transports, every LFO shape and trigger, gates, the Aux outputs") {
+TEST_CASE("rt alloc: generators allocate nothing: transports, every LFO shape and trigger, gates, the Aux outputs") {
   auto renderer = std::make_unique<Renderer>();
   auto banks = std::make_unique<std::array<RouteBank, 2>>();
   auto data = std::make_unique<std::array<std::array<float, kFrames>, kChans>>();
@@ -672,7 +672,7 @@ TEST_CASE("rt alloc: generators (M5) allocate nothing: transports, every LFO sha
   CHECK(sum > 0.f);
 }
 
-TEST_CASE("rt alloc: the frame lock (M7) allocates nothing: locking, splits, dropouts, conversions") {
+TEST_CASE("rt alloc: the frame lock allocates nothing: locking, splits, dropouts, conversions") {
   auto lock = std::make_unique<FrameLock>();
   int64_t sum = 0;
   int locked = 0;

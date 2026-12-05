@@ -1,14 +1,14 @@
 #pragma once
-// M7 Task 23: bridge_cli's studio for one run and its timing line.
+// bridge_cli's studio for one run and its timing line.
 //  - --device NAME sets the record of the instances' device (defaultInstanceDevice: module es8's device, else the first)
 //    and --live-device NAME Live's device record, for this run only: the user's config.json is read, never written. The
 //    edited config goes to a scratch directory (writeRunConfig) that bridge_cli hands to the bridge as
 //    $RACKBRIDGE_CONFIG_DIR before Bridge::shared() reads it, written as v3 (toJson: no v2 device key). A record given a
-//    name (a new one or its own: Task 22/23 fixes, a stored UID never falls back to the name) is found by the name rule
+//    name (a new one or its own:, a stored UID never falls back to the name) is found by the name rule
 //    (uid ""), its modules keep their channels, its deviceTrimMs and deviceBufferFrames are dropped (they were measured
 //    and set for the device the UID named; the Hardware page's Replace does the same), and Live's device stays where it
 //    was (as Replace leaves it).
-//  - liveStatusLine: the M7 status fields (--status, and every bridge mode's status period): foreign, liveDevice,
+//  - liveStatusLine: the status fields (--status, and every bridge mode's status period): foreign, liveDevice,
 //    commonDelayMs, liveBlocksHeld, residuals, deviceNotices, and Live's timing error while there is one.
 // Header-only (nlohmann through cli_studio.h is not needed here). Main thread (allocates, reads the file system).
 #include <algorithm>
@@ -46,9 +46,9 @@ inline int runConfigFromText(const std::string& text, const std::string& label, 
   return 0;
 }
 
-// <dir>/config.json as the bridge would load it, without writing anything (Task 22/23 fixes: read once by readConfigText
+// <dir>/config.json as the bridge would load it, without writing anything (read once by readConfigText
 // and parsed by runConfigFromText; nothing here can create, rename or write a file): no config.json reads the first-run
-// setup (Phase G: empty; the bridge would write it at its first start); a file that is not a config is refused (1, `err`) rather than renamed to
+// setup (empty; the bridge would write it at its first start); a file that is not a config is refused (1, `err`) rather than renamed to
 // config.json.broken as ConfigStore::load() would.
 inline int loadForRun(const std::filesystem::path& dir, StudioConfig& out, std::string& err) {
   const std::filesystem::path file = dir / "config.json";
@@ -80,7 +80,7 @@ inline std::string applyRunOverrides(StudioConfig& c, const RunOverrides& o, std
     const std::string id = defaultInstanceDevice(next.studio);
     auto it = std::find_if(next.studio.devices.begin(), next.studio.devices.end(), [&](const StudioDevice& d) { return d.id == id; });
     if (id.empty() || it == next.studio.devices.end()) return "--device: the studio has no device to set";
-    // Task 22/23 fixes: the same name too. A record's stored UID never falls back to its name (resolveStudioDevice), so
+    // The same name too. A record's stored UID never falls back to its name (resolveStudioDevice), so
     // keeping it would refuse another unit of that name as "not connected" although the user named the device.
     lines.push_back(id + ": '" + it->name + "' -> '" + *o.device +
                     "' for this run (found by name; its modules keep their channels; its trim and buffer size, the previous "
@@ -114,7 +114,7 @@ struct RunFileOps {
 
 // A new scratch directory (under the system's temporary directory) holding `c` as config.json (toJson: v3, no v2
 // device key). Returns the directory, or nullopt with `err`. The caller removes it (std::filesystem::remove_all).
-// Task 22/23 fixes: every step is checked (open, a short write, the flush, the close: a buffered write can fail only at
+// Every step is checked (open, a short write, the flush, the close: a buffered write can fail only at
 // fclose, ENOSPC); on any failure the directory is removed and nullopt returned, so the caller stops before the bridge
 // would read an empty or partial file and run the defaults instead of the studio asked for.
 inline std::optional<std::filesystem::path> writeRunConfig(const StudioConfig& c, std::string& err, const RunFileOps& ops = {}) {

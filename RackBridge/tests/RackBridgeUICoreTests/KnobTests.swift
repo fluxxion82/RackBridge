@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M6 (review A1): the knob's taper, drag, keys, scroll, reset, coalescing and the value it shows while held.
+/// The knob's taper, drag, keys, scroll, reset, coalescing and the value it shows while held.
 final class KnobTests: XCTestCase {
   func testLogTaperCoversTimesAndRatesEvenly() {
     let t = KnobScale.envTime(default: 10)
@@ -51,7 +51,7 @@ final class KnobTests: XCTestCase {
     XCTAssertEqual(s.scrolled(70, lines: -10, fine: true), 69)
   }
 
-  /// Codex plan round 1 #10: keys and the wheel step through a bipolar knob's centre; the detent is the drag's.
+  /// Keys and the wheel step through a bipolar knob's centre; the detent is the drag's.
   func testKeysAndScrollStepThroughTheBipolarCentre() {
     let c = KnobScale.curve
     var v = 0.0
@@ -83,7 +83,7 @@ final class KnobTests: XCTestCase {
     XCTAssertEqual(u.scroll(70, lines: 3, fine: false, scale: s), 73, "a whole step moves at once")
   }
 
-  /// Codex gate 1 #2: Shift (or ⌘) pressed or released during a drag changes the speed from there on; the value
+  /// Shift (or ⌘) pressed or released during a drag changes the speed from there on; the value
   /// never jumps (each modifier change starts a new stretch of the drag from the value it reached).
   func testFineModeChangedMidDragKeepsTheValue() {
     let s = KnobScale.sustain()
@@ -104,7 +104,7 @@ final class KnobTests: XCTestCase {
     XCTAssertEqual(g.moved(dy: 40, fine: true, scale: t), a, "no movement: no change when the modifier goes down")
   }
 
-  /// Fix D (Codex gate 4 #1): the knob's unit changed under a drag (a route's destination or mode): the drag goes on from
+  /// The knob's unit changed under a drag (a route's destination or mode): the drag goes on from
   /// the new unit's value from where the hand is, with no jump and nothing of the old unit kept.
   func testADragRebasedOnANewUnitGoesOnFromThere() {
     let s = KnobScale.sustain()
@@ -206,7 +206,7 @@ final class KnobTests: XCTestCase {
     XCTAssertEqual(GestureModifiers.flags(event: Keys?.none, eventIsMouse: true, global: Keys.option), Keys.option, "no current event")
   }
 
-  /// Fix E (review 17-18 #7): a trackpad scroll over a knob is one undo step from its start to its end; a mouse wheel's
+  /// A trackpad scroll over a knob is one undo step from its start to its end; a mouse wheel's
   /// notches one until it rests half a second; another gesture's events and coasting open nothing.
   func testTheWheelsStepsGroupPerGesture() {
     var g = WheelGrouping()
@@ -229,7 +229,7 @@ final class KnobTests: XCTestCase {
     XCTAssertFalse(g.stop())
   }
 
-  /// Codex gate 5c: a mouse notch's idle callback still queued when the pointer leaves, returns and starts a trackpad
+  /// A mouse notch's idle callback still queued when the pointer leaves, returns and starts a trackpad
   /// gesture must not close that gesture's group (it would split one gesture into several undo steps).
   func testAStaleWheelIdleCallbackLeavesALaterTrackpadGestureOpen() {
     var g = WheelGrouping()

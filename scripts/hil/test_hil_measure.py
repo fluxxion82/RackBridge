@@ -132,7 +132,7 @@ class Waveforms(unittest.TestCase):
         self.assertAlmostEqual(r, 0.1, delta=hm.tol_slew(0.1, 0.02))
 
     def test_extremes_and_interval(self):
-        # M5: a 2 Hz sine of +-2.5 V seen free running at 0.2 s/div, and a 100 ms attack and 200 ms decay of 0..5 V.
+        # A 2 Hz sine of +-2.5 V seen free running at 0.2 s/div, and a 100 ms attack and 200 ms decay of 0..5 V.
         t, v = resample(lambda s: 2.5 * math.sin(2 * math.pi * 2.0 * s / RATE), 0.2, t0=0.0)
         chk = {"kind": "capture", "ch": 1, "timebase": 0.2, "scale": 1.0, "offset": 0.0,
                "trigger": {"source": "CHAN1", "level": 0.0}, "eval": [{"period": 0.5}, {"extremes": {"max": 2.5, "min": -2.5}}]}

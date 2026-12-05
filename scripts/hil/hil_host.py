@@ -1,4 +1,4 @@
-"""rb_hil driver and the scratch config (docs/plans/2026-10-28-hil-rig.md, Task 5 Step 3). Python 3.9, stdlib only."""
+"""rb_hil driver and the scratch config. Python 3.9, stdlib only."""
 
 import copy
 import json
@@ -43,9 +43,9 @@ def table_file_name(name):
     return n + ".txt"
 
 
-# ---- M7 Task 22: v3 studios (design §5, §12) ----
+# ---- Studios ----
 
-# v2's device keys: a v3 file carries none of them (design §5.3), and a case config may not override them (the
+# v2's device keys: a v3 file carries none of them, and a case config may not override them (the
 # module-aware overrides below replace the per-index ones).
 V2_DEVICE_KEYS = ("deviceName", "es8OutDeviceChannels", "es8InDeviceChannels", "es5Enabled", "es8OutScale", "es8OutOffset")
 STUDIO_KEYS = ("devices", "nextDeviceId", "liveDevice", "modules")
@@ -164,8 +164,8 @@ def out_trim_values(t):
 
 def migrate_v2(cfg):
     """A v1/v2 config (or a version 3 one without "modules") as the config the engine migrates it to (version 4 since
-    phase H: an ES-8 and an ES-5 record no wiring beyond what v3 had, so the studio is unchanged): the Python twin
-    of engine/src/studio.cpp migratedStudio() and migratedOutputTrims() (design §5.2), which test_hil_migration.py checks
+    An ES-8 and an ES-5 record no wiring beyond what v3 had, so the studio is unchanged): the Python twin
+    of engine/src/studio.cpp migratedStudio() and migratedOutputTrims(), which test_hil_migration.py checks
     against bridge_cli --print-studio on the frozen v2 fixtures. Device dev1 = deviceName (uid ""), Live's device the
     same; module es8 (link usb when the name holds "es-8", case-insensitive: F7; else adat) on the v2 channels; module
     es5 on es8's pair 4 when es5Enabled; es8.out<n> trims for every output whose trim is not the identity; each input
@@ -175,7 +175,7 @@ def migrate_v2(cfg):
     es5 = cfg.get("es5Enabled")
     es5 = es5 if isinstance(es5, bool) else True
     out = {k: copy.deepcopy(v) for k, v in cfg.items() if k not in V2_DEVICE_KEYS and k not in STUDIO_KEYS and k != "outputTrims"}
-    out["version"] = max(_version(cfg), 4)   # phase H: the engine writes version 4 (the wiring recorded)
+    out["version"] = max(_version(cfg), 4)   # The engine writes version 4 (the wiring recorded)
     out["devices"] = [{"id": "dev1", "uid": "", "name": name}]
     out["nextDeviceId"] = 2
     out["liveDevice"] = {"uid": "", "name": name, "channel": 1}
@@ -224,7 +224,7 @@ def remove_module(cfg, module_id):
 
 
 def add_generic(cfg, device, outs, volts, ins=(), in_volts=None, in_dc=False, label=None, device_name=None):
-    """Decision 56: a generic interface module on studio device `device` (outputs `outs` at `volts` V full scale; inputs
+    """A generic interface module on studio device `device` (outputs `outs` at `volts` V full scale; inputs
     `ins` at `in_volts`, DC-coupled when `in_dc`), added to the studio of a case config (its "studio") or of a config
     (its "modules"). The device is added ({uid: "", name: device_name}) when the studio has none of that id. Its id
     and label follow the engine's freeModuleId (generic, generic-2, ... generic-9; "Interface", "Interface 2", ...).
@@ -263,7 +263,7 @@ def _without_modules(cfg, removed):
 
 
 def effective_config(owner, case_config):
-    """M7 Task 22: the v3 config a case runs on: `owner` as v3 (v3_config: the rig's studio, migrated when the file is
+    """The v3 config a case runs on: `owner` as v3 (v3_config: the rig's studio, migrated when the file is
     v2), the case's studio in place of the rig's when it gives one ("studio": devices, liveDevice, modules,
     nextDeviceId; the per-device trims and buffer sizes of devices it does not have are dropped), its module-aware
     overrides ("removeModules", remove_module; "outputTrims" by name, output_trim), and every other key of the case
@@ -297,8 +297,8 @@ def effective_config(owner, case_config):
 
 
 def file_config(path, case_config):
-    """M7 Task 15a: a config file (topology A: the case's studio) with the case's keys merged over it and trimMs forced
-    to 0; Task 22: through effective_config like every other case."""
+    """A config file (topology A: the case's studio) with the case's keys merged over it and trimMs forced
+    to 0; through effective_config like every other case."""
     with open(path) as f:
         return effective_config(json.load(f), case_config)
 
@@ -307,9 +307,9 @@ def seed_config(case, case_dir, owner=None, repo=None, synthetic=None):
     """Write <case_dir>/config/config.json and the case's tables; return the effective config.
 
     `synthetic`: {name: text} tables written directly (the table case's fallback).
-    M7 Task 15a: a case with "config_file" (a JSON file, relative to the repo) uses that file instead of the owner's
+    A case with "config_file" (a JSON file, relative to the repo) uses that file instead of the owner's
     config, the case's "config" merged over it (a dict value one level deep, e.g. deviceTrimMs), trimMs forced to 0.
-    M7 Task 22: either way the file is v3, written by effective_config (file_config goes through it too).
+    Either way the file is v3, written by effective_config (file_config goes through it too).
     """
     cdir = os.path.join(case_dir, "config")
     if _under(cdir, OWNER_DIR):

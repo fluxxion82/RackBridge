@@ -1,4 +1,4 @@
-// M5 modulators, the pure part (design §4, §6, §10): settings, the transport view, the LFO.
+// Modulators, the pure part: settings, the transport view, the LFO.
 #include "doctest/doctest.h"
 #include "rackbridge/modulators.h"
 #include <cmath>
@@ -81,7 +81,7 @@ TEST_CASE("modulators: normalise clamps every field and reads junk as the defaul
   e.releaseMs = std::numeric_limits<float>::infinity();
   e.sustainPct = 120.f;
   e.curve = -3.f;
-  e.input = 25;   // M7: inputs 0..24 (0 = unresolved)
+  e.input = 25;   // Inputs 0..24 (0 = unresolved)
   e.thresholdV = -50.f;
   normaliseEnv(e);
   CHECK(e.trigger == EnvTrigger::Loop);
@@ -98,7 +98,7 @@ TEST_CASE("modulators: normalise clamps every field and reads junk as the defaul
   m.env[1].input = 0;
   normaliseMod(m);
   CHECK(m.lfo[1].rateHz == 0.01f);
-  CHECK(m.env[1].input == 0);   // M7: an unresolved input stays (it reads low)
+  CHECK(m.env[1].input == 0);   // An unresolved input stays (it reads low)
 }
 
 TEST_CASE("modulators: the transport view extrapolates, starts, jumps and stops") {
@@ -135,7 +135,7 @@ TEST_CASE("modulators: the transport view extrapolates, starts, jumps and stops"
   CHECK(c.beatsPerFrame == doctest::Approx(1.0 / kRate));   // the last tempo
 }
 
-TEST_CASE("modulators: a free LFO at 93.75 Hz has a 512-frame period and design §3's peaks, per shape") {
+TEST_CASE("modulators: a free LFO at 93.75 Hz has a 512-frame period and its peaks, per shape") {
   const std::vector<double> sine = run(lfo(LfoShape::Sine), 1024);
   CHECK(sine[0] == doctest::Approx(0.0));
   CHECK(sine[128] == doctest::Approx(5.0));
@@ -204,7 +204,7 @@ TEST_CASE("modulators: the phase offset shifts the cycle; a reset starts it at t
   CHECK(stepLfo(s, l, freeClock(), true) == doctest::Approx(5.0));
 }
 
-TEST_CASE("modulators: stepLfo records the output phase it read, the offset included (M6: the editor's phase cursor)") {
+TEST_CASE("modulators: stepLfo records the output phase it read, the offset included (the editor's phase cursor)") {
   LfoSettings l = lfo(LfoShape::SawUp);
   l.phaseDeg = 90.f;
   LfoState s;
@@ -218,8 +218,8 @@ TEST_CASE("modulators: stepLfo records the output phase it read, the offset incl
   CHECK(s.y == doctest::Approx(0.0));                  // frame 384 wraps
 }
 
-TEST_CASE("modulators: stepLfo records its rate in cycles per second, free and synced (M6: the editor's phase cursor)") {
-  // Codex plan round 1 #6: a synced 1/16 at 120 BPM runs at 8 Hz, two cycles between two 4 Hz snapshots, so the editor
+TEST_CASE("modulators: stepLfo records its rate in cycles per second, free and synced (the editor's phase cursor)") {
+  // A synced 1/16 at 120 BPM runs at 8 Hz, two cycles between two 4 Hz snapshots, so the editor
   // cannot tell its speed from two phases: the engine publishes the rate.
   LfoSettings l = lfo(LfoShape::Sine);
   LfoState s;

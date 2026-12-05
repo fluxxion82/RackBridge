@@ -77,7 +77,7 @@ TEST_CASE("labelledPayload: refuses a non-object and an object without a role") 
   CHECK_FALSE(labelledPayload(json("voice"), "hil-1", err).has_value());
 }
 
-// ---- Task 3: the case file and its timeline ----
+// ---- The case file and its timeline ----
 
 namespace {
 const char* kBase = R"({"name":"t","envelope":{"version":2,"role":"voice"},"duration_ms":1000,"timeline":[%s]})";
@@ -245,10 +245,10 @@ TEST_CASE("midiEntry: the VST3 mapping survives iPlug2's conversions") {
   CHECK(midiEntry(off, 3, 0).nbytes == 3);
 }
 
-// ---- Task 4: expected claims, snapshot lines, readiness ----
+// ---- Expected claims, snapshot lines, readiness ----
 
 namespace {
-// The shape of tests/RackBridgeUICoreTests/Fixtures/snapshot-running.json (schema 7, Task 16: the claims are in
+// The shape of tests/RackBridgeUICoreTests/Fixtures/snapshot-running.json (schema 7: the claims are in
 // studio.ports by name), trimmed to what readiness reads, for instance 7 holding pitch1 on es8.out1 and gate1 on
 // es5.gate1; another instance holds es8.out3; es8.out2 is free.
 json runningSnapshot() {
@@ -303,7 +303,7 @@ TEST_CASE("expectedClaims: the role's signals in order, refusals apart") {
   CHECK_FALSE(err.empty());
 }
 
-TEST_CASE("expectedClaims (M4): a Mixer's outputs, routes riding in the payload") {
+TEST_CASE("expectedClaims: a Mixer's outputs, routes riding in the payload") {
   std::vector<Claim> refused;
   std::string err;
   const auto c = expectedClaims(R"({"version":2,"role":"mixer","mixer":{"outputs":[1,2],"routes":[
@@ -318,7 +318,7 @@ TEST_CASE("expectedClaims (M4): a Mixer's outputs, routes riding in the payload"
   CHECK(refused.empty());
 }
 
-TEST_CASE("expectedClaims, readsInputs (M7 Task 22): resolved against the case's studio") {
+TEST_CASE("expectedClaims, readsInputs: resolved against the case's studio") {
   std::vector<Claim> refused;
   std::string err;
   // The survey of output 7 runs on the case's studio without the ES-5 module (hil_host.remove_module): out 7 is claimed
@@ -453,7 +453,7 @@ TEST_CASE("readiness: self-test") {
   CHECK_FALSE(readiness(t, kVoiceClaims, false).ready);
 }
 
-TEST_CASE("readiness (Task 16, schema 7): the claims come from studio.ports by name; no studio is never ready") {
+TEST_CASE("readiness (schema 7): the claims come from studio.ports by name; no studio is never ready") {
   json s = runningSnapshot();
   CHECK(readiness(s, kVoiceClaims, true).ready);
   // Another instance's claim is not ours.
@@ -476,7 +476,7 @@ TEST_CASE("readiness (Task 16, schema 7): the claims come from studio.ports by n
   CHECK(readiness(t, {}, true).why == "no studio in the snapshot");
 }
 
-TEST_CASE("readsInputs and readiness (M4): an input case waits for the microphone and inputs.on") {
+TEST_CASE("readsInputs and readiness: an input case waits for the microphone and inputs.on") {
   const std::string mixer = R"({"version":2,"role":"mixer","mixer":{"outputs":[1,2],"routes":[
       {"id":1,"source":"es8.in1","dest":"mixer","index":1,"mode":"calibrated","quantize":false,"on":true,
        "amount":1.0,"offset":0.0,"slewMs":0.0}]}})";
@@ -486,7 +486,7 @@ TEST_CASE("readsInputs and readiness (M4): an input case waits for the microphon
   CHECK_FALSE(readsInputs(off));   // a route that is off reads nothing
   CHECK_FALSE(readsInputs(R"({"role":"cv","cv":{"slots":[{"port":"es8.out1","range":"pm5","slewMs":0}]}})"));
   CHECK_FALSE(readsInputs("not json"));
-  std::string far = mixer;   // review fix: an input the migrated studio does not have reads nothing
+  std::string far = mixer;   // An input the migrated studio does not have reads nothing
   far.replace(far.find("\"source\":\"es8.in1\""), 19, "\"source\":\"es9.in3\"");
   CHECK_FALSE(readsInputs(far));
   const std::string env = R"({"version":3,"role":"cv","cv":{"slots":[{"port":"es8.out1","range":"pm5","slewMs":0}],
@@ -521,10 +521,10 @@ TEST_CASE("readsInputs and readiness (M4): an input case waits for the microphon
   CHECK(readiness(t, kVoiceClaims, false, true).ready);
 }
 
-// ---- Task 15a: the phase-D timing tooling's pure parts ----
+// ---- The phase-D timing tooling's pure parts ----
 
 namespace {
-// A foreign engine's snapshot (schema 6 with Task 15a's keys): the engine on the ES-8, Live on the Clarett; the render
+// A foreign engine's snapshot (schema 6 with the keys): the engine on the ES-8, Live on the Clarett; the render
 // order is unknown (a foreign engine has no cycle identity to compare), the instance's FrameLock is locked.
 json foreignSnapshot() {
   json s = runningSnapshot();
@@ -545,7 +545,7 @@ json foreignSnapshot() {
 }
 }  // namespace
 
-TEST_CASE("readiness (Task 15a): on a foreign timeline renderOrder unknown is accepted and the timeline must not be held") {
+TEST_CASE("readiness: on a foreign timeline renderOrder unknown is accepted and the timeline must not be held") {
   json s = foreignSnapshot();
   CHECK(readiness(s, kVoiceClaims, true).ready);
   s["timeline"]["held"] = true;
@@ -569,11 +569,11 @@ TEST_CASE("readiness (Task 15a): on a foreign timeline renderOrder unknown is ac
   CHECK(readiness(t, kVoiceClaims, true).why == "bridge.renderOrder is unknown");
 }
 
-TEST_CASE("snapshotEvent (Task 15a): the timing fields, the cut counters and the timeline ride in the event") {
+TEST_CASE("snapshotEvent: the timing fields, the cut counters and the timeline ride in the event") {
   const json ev = snapshotEvent(foreignSnapshot(), 1234);
   CHECK(ev["ev"] == "snapshot");
   CHECK(ev["t_ns"] == 1234);
-  CHECK(ev["instanceId"] == 7);   // Task 15a fixes 2: the identity rides with every snapshot
+  CHECK(ev["instanceId"] == 7);   // The identity rides with every snapshot
   const json& b = ev["bridge"];
   CHECK(b["foreign"] == true);
   CHECK(b["commonDelayMs"] == 16.833);
@@ -587,16 +587,16 @@ TEST_CASE("snapshotEvent (Task 15a): the timing fields, the cut counters and the
   CHECK(ev["timeline"]["maxBlocksPerCycle"] == 1);
   CHECK(ev["timeline"]["lossesBy"]["dropout"] == 0);
   CHECK(ev["timeline"]["filter"]["liveOutliers"] == 2);
-  CHECK(ev["timeline"]["filter"]["livePeriodPpm"] == -0.4);        // Gate D rerun: the tap filter's period and
+  CHECK(ev["timeline"]["filter"]["livePeriodPpm"] == -0.4);        // The tap filter's period and
   CHECK(ev["timeline"]["filter"]["liveLastRestart"] == "start");   // its newest line's rule ride with the timeline
-  REQUIRE(ev["mine"].size() == 2);   // Task 16: from studio.ports by name; another instance's es8.out3 is not mine
+  REQUIRE(ev["mine"].size() == 2);   // From studio.ports by name; another instance's es8.out3 is not mine
   CHECK(ev["mine"][0]["port"] == "es8.out1");
   CHECK(ev["mine"][0]["signal"] == "pitch1");
   CHECK(ev["mine"][1]["port"] == "es5.gate1");
   CHECK(snapshotEvent(runningSnapshot(), 1)["timeline"] == json::object());   // absent: an empty object
 }
 
-// M7 Task 15c (review fix 3, Codex round 1 on v9.14): every dotted path the timing evaluator requires of a snapshot
+// Every dotted path the timing evaluator requires of a snapshot
 // (scripts/hil/hil_measure.py SNAPSHOT_REQUIRED, in its order; test_hil_timing.py parses this list and checks it against
 // that tuple), so snapshotEvent can never drop one silently.
 static const char* const kEvaluatorRequired[] = {
@@ -615,7 +615,7 @@ static const char* const kEvaluatorRequired[] = {
     "timeline.liveGeneration", "timeline.lossesBy.noRecord", "timeline.lossesBy.newTimeline", "timeline.lossesBy.rewind",
     "timeline.lossesBy.stale", "timeline.lossesBy.dropout", "timeline.lossesBy.mismatch"};
 
-TEST_CASE("snapshotEvent (Task 15c): the schema-7 foreign fixture's event carries every path the evaluator requires, typed") {
+TEST_CASE("snapshotEvent: the schema-7 foreign fixture's event carries every path the evaluator requires, typed") {
   // run_rb_hil.sh runs this test from RackBridge/.
   std::ifstream f("tests/RackBridgeUICoreTests/Fixtures/snapshot-foreign.json");
   REQUIRE(f.good());
@@ -646,10 +646,10 @@ TEST_CASE("snapshotEvent (Task 15c): the schema-7 foreign fixture's event carrie
   CHECK(ev["bridge"]["unanchored"] == 0);
   CHECK(ev["bridge"].contains("overloads"));
   CHECK(ev["bridge"].contains("badCycles"));
-  CHECK(ev["bridge"]["restarts"].size() == 1);   // GD-3
+  CHECK(ev["bridge"]["restarts"].size() == 1);
 }
 
-TEST_CASE("restartEvent (Task 15c, GD-3): a generation change names the attempt that explains it, or says none was recorded") {
+TEST_CASE("restartEvent: a generation change names the attempt that explains it, or says none was recorded") {
   json before = foreignSnapshot();
   before["bridge"]["generation"] = 2;
   before["bridge"]["restarts"] = json::array();
@@ -678,15 +678,15 @@ TEST_CASE("restartEvent (Task 15c, GD-3): a generation change names the attempt 
   CHECK(ev["toGeneration"] == 5);
   CHECK(ev["result"] == "started");
   CHECK(restartText(after) == "attempt 4: buffer, ES-8, buffer 128 -> 256; started");
-  // Only an attempt at or after the latest successful start explains the generation (Codex confirmation of 4870de7 #2):
+  // Only an attempt at or after the latest successful start explains the generation:
   // generation 2 after attempt 4 started generation 5 is no longer attempt 3's.
   after["bridge"]["generation"] = 2;
   CHECK(restartText(after) == "no attempt recorded");
-  // Codex review of 43aee1c #5: a generation no attempt reached (a device-loss stop to 0) is never explained by an
+  // A generation no attempt reached (a device-loss stop to 0) is never explained by an
   // unrelated older attempt.
   after["bridge"]["generation"] = 0;
   CHECK(restartText(after) == "no attempt recorded");
-  // Codex confirmation of 4870de7 #2: an old refused attempt (to 0) superseded by a later successful start never explains
+  // An old refused attempt (to 0) superseded by a later successful start never explains
   // a later stop to 0; a refused attempt after the last start does.
   json superseded = after;
   superseded["bridge"]["restarts"] = json::parse(R"([
@@ -706,7 +706,7 @@ TEST_CASE("restartEvent (Task 15c, GD-3): a generation change names the attempt 
   CHECK(restartEvent(before, noGen, 1).is_null());
 }
 
-TEST_CASE("liveDeviceIndex (Task 15a): the host plays on the studio's Live device, by UID, else the name rule") {
+TEST_CASE("liveDeviceIndex: the host plays on the studio's Live device, by UID, else the name rule") {
   rackbridge::Studio st;
   st.devices = {{"dev1", "es8-uid", "ES-8"}};
   st.modules.resize(1);
@@ -731,7 +731,7 @@ TEST_CASE("liveDeviceIndex (Task 15a): the host plays on the studio's Live devic
   CHECK(liveDeviceIndex(st, present, err) == 0);
 }
 
-TEST_CASE("outputChannelSlot (Task 15a): a 1-based device channel in the IOProc's buffers") {
+TEST_CASE("outputChannelSlot: a 1-based device channel in the IOProc's buffers") {
   int buffer = -1, index = -1;
   CHECK(outputChannelSlot({2, 8, 2}, 1, buffer, index));
   CHECK(buffer == 0);
@@ -761,8 +761,8 @@ static std::vector<float> renderRun(Click& c, int frames, int block, double ppq0
   return all;
 }
 
-TEST_CASE("Click (Task 15a fixes 10): a 50 ms full-scale pulse at every quarter note, from the exact frame of the beat") {
-  // Gate D T1: the scope's pulse-count sweeps (10 ms a point at 1 s/div) lost every other 1 ms click; a 50 ms click is
+TEST_CASE("Click: a 50 ms full-scale pulse at every quarter note, from the exact frame of the beat") {
+  // The scope's pulse-count sweeps (10 ms a point at 1 s/div) lost every other 1 ms click; a 50 ms click is
   // five points wide there, and its rising edge (what the jitter captures time) still starts on the beat's frame.
   const double rate = 48000, tempo = 120;   // 24000 frames per beat; the pulse 2400 frames
   CHECK(kClickMs == 50.0);
@@ -800,7 +800,7 @@ TEST_CASE("Click (Task 15a fixes 10): a 50 ms full-scale pulse at every quarter 
   CHECK(d.pulseFrames() == 2205);
 }
 
-TEST_CASE("Click (Task 15a fixes 10): at a tempo whose beat is under two pulses the pulse is half a beat") {
+TEST_CASE("Click: at a tempo whose beat is under two pulses the pulse is half a beat") {
   const double rate = 48000, tempo = 1500;   // 1920 frames per beat: the pulse 960 frames, every beat its own rise
   Click c;
   c.prepare(rate);
@@ -808,7 +808,7 @@ TEST_CASE("Click (Task 15a fixes 10): at a tempo whose beat is under two pulses 
   for (int i = 0; i < 6000; ++i) CHECK(run[size_t(i)] == (i % 1920 < 960 ? 1.0f : 0.0f));
 }
 
-TEST_CASE("Click (Task 15a): over a run of blocks every beat gets exactly one pulse, as the clock generator places it") {
+TEST_CASE("Click: over a run of blocks every beat gets exactly one pulse, as the clock generator places it") {
   const double rate = 44100, tempo = 133;   // a non-integer frames-per-beat (19894.7...)
   Click c;
   c.prepare(rate);
@@ -835,7 +835,7 @@ TEST_CASE("Click (Task 15a): over a run of blocks every beat gets exactly one pu
   }
 }
 
-TEST_CASE("config-topology-a.json (Task 15a): a v3 studio without v2 device keys that the engine reads and accepts") {
+TEST_CASE("config-topology-a.json: a v3 studio without v2 device keys that the engine reads and accepts") {
   // run_rb_hil.sh runs this test from RackBridge/.
   std::ifstream f("../scripts/hil/fixtures/config-topology-a.json");
   REQUIRE(f.good());
@@ -860,7 +860,7 @@ TEST_CASE("config-topology-a.json (Task 15a): a v3 studio without v2 device keys
   CHECK(liveDeviceIndex(c->studio, present, err) == 1);
 }
 
-TEST_CASE("clickChannelError (Task 15a fixes, Codex gate 12): the click is on Live's reference channel or the run refuses") {
+TEST_CASE("clickChannelError: the click is on Live's reference channel or the run refuses") {
   rackbridge::Studio st;
   st.liveDevice = rackbridge::LiveDevice{"", "Clarett 8Pre", 1};
   CHECK(clickChannelError(1, st).empty());
@@ -872,7 +872,7 @@ TEST_CASE("clickChannelError (Task 15a fixes, Codex gate 12): the click is on Li
   CHECK(clickChannelError(3, st).empty());
 }
 
-TEST_CASE("SettingsRestore (Task 15a fixes, Codex gate 13): every change undone once, newest first, failures reported") {
+TEST_CASE("SettingsRestore: every change undone once, newest first, failures reported") {
   SettingsRestore r;
   CHECK(r.empty());
   std::vector<std::string> order;

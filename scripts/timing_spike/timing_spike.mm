@@ -1,4 +1,4 @@
-// RackBridge M7 timing spike (docs/plans/2026-11-06-m7-module-chains.md, Task 9b; design section 13, Decision 59).
+// RackBridge timing spike.
 //
 // Two CoreAudio devices, one plain IOProc each, both writing a 1 ms full-scale pulse at host times T_k = T_0 + k*P, each
 // placed at the frame its own inOutputTime (sample time, host time, rate scalar) says T_k plays. The owner puts both

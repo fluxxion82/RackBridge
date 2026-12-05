@@ -1,11 +1,11 @@
 #pragma once
 
-// The calibration commands' pure parts (M3 design §5 and §8): payload parsing, the refusal reasons, the run check
-// every OnIdle makes, the epoch's rule at a role or port edit (design §13), the microphone decision, the curve for
+// The calibration commands' pure parts: payload parsing, the refusal reasons, the run check
+// every OnIdle makes, the epoch's rule at a role or port edit, the microphone decision, the curve for
 // the snapshot and the sidecar's date. RackBridge.mm
 // (main thread) calls them from HandleCommand, OnIdle and BuildSnapshot; tests/calibration_commands_test.cpp tests
 // them with plain clang++ (tests/run_calibration_commands.sh, part of check.sh --plugin): the commands themselves
-// arrive through OnMessage, which no automated host reaches (M2 errata, Task 16).
+// arrive through OnMessage, which no automated host reaches (errata).
 // Header-only; no bridge, iPlug2, Foundation or AVFoundation.
 
 #include <cmath>
@@ -36,10 +36,10 @@ inline constexpr const char* kVoicesChanged = "voicesChanged";         // the vo
 inline constexpr const char* kRoleChanged = "roleChanged";             // the instance is no longer a Voice (setRole, state load)
 inline constexpr const char* kRenderedOffline = "renderedOffline";     // Live rendered offline (export, freeze): suspended
 inline constexpr const char* kSuspended = "suspended";                 // deactivated, or bypassed (the AU's bypass deactivates)
-inline constexpr const char* kTimelineLost = "timelineLost";           // M7: Live's timeline was lost (foreign engine): suspended
+inline constexpr const char* kTimelineLost = "timelineLost";           // Live's timeline was lost (foreign engine): suspended
 inline constexpr const char* kStateLoaded = "stateLoaded";             // a preset, an undo or the set loaded over the instance
 
-inline constexpr size_t kMaxCurvePoints = 140;   // design §5: "points is at most 140 pairs"
+inline constexpr size_t kMaxCurvePoints = 140;   // "points is at most 140 pairs"
 inline constexpr int kMaxChannel = 256;          // an input channel number beyond any CoreAudio device's
 
 // ---- payloads ----------------------------------------------------------------------------------------------
@@ -175,8 +175,8 @@ inline std::optional<std::optional<std::string>> parseSelect(const nlohmann::jso
 
 // ---- refusals ----------------------------------------------------------------------------------------------
 
-// "voice 2 of 'Bass' is calibrating": the caption of a Voice row while another run holds the process (design §6).
-// M4: the hold's voice 0 is an input trim run (route_commands.h): "'Bass' is trimming an input".
+// "voice 2 of 'Bass' is calibrating": the caption of a Voice row while another run holds the process.
+// The hold's voice 0 is an input trim run (route_commands.h): "'Bass' is trimming an input".
 inline std::string holderText(int voice, const std::string& label)
 {
   if (voice == 0)
@@ -209,7 +209,7 @@ struct OpenFacts
   bool bridgeRunning{false};
   bool active{true};             // activated and the bridge slot not suspended (no bypass, no offline render in force)
   bool pitchClaimed{false};      // Claimed("pitch<voice>") is an ES-8 output
-  std::string pitchCv12;         // M7 Task 17a (design §10): that port's name when it is a Cv12 port (refused), else ""
+  std::string pitchCv12;         // That port's name when it is a Cv12 port (refused), else ""
   int sweepingVoice{0};          // this instance's accepted sweep (sweepActive): its voice; 0 otherwise
   std::optional<Hold> holder;    // Bridge::status().calibration
   // OnIdle has caught up: no ports pass pending (mPortsDirty) and the bridge's generation is the one it last handled.
@@ -240,7 +240,7 @@ inline std::string openRefusal(const OpenFacts& f)
     return f.pitchCv12 + " is a 12-bit output: it cannot be calibrated";
   if (f.sweepingVoice != 0)
     return "voice " + std::to_string(f.sweepingVoice) + " is calibrating";
-  // M4: this instance's own input trim run holds the process too (Bridge::tryBeginCalibration answers its holder yes,
+  // This instance's own input trim run holds the process too (Bridge::tryBeginCalibration answers its holder yes,
   // so the hold must not be taken over).
   if (f.holder && (f.holder->instanceId != f.instanceId || f.holder->voice == 0))
     return holderText(f.holder->voice, f.holder->label);
@@ -260,7 +260,7 @@ inline std::string listenRefusal(const std::vector<SnapshotData::Calibration::In
   return "no input device \"" + a.uid + "\" (reopen the panel to list the inputs again)";
 }
 
-// The check OnIdle makes while a run holds the voice (design §8 "pitch port lost"): nullptr while the instance is
+// The check OnIdle makes while a run holds the voice: nullptr while the instance is
 // still a Voice, the voice still active, its chosen pitch port still the one the run drives and still claimed;
 // otherwise the abort code.
 inline const char* runCheck(bool voiceRole, int voices, int voice, const std::optional<PortId>& chosen,
@@ -273,9 +273,9 @@ inline const char* runCheck(bool voiceRole, int voices, int voice, const std::op
   return nullptr;
 }
 
-// ---- the invalidation epoch at the edit (design §13) ----------------------------------------------------------
+// ---- the invalidation epoch at the edit ----------------------------------------------------------
 
-// The signals a calibration run depends on through the voices: pitch1-4, gate1-4, velocity, mod and (M5) aux1-4. The Clock
+// The signals a calibration run depends on through the voices: pitch1-4, gate1-4, velocity, mod and aux1-4. The Clock
 // role's clock, run and reset and the CV slots' cv1-8 are no voice's (a run spans the Voice role only, and a role
 // change bumps on its own); the Output-trim Test claim is never a setPort signal.
 inline bool voicePortSignal(const std::string& signal)
@@ -298,7 +298,7 @@ inline const char* roleEditCause(Role from, Role to)
   return from != to ? kRoleChanged : nullptr;
 }
 // `voice` is the calibrated voice (1-based; 0 with no run). The text names what changed: portLost only for that
-// voice's own pitch port (fable round 2: "Voice 1's pitch port changed" would be wrong for voice 2's gate), else
+// voice's own pitch port ("Voice 1's pitch port changed" would be wrong for voice 2's gate), else
 // voicesChanged.
 inline const char* portEditCause(const std::string& signal, const PortRef& from, const PortRef& to, int voice)
 {
@@ -321,7 +321,7 @@ inline const char* voiceCountEditCause(int from, int to, int voice)
 }
 
 // Start's signal check, the editor's own (CalibrationPanelModel.canStart): the calibrator's listen state is steady, or
-// clipping (which it reports only for a measured tone, design §8: the sweep is allowed and flagged).
+// clipping (which it reports only for a measured tone).
 inline bool listenAllowsStart(const std::string& listenState)
 {
   return listenState == "steady" || listenState == "clipping";

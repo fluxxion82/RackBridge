@@ -3,7 +3,7 @@
 // input and one output bus, no event bus), processes blocks with a constant input and checks the output: the sample itself (10 V per full
 // scale, / 10) without a trim, gain x sample + offset over 10 with the trim run_vst3_smoke.sh writes for ES-8 in 1.
 //   input_vst3_smoke <bundle> <expected output for an input of 0.25> [<expected for ES-8 in 3>]
-// M7 Task 19 (design §9.2, the review's finding 32): with the third argument, the state recalls through the host's
+// With the third argument, the state recalls through the host's
 // setState/getState: the v0.1 state (parameters only) and the framed one ("RBIn", version 1, {"inputPort": ...}, the
 // parameters, then the wrapper's bypass word) round trip, a framed recall followed by a legacy one clears the port, a
 // port the studio does not have plays 0 V, malformed states are refused (state and output unchanged), automation of the

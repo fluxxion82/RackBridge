@@ -74,7 +74,7 @@ def topology_a():
 
 
 class SeedConfig(unittest.TestCase):
-    """M7 Task 22: the effective config is v3: the case's studio (default: the rig's migrated studio), output trims by
+    """The effective config is v3: the case's studio (default: the rig's migrated studio), output trims by
     name, module-aware overrides."""
 
     def test_seed(self):
@@ -85,7 +85,7 @@ class SeedConfig(unittest.TestCase):
             case = {"config": hil_host.output_trim({}, "es8.out1", 1.05, -0.01), "tables": {"HIL-x": src}}
             self.assertEqual(case["config"], {"outputTrims": {"es8.out1": {"scale": 1.05, "offset": -0.01}}})
             cfg = hil_host.seed_config(case, os.path.join(d, "case"), owner=dict(OWNER_LIKE, trimMs=-3.0))
-            self.assertEqual(cfg["version"], 4)   # phase H: the engine's version
+            self.assertEqual(cfg["version"], 4)   # The engine's version
             self.assertEqual(cfg["trimMs"], 0.0)
             self.assertEqual(cfg["outputTrims"], {"es8.out1": {"scale": 1.05, "offset": -0.01}})
             for key in V2_DEVICE_KEYS:
@@ -134,7 +134,7 @@ class SeedConfig(unittest.TestCase):
         self.assertEqual(cfg["outputTrims"], {"es3.out1": {"scale": 1.01, "offset": 0.0}})
 
     def test_remove_module_follows_adat_ports_in_a_v4_topology_a(self):
-        # Phase H: in a version 4 topology A the ES-3 names the ES-8's ADAT port: removing the ES-8 removes it, the ES-5
+        # In a version 4 topology A the ES-3 names the ES-8's ADAT port: removing the ES-8 removes it, the ES-5
         # on the ES-8 and the ESX on the ES-5, and every removed module's output trims; another device's module stays.
         topo = dict(topology_a(), version=4,
                     outputTrims={"es8.out1": {"scale": 1.02, "offset": 0.0}, "es3.out2": {"scale": 0.99, "offset": 0.0},
@@ -192,7 +192,7 @@ class SeedConfig(unittest.TestCase):
 
 
 class Probe(unittest.TestCase):
-    """Task 7: the probe setting and the probe switch stop the run."""
+    """The probe setting and the probe switch stop the run."""
 
     def setUp(self):
         import test_hil_run as thr
@@ -362,7 +362,7 @@ TRIMMED = dict(OWNER_LIKE, es8OutScale=[1.02, 0.98, 1, 1, 1, 1, 1, 1], es8OutOff
 
 
 class Loopback(unittest.TestCase):
-    """M4: ES-8 out 2 patched into ES-8 in 1 (run.py --loopback)."""
+    """ES-8 out 2 patched into ES-8 in 1 (run.py --loopback)."""
 
     def cases(self, cfg, ch2=False):
         return {c["name"]: c for c in hil_cases.all_cases(ch2, cfg) if c["group"] == "loopback"}
@@ -375,7 +375,7 @@ class Loopback(unittest.TestCase):
         self.assertEqual(sorted(self.cases(OWNER_LIKE)), ["loop-delay"])
         self.assertEqual(sorted(self.cases(TRIMMED)), ["loop-delay", "loop-pitch", "loop-trim-check"])
         self.assertFalse(hil_cases.has_input_trim(dict(OWNER_LIKE, inputTrims=[{"input": 2}])))
-        # M7 Task 22: a v3 owner's trim by port name.
+        # A v3 owner's trim by port name.
         self.assertTrue(hil_cases.has_input_trim({"version": 3, "inputTrims": [{"inputPort": "es8.in1", "deviceUid": "u", "gain": 10.0, "offset": 0.0}]}))
         self.assertFalse(hil_cases.has_input_trim({"version": 3, "inputTrims": [{"inputPort": "es9.in1", "deviceUid": "u", "gain": 10.0, "offset": 0.0}]}))
 
@@ -438,7 +438,7 @@ class Loopback(unittest.TestCase):
                                places=5)
 
     def test_level_cases_pass_a_correct_rig_with_non_identity_dac_gain(self):
-        """Both outputs' DACs read 0.955 of their level, compensated by trims of 1 / 0.955 (Codex fixH finding 1)."""
+        """Both outputs' DACs read 0.955 of their level, compensated by trims of 1 / 0.955."""
         g = 0.955
         cfg = dict(TRIMMED, es8OutScale=[1 / g, 1 / g, 1, 1, 1, 1, 1, 1], es8OutOffset=[0.0] * 8)
         hm = hil_cases.hm
@@ -480,7 +480,7 @@ if __name__ == "__main__":
 
 
 class Modulators(unittest.TestCase):
-    """M5: the LFO, envelope and Aux cases (design §10)."""
+    """The LFO, envelope and Aux cases."""
 
     def cases(self, cfg=OWNER_LIKE, ch2=False):
         return {c["name"]: c for c in hil_cases.all_cases(ch2, cfg) if c["group"] == "mod"}

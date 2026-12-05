@@ -18,7 +18,7 @@ final class EditKeysTests: XCTestCase {
     XCTAssertEqual(action("V"), .paste, "Caps Lock")
   }
 
-  /// M6 (design §10.2): undo and redo go to the editor's history unless a field is being edited.
+  /// Undo and redo go to the editor's history unless a field is being edited.
   func testUndoGoesToTheHistoryOutsideAField() {
     XCTAssertTrue(EditKeyAction.goesToHistory(.undo, focus: .own))
     XCTAssertTrue(EditKeyAction.goesToHistory(.redo, focus: .own))
@@ -27,7 +27,7 @@ final class EditKeysTests: XCTestCase {
     XCTAssertFalse(EditKeyAction.goesToHistory(.paste, focus: .own))
   }
 
-  /// Fix E (Codex gate 5 #2): an editable text of the host or a sibling view, or another editor in the window, keeps ⌘Z;
+  /// An editable text of the host or a sibling view, or another editor in the window, keeps ⌘Z;
   /// a focus that is nobody's goes to the history only in a window holding this editor alone.
   func testUndoOutsideTheEditorStaysWhereTheFocusIs() {
     XCTAssertFalse(EditKeyAction.goesToHistory(.undo, focus: .foreignText))
@@ -36,7 +36,7 @@ final class EditKeysTests: XCTestCase {
     XCTAssertFalse(EditKeyAction.goesToHistory(.undo, focus: .nobody(soleEditor: false)))
   }
 
-  /// Fix I1 (recheck of fix H): Escape with the keyboard on a view of the editor that is no box being edited (a knob a drag
+  /// Escape with the keyboard on a view of the editor that is no box being edited (a knob a drag
   /// or a click focused, selectable text) frees it, so the window gets Escape as it does before any knob is touched.
   func testEscapeOutsideABoxFreesTheEditorsFocus() {
     XCTAssertTrue(EditKeyAction.escapeFreesFocus(.own), "a knob's focus")

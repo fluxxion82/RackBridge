@@ -167,7 +167,7 @@ TEST_CASE("ESX-8CV in the renderer: each output's level becomes its DAC's code, 
   for (int d = 2; d < 8; ++d) CHECK(gs[size_t(d)].code == 2048);   // never zero bytes: 0 V
 }
 
-TEST_CASE("ESX-8CV silence (design §7.3): suspension holds, removal sends 2048, the shutdown flushes before 'all zeros'") {
+TEST_CASE("ESX-8CV silence: suspension holds, removal sends 2048, the shutdown flushes before 'all zeros'") {
   Rig g(16);                        // buffers shorter than one round
   g.cv("esx8cv.out3", 0.25f, 1);    // instance 1: 2.5 V
   g.cv("esx8cv.out4", 0.1f, 2);     // instance 2: 1 V
@@ -205,7 +205,7 @@ TEST_CASE("ESX-8CV silence (design §7.3): suspension holds, removal sends 2048,
   CHECK(silent == std::vector<bool>{true});
 }
 
-TEST_CASE("ESX-8CV outputs take routes (review round 1): a Mixer slot and a modulated CV slot, decoded from the bytes") {
+TEST_CASE("ESX-8CV outputs take routes: a Mixer slot and a modulated CV slot, decoded from the bytes") {
   // The same bank drives an ES-8 level output and an ESX-8CV output from the same inputs: each DAC's code is the code of
   // the volts the level output carries (the routed value through the trim, before the conversion).
   Rig g(64);
@@ -256,7 +256,7 @@ TEST_CASE("ESX-8CV outputs take routes (review round 1): a Mixer slot and a modu
 }
 
 
-TEST_CASE("ESX-8CV review fixes: the wide range is carried from the module to the code; gates at 5 V (Opus Tasks 7-9 #8)") {
+TEST_CASE("ESX-8CV: the wide range is carried from the module to the code; gates at 5 V") {
   for (const CvRange range : {CvRange::Calibrated, CvRange::Wide}) {
     Rig g(24, 1.0, range);
     g.cv("esx8cv.out1", 0.1f);       // 1 V

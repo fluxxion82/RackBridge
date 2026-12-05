@@ -19,7 +19,7 @@ Renderer::Renderer() {
 
 void Renderer::setOutputTable(const DeviceOutputTable& t) {
   table_ = t;
-  table_.es5Count = std::min(std::max(t.es5Count, 0), kMaxModules);   // review fix (Opus Task 6 #4): every loop is bounded by it
+  table_.es5Count = std::min(std::max(t.es5Count, 0), kMaxModules);   // Every loop is bounded by it
   outputVolts_.fill(std::numeric_limits<float>::quiet_NaN());
   ports_ = std::min(std::max(t.ports, 0), kMaxPorts);
   nLevelPorts_ = 0;
@@ -190,7 +190,7 @@ bool Renderer::portFenced(uint32_t sender, uint32_t revision, PortId p) const no
     if (L.mask.test(o)) return true;                  // leased to another instance
   }
   const Lease* mine = effectiveLease(sender);
-  if (!mine) return false;                            // no lease (or the empty one): any unleased port (M1, and the tests' default)
+  if (!mine) return false;                            // no lease (or the empty one): any unleased port (and the tests' default)
   return revision != mine->revision || !mine->mask.test(o);   // not the grant this command was built from
 }
 
@@ -232,7 +232,7 @@ void Renderer::reset() noexcept RB_NONBLOCKING {
   bindingOwner_.fill(0);
   outFade_.fill(0.0);
   outputClips_.clear();
-  outputVolts_.fill(std::numeric_limits<float>::quiet_NaN());   // M6 (Codex gate 2 #3): nothing rendered since
+  outputVolts_.fill(std::numeric_limits<float>::quiet_NaN());   // Nothing rendered since
   publishClockCount();
 }
 
@@ -264,7 +264,7 @@ void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
   int keep = 0;
   for (int i = 0; i < nPending_; ++i) if (pending_[i].instanceId != id) pending_[keep++] = pending_[i];
   nPending_ = keep;
-  for (int o = 0; o < ports_; ++o) {   // ordinal order (M7: the table's ports)
+  for (int o = 0; o < ports_; ++o) {   // ordinal order (the table's ports)
     if (levelOwner_[size_t(o)] != id) continue;
     clearLevel(o);
     levelOwner_[size_t(o)] = 0;
@@ -272,21 +272,21 @@ void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
   if (Lease* L = leaseOf(id)) *L = Lease{};
   if (ClockEntry* e = entryOf(id)) { freeClock(*e); publishClockCount(); }
   if (RouteEntry* e = routeEntryOf(id)) *e = RouteEntry{};
-  settleOwedLows();   // phase D fixes G: its lease is gone: another instance's owed low may now apply
+  settleOwedLows();   // Its lease is gone: another instance's owed low may now apply
 }
 
 void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return;
-  if (RouteEntry* re = routeEntryOf(id)) re->manual = 0;   // M6: the Trigger buttons go with the gates
+  if (RouteEntry* re = routeEntryOf(id)) re->manual = 0;   // The Trigger buttons go with the gates
   const ClockEntry* e = entryOf(id);
-  // Phase D fixes D (the discard invariant, renderer.h): a gate command it drops still names a port the instance drives
+  // Fixes D (the discard invariant, renderer.h): a gate command it drops still names a port the instance drives
   // as a gate; that port goes low as a gate now (through the leases: a port no longer its own is left alone), even while
   // it still holds a CV level (a CV output its settings turned into a gate, whose low is the command being dropped).
   for (int i = 0; i < nPending_; ++i)
     if (pending_[i].instanceId == id && pending_[i].type == CommandType::SetGate) lowerDiscardedGate(pending_[i]);
-  // Phase D fixes E: every port the instance's current grant names as a gate goes low, whatever it last held (a CV level
+  // Every port the instance's current grant names as a gate goes low, whatever it last held (a CV level
   // its new role made a gate, its low dropped by a later grant), except its clock's lines.
-  // Phase D fixes F: each through lowerGate, the ordinary fenced gate-low of the current grant (owed while an earlier
+  // Each through lowerGate, the ordinary fenced gate-low of the current grant (owed while an earlier
   // holder's overlapping lease fences it).
   if (const Lease* L = effectiveLease(id)) {
     const PortSet gates = L->mask & L->gates;
@@ -301,7 +301,7 @@ void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
                                        // Silence alone leaves a running clock's run line high (lowered here, the loop's cached
                                        // outputs would still say "high" and the line would stay low until the next stop)
   // Its own ports: a pending rise is its own pending command (discarded with the others); a gate it set goes low, through
-  // lowerGate for a leased instance (phase D fixes F: the ordinary fenced gate-low; an unleased one, M1's and the tests'
+  // lowerGate for a leased instance (the ordinary fenced gate-low; an unleased one, the early code's and the tests'
   // default, writes it as before); a CV level holds, a slew in flight freezes: nothing moves while suspended.
   const bool leased = effectiveLease(id) != nullptr;
   for (int o = 0; o < ports_; ++o) {
@@ -356,7 +356,7 @@ void Renderer::lowerDiscardedGate(const Command& c) noexcept RB_NONBLOCKING {
 
 void Renderer::cutInstance(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return;
-  dropTransports(id);    // the clock runs on from its last applied anchor (a timeline hold's rule, Task 12c)
+  dropTransports(id);    // the clock runs on from its last applied anchor (a timeline hold's rule)
   silenceInstance(id);   // every pending deadline dropped, the ports its gate commands name low, its gates low
 }
 
@@ -371,7 +371,7 @@ void Renderer::holdTransports(uint32_t id) noexcept RB_NONBLOCKING {
   for (int i = 0; i < nPending_; ++i)
     if (pending_[i].instanceId == id && pending_[i].type == CommandType::Transport && pending_[i].running) {
       pending_[i].running = 0;
-      pending_[i].flags = uint8_t(pending_[i].flags | kTransportHold);   // M5: Live did not stop: a route entry keeps its hold
+      pending_[i].flags = uint8_t(pending_[i].flags | kTransportHold);   // Live did not stop: a route entry keeps its hold
     }
 }
 
@@ -406,7 +406,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         riseAt_[size_t(o)] = kNoRise;
         levelOwner_[size_t(o)] = c.instanceId;
         levelRevision_[size_t(o)] = c.revision;
-        if (Lease* Ls = leaseOf(c.instanceId)) Ls->owedLows.reset(o);   // phase D fixes G: a newer command: the debt is obsolete
+        if (Lease* Ls = leaseOf(c.instanceId)) Ls->owedLows.reset(o);   // A newer command: the debt is obsolete
       }
       break;
     case CommandType::SetGate:
@@ -424,11 +424,11 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         }
         levelOwner_[size_t(o)] = c.instanceId;
         if (!isGate(o)) levelRevision_[size_t(o)] = c.revision;
-        if (Lease* Ls = leaseOf(c.instanceId)) Ls->owedLows.reset(o);   // phase D fixes G: a newer command: the debt is obsolete
+        if (Lease* Ls = leaseOf(c.instanceId)) Ls->owedLows.reset(o);   // A newer command: the debt is obsolete
       }
       break;
     case CommandType::Transport: {
-      // M5: the instance's generators keep its transport whatever its role (design §6). Not counted in `accepted`, which
+      // The instance's generators keep its transport whatever its role. Not counted in `accepted`, which
       // stays the clock entry's (lateAnchors counts a clock's late anchors only).
       if (RouteEntry* re = routeEntryOf(c.instanceId)) {
         if (c.flags & kTransportHold) {
@@ -479,7 +479,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       publishClockCount();
       break;
     }
-    case CommandType::SetGatePorts: {   // phase D fixes E: the gate identity of the grant that follows
+    case CommandType::SetGatePorts: {   // The gate identity of the grant that follows
       if (c.instanceId == 0) break;
       Lease* L = leaseOf(c.instanceId);
       if (!L) {   // before the first grant: an entry without a lease (mask 0, revision 0: no effective lease) to carry it
@@ -517,7 +517,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         clearLevel(o);
         levelOwner_[size_t(o)] = 0;
       }
-      // A leased port has one driver (design §14): every unleased other instance loses the granted ports. They leave
+      // A leased port has one driver: every unleased other instance loses the granted ports. They leave
       // its clock entry's flags (the entry stays, its revision reads 0); a level or pending rise it owns there is
       // cleared. Owner guard: only what the other instance owns goes, the sender's own levels on the granted ports
       // stay. Another leased instance is never touched: its lease is its own to shrink, and an overlap fences both
@@ -532,17 +532,17 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         levelOwner_[size_t(o)] = 0;
       }
       L->mask = c.ports;
-      if (L->revision != c.revision) L->owedLows = PortSet{};   // phase D fixes F: owed under the grant it replaces: gone
+      if (L->revision != c.revision) L->owedLows = PortSet{};   // Owed under the grant it replaces: gone
       L->revision = c.revision;
-      L->gates = L->nextGatesRevision == c.revision ? L->nextGates : PortSet{};   // phase D fixes E: its gate identity
-      settleOwedLows();   // phase D fixes F: a shrink may have opened another instance's owed low
+      L->gates = L->nextGatesRevision == c.revision ? L->nextGates : PortSet{};   // Its gate identity
+      settleOwedLows();   // A shrink may have opened another instance's owed low
       break;
     }
-    case CommandType::Silence:   // the io thread applies it itself (IoCore::render, Task 7); here it is a no-op
+    case CommandType::Silence:   // the io thread applies it itself (IoCore::render); here it is a no-op
       break;
     case CommandType::SetRoutes:   // the io thread hands the bank over itself (setRoutes); here it is a no-op
       break;
-    case CommandType::ModTrigger:   // M6: the editor's Trigger buttons, the whole state (no entry yet: nothing to hold)
+    case CommandType::ModTrigger:   // The editor's Trigger buttons, the whole state (no entry yet: nothing to hold)
       if (RouteEntry* re = routeEntryOf(c.instanceId)) re->manual = uint8_t(c.flags & ((1u << kEnvelopes) - 1));
       break;
     case CommandType::None: break;
@@ -551,7 +551,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
 }
 
 void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
-  // M7: the level ports this renderer places on a channel (outputVolts_ of every other port stays NaN: setOutputTable,
+  // The level ports this renderer places on a channel (outputVolts_ of every other port stays NaN: setOutputTable,
   // reset), then each ES-5 encoder's words from its six headers (gate bits and multiplexer bytes: writeEncoders; never trimmed).
   for (int k = 0; k < nLevelPorts_; ++k) {
     const int i = levelPorts_[size_t(k)];
@@ -564,7 +564,7 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NO
     const Level& L = out_[size_t(i)];
     bool raw = L.raw;
     float v = 0.f;
-    if (bindings_[size_t(i)].kind != Bind::None) {   // M4: a route bank's output (the class comment)
+    if (bindings_[size_t(i)].kind != Bind::None) {   // A route bank's output (the class comment)
       bool clipped = false;
       v = routedLevel(i, L, clipped, raw);
       if (clipped) {
@@ -575,7 +575,7 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NO
       const float level = float(L.level);   // the one cast to float
       v = std::min(1.f, std::max(-1.f, L.raw ? level : level * p.scale + p.offset));
     }
-    // Decision 56: the engine's levels are nominal (volts x kFsPerVolt); the port's own full scale applies here, after
+    // The engine's levels are nominal (volts x kFsPerVolt); the port's own full scale applies here, after
     // the trim, and clamps there (v then reads back what the jack carries). A 10 V port's gain is exactly 1: nothing
     // changes, bit for bit.
     if (p.gain != 1.f) {
@@ -590,13 +590,13 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NO
     } else {
       chans[ch][f] = v;
     }
-    // M6: the volts the output is meant to carry: the trim undone (a raw level is written untrimmed), x 10 V.
+    // The volts the output is meant to carry: the trim undone (a raw level is written untrimmed), x 10 V.
     const double scale = double(p.scale);
     const double fraction = raw || scale == 0.0 ? double(v) : (double(v) - double(p.offset)) / scale;
     outputVolts_[size_t(i)] = float(fraction / kFsPerVolt);
   }
-  // M7 (review round 1): a routed ESX-8CV output's level, every frame (its fade steps per frame); cvCode converts it
-  // when the multiplexer reaches its DAC. outputVolts_ stays NaN for Cv12 ports (Decision 22).
+  // A routed ESX-8CV output's level, every frame (its fade steps per frame); cvCode converts it
+  // when the multiplexer reaches its DAC. outputVolts_ stays NaN for Cv12 ports.
   for (int k = 0; k < nCv12Ports_; ++k) {
     const int i = cv12Ports_[size_t(k)];
     if (bindings_[size_t(i)].kind == Bind::None) continue;
@@ -622,7 +622,7 @@ uint16_t Renderer::cvCode(int e, int h, int dac) const noexcept RB_NONBLOCKING {
 }
 
 void Renderer::writeEncoders(int f, float* const* chans, int nChans, bool flushing) noexcept RB_NONBLOCKING {
-  // Design §7.2, §7.3: six header bytes per encoder: the gate ports' bits (gate n in bit n-1, design §2), an ESX-8CV's
+  // Six header bytes per encoder: the gate ports' bits (gate n in bit n-1), an ESX-8CV's
   // multiplexer byte. Flushing (the encoder shutdown): only encoders with an ESX-8CV, their gates at 0, every DAC 2048.
   for (int e = 0; e < table_.es5Count; ++e) {
     const DeviceOutputTable::Es5& x = table_.es5[size_t(e)];
@@ -671,7 +671,7 @@ void Renderer::setRoutes(uint32_t id, const RouteBank* bank) noexcept RB_NONBLOC
     resetModulators(*e);
   } else if (bank->resetState) {
     resetModulators(*e);   // a recall: the generators restart; the transport stays the instance's
-    e->manual = 0;         // M6: and the Trigger buttons, whose state the editor drew before the load, let go
+    e->manual = 0;         // And the Trigger buttons, whose state the editor drew before the load, let go
   }
   stateScratch_ = e->state;
   keyScratch_ = e->key;
@@ -713,8 +713,8 @@ void Renderer::stepModulators(int64_t s, int f, const RouteInputs& in) noexcept 
   for (RouteEntry& e : routes_) {
     if (e.id == 0 || !e.bank) continue;
     const RouteBank& b = *e.bank;
-    // M1's liveness rule, as a hold: Live stopped calling the device, it did not stop (the process watchdog's suspension
-    // comes after the window, M4 fixes "Notes for M5"), so the first running Transport after it is not a start.
+    // The liveness rule, as a hold: Live stopped calling the device, it did not stop (the process watchdog's suspension
+    // comes after the window), so the first running Transport after it is not a start.
     if (e.transport.live && s - e.transport.lastSample > livenessFrames_) modTransportHold(e.transport);
     const ModClock c = modClockAt(e.transport, s, sampleRate_);
     uint8_t gates = 0;
@@ -733,13 +733,13 @@ void Renderer::stepModulators(int64_t s, int f, const RouteInputs& in) noexcept 
         for (int v = 0; v < kRouteVoices; ++v) {
           EnvInputs gv;
           gv.gate = (gates & (1u << v)) != 0;
-          gv.manual = (e.manual & (1u << n)) != 0;   // M6: the Trigger button: every voice copy
+          gv.manual = (e.manual & (1u << n)) != 0;   // The Trigger button: every voice copy
           e.envVolts[size_t(n)][size_t(v)] = stepEnv(e.env[size_t(n)][size_t(v)], es, c, gv);
         }
         continue;
       }
       EnvInputs ei;
-      ei.manual = (e.manual & (1u << n)) != 0;   // M6: the Trigger button (an Input envelope; Loop and Grid ignore it)
+      ei.manual = (e.manual & (1u << n)) != 0;   // The Trigger button (an Input envelope; Loop and Grid ignore it)
       if (es.trigger == EnvTrigger::Input) {
         const int i = es.input - 1;
         // A non-finite sample reads low: here when the io core substituted 0 V for it (in.nonFinite, the whole cycle),
@@ -777,7 +777,7 @@ Renderer::ModValues Renderer::modValues(uint32_t id) const noexcept RB_NONBLOCKI
     }
     for (int n = 0; n < kEnvelopes; ++n) {
       double x = e.envVolts[size_t(n)][0];
-      int copy = 0;   // M6: the copy whose stage and position go with the value (-1: none, idle at 0)
+      int copy = 0;   // The copy whose stage and position go with the value (-1: none, idle at 0)
       if (e.bank->mod.env[size_t(n)].trigger == EnvTrigger::Gate) {
         // Routes read a Gate envelope as 0 V off a voice destination, and a bank without voices has none: the retained
         // copies of a role switched away from Voice are not shown.
@@ -799,8 +799,8 @@ Renderer::ModValues Renderer::modValues(uint32_t id) const noexcept RB_NONBLOCKI
 
 void Renderer::tryBind(int out, int entry, Bind kind, int slot, PortSet& conflicts) noexcept RB_NONBLOCKING {
   if (out < 0 || out >= ports_) return;
-  // M7: only a level this renderer writes binds: a level on a channel, or an ESX-8CV output of one of its encoders (review
-  // round 1); never a gate, an ES-5 data output, an unmapped or another device's port.
+  // Only a level this renderer writes binds: a level on a channel, or an ESX-8CV output of one of its encoders);
+  // never a gate, an ES-5 data output, an unmapped or another device's port.
   const DeviceOutputTable::Port& tp = table_.port[size_t(out)];
   const bool level = tp.kind == PortKind::Level && tp.channel >= 0;
   const bool cv12 = tp.kind == PortKind::Cv12 && tp.es5 >= 0 && tp.es5 < table_.es5Count;
@@ -809,7 +809,7 @@ void Renderer::tryBind(int out, int entry, Bind kind, int slot, PortSet& conflic
   const PortId port(out);
   bool stale = false;
   if (portFenced(e.id, e.bank->revision, port)) {
-    // Fenced under the bank's revision but not under the lease in force: a re-grant kept the port (rev3 I2). The bank
+    // Fenced under the bank's revision but not under the lease in force: a re-grant kept the port. The bank
     // stays bound to fade its routes out (routedLevel) until main republishes it. Any other fence drops it at once.
     const Lease* mine = effectiveLease(e.id);
     if (!mine || portFenced(e.id, mine->revision, port)) return;
@@ -838,7 +838,7 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
     for (int v = 0; v < kRouteVoices; ++v) tryBind(b.voice[size_t(v)].out, k, Bind::Pitch, v, conflicts);
     for (int v = 0; v < kRouteVoices; ++v) tryBind(b.voice[size_t(v)].aux, k, Bind::Aux, v, conflicts);
     for (int c = 0; c < kRouteCvSlots; ++c) tryBind(b.cv[size_t(c)].out, k, Bind::Cv, c, conflicts);
-    for (int o = 0; o < kMixerOutputs; ++o) tryBind(b.mixerOutput[size_t(o)], k, Bind::Mixer, o, conflicts);   // M7: slot o
+    for (int o = 0; o < kMixerOutputs; ++o) tryBind(b.mixerOutput[size_t(o)], k, Bind::Mixer, o, conflicts);   // Slot o
   }
   for (int o = 0; o < ports_; ++o) {
     const Binding& b = bindings_[size_t(o)];
@@ -876,7 +876,7 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
         case RouteDest::CvLevel:
           if (r.index >= 1 && r.index <= kRouteCvSlots) reach(b.cv[size_t(r.index - 1)].out, Bind::Cv, r.index - 1);
           break;
-        case RouteDest::Mixer:   // M7: the route's slot, on the output the bank holds there
+        case RouteDest::Mixer:   // The route's slot, on the output the bank holds there
           if (r.index >= 1 && r.index <= kMixerOutputs) reach(b.mixerOutput[size_t(r.index - 1)], Bind::Mixer, r.index - 1);
           break;
         case RouteDest::VoiceAux:
@@ -895,14 +895,14 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
 }
 
 namespace {
-// One route's contribution into an output's sums, by destination (design §3: routes onto one destination add).
+// One route's contribution into an output's sums, by destination.
 void addTo(OutputSums& s, const Route& r, double c) noexcept RB_NONBLOCKING {
   switch (r.dest) {
     case RouteDest::VoicePitch: if (r.mode == PitchMode::Raw) s.volts += c; else s.notes += c; break;
     case RouteDest::VoiceFine: s.notes += c / 100.0; break;
     case RouteDest::CvLevel: s.percent += c; break;
     case RouteDest::Mixer:
-    case RouteDest::VoiceAux: s.volts += c; break;   // M5: the Aux output is summed in volts, as the Mixer
+    case RouteDest::VoiceAux: s.volts += c; break;   // The Aux output is summed in volts, as the Mixer
     case RouteDest::None: break;
   }
 }
@@ -930,13 +930,13 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
       const int m = envOfSource(r.source);
       const bool perVoice = m >= 0 && b.mod.env[size_t(m)].trigger == EnvTrigger::Gate;
       if (m >= 0 && voiceDest(r.dest)) {
-        // M5: an envelope onto a voice destination runs one chain per voice: voice `index` alone, or (all voices) every
+        // An envelope onto a voice destination runs one chain per voice: voice `index` alone, or (all voices) every
         // voice 1..4, each through its own chain state and onto its own output only, while the bank has that voice (a
         // voice the bank drops keeps stepping, so it comes back on its chain's present level, not a frozen one). A Gate
         // envelope gives each voice its own copy, any other trigger every voice the shared one; the chains run either
         // way, so a trigger change to or from Gate carries on each voice's own slew and fade instead of stepping onto
         // another voice's. A voice adds only through its own binding: should two voices share a port (claims keep them
-        // apart), the first binds it and it alone writes there, as for M4's pitch.
+        // apart), the first binds it and it alone writes there, as for the pitch.
         const bool all = r.index == 0;
         const int first = all ? 0 : r.index - 1;
         const int last = all ? kRouteVoices - 1 : std::min(r.index - 1, kRouteVoices - 1);
@@ -964,23 +964,23 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
       bool valid = false, inputHeld = false;
       double sample = 0.0;
       if (isInputSource(r.source)) {
-        const int src = inputOfSource(r.source);   // M7: the device-local input
+        const int src = inputOfSource(r.source);   // The device-local input
         valid = src < kRouteInputs && (in.valid & (1u << src)) && in.volts[size_t(src)] != nullptr;
         sample = valid ? double(in.volts[size_t(src)][f]) : 0.0;
         inputHeld = src < kRouteInputs && (in.held & (1u << src)) != 0;
-      } else if (const int l = lfoOfSource(r.source); l >= 0) {   // M5: a generator is always delivered
+      } else if (const int l = lfoOfSource(r.source); l >= 0) {   // A generator is always delivered
         valid = true;
         sample = e.lfoVolts[size_t(l)];
       } else if (m >= 0) {
         valid = true;
         sample = perVoice ? 0.0 : e.envVolts[size_t(m)][0];   // a Gate envelope off a voice destination: no gate, 0 V
       }
-      const double volts = std::isfinite(sample) ? sample : 0.0;   // never a NaN in the quantizer or the sum (rev3 M3)
+      const double volts = std::isfinite(sample) ? sample : 0.0;   // never a NaN in the quantizer or the sum
       const bool sound = r.on && !e.held && valid && !inputHeld;
       const double c = stepRoute(e.state[size_t(i)], r, u, valid, volts, slew, fadeStep_, sound);
       if (c == 0.0 || outs.none()) continue;
       for (int w = 0; w < 2; ++w)
-        for (uint64_t bits = outs.w[size_t(w)]; bits != 0; bits &= bits - 1) {   // M7: each output the route reaches
+        for (uint64_t bits = outs.w[size_t(w)]; bits != 0; bits &= bits - 1) {   // Each output the route reaches
           const int o = w * 64 + __builtin_ctzll(bits);
           liveTo_[size_t(o)] |= 1u << i;
           addTo(sums_[size_t(o)], r, c);
@@ -997,7 +997,7 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped, bool& raw) noe
   // The output's own fade: a voice's pitch only while its level is a note of the algebra the bank names (a table level
   // is raw, a Linear one is not: rev3 I1) and the voice is not calibrating; none while the binding is stale.
   const bool notePath = bd.kind == Bind::Pitch && L.source == kNoteLevel && L.raw == b.voice[bd.slot].useTable;
-  const bool sumOnly = bd.kind == Bind::Mixer || bd.kind == Bind::Aux;   // M5: a voice's Aux output is written as a Mixer's
+  const bool sumOnly = bd.kind == Bind::Mixer || bd.kind == Bind::Aux;   // A voice's Aux output is written as a Mixer's
   const bool engaged = !heldOutputs_.test(i) && !bd.stale &&
                        (bd.kind == Bind::Pitch ? (notePath && !b.voice[bd.slot].calibrating)
                                                : sumOnly || (!L.raw && !L.gate));
@@ -1005,10 +1005,10 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped, bool& raw) noe
   // A stale Mixer binding yields to the new grant: once a command of a grant after the bank's (the one in force, or an
   // earlier re-grant that kept the port while the bank stayed stale; an instance's revisions only grow) has set the
   // output (a level, a gate, its clock), the output is no longer a Mixer, so its fading sum is dropped and that level is
-  // written as in M3. Any other level (of the bank's grant or older, or cleared) is a leftover: the sum fades to 0 and
-  // the output stays the Mixer's, at 0, until the bank is republished (Codex E1). A stale voice pitch or CV slot needs
+  // written as without routes. Any other level (of the bank's grant or older, or cleared) is a leftover: the sum fades to 0 and
+  // the output stays the Mixer's, at 0, until the bank is republished. A stale voice pitch or CV slot needs
   // no such test: its level is the base its routes add to, and they add (fading out) only while that level is still of
-  // the binding's kind (a note of its algebra, a plain CV level), else M3 below.
+  // the binding's kind (a note of its algebra, a plain CV level), else the plain level below.
   const bool yielded = bd.stale && sumOnly && levelOwner_[size_t(i)] == routes_[size_t(bd.entry)].id &&
                        levelRevision_[size_t(i)] > b.revision;
   const double goal = engaged ? 1.0 : 0.0;
@@ -1021,12 +1021,12 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped, bool& raw) noe
   bool clamp = false;
   float v = 0.f;
   // Nothing reaches a pitch or CV output now (an empty bank, every route faded out, the output's fade at zero): its
-  // M3 value below, bit for bit, saturated notes and non-identity trims included. A Mixer output has no other value.
+  // Value below, bit for bit, saturated notes and non-identity trims included. A Mixer output has no other value.
   // A stale Mixer that yielded writes the output's level instead, until the bank is republished.
   if (routed || (sumOnly && !yielded)) switch (bd.kind) {
     case Bind::Pitch:
       if (!notePath) break;   // not a note, or not of the bank's algebra: written as before, below
-      raw = b.voice[bd.slot].useTable;   // M6 (outputVolts): a table's fraction is written untrimmed
+      raw = b.voice[bd.slot].useTable;   // outputVolts: a table's fraction is written untrimmed
       v = b.voice[bd.slot].useTable ? pitchThroughTable(b.voice[bd.slot].table, L.note, s, scale, clamp)
                                     : pitchLinear(L.note, s, scale, offset, clamp);
       if (routed) clipped = clamp;
@@ -1097,7 +1097,7 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
   for (int ch = 0; ch < nChans; ++ch)
     if (ch >= kMaxDeviceChannel || !ownedChannel_[size_t(ch)]) std::fill(chans[ch], chans[ch] + nFrames, 0.f);
   if (silenced_.load(std::memory_order_acquire)) {
-    if (!wasSilenced_) {   // M7 (design §7.3): the encoder shutdown begins: 2048 to every DAC, the round in progress and two more
+    if (!wasSilenced_) {   // The encoder shutdown begins: 2048 to every DAC, the round in progress and two more
       wasSilenced_ = true;
       flushLeft_ = 0;
       if (anyCv_) {
@@ -1113,7 +1113,7 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
     const int flushFrames = std::min(flushLeft_, nFrames);
     for (int f = 0; f < flushFrames; ++f) writeEncoders(f, chans, nChans, true);
     flushLeft_ -= flushFrames;
-    // M6 (Codex gate 2 #3): the readouts follow the zeros written (writeFrame's rules: the trim undone, no volts for a
+    // The readouts follow the zeros written (writeFrame's rules: the trim undone, no volts for a
     // port not written as a level).
     for (int k = 0; k < nLevelPorts_; ++k) {
       const int i = levelPorts_[size_t(k)];
@@ -1129,7 +1129,7 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
   // Control commands carry dueSample 0, so they always apply at frame 0 and never count as late.
   sortPending();
   heldOutputs_ = inputs.heldOutputs;
-  bindRoutes();   // M4: the leases are this cycle's (control commands applied at the drain, before this call)
+  bindRoutes();   // The leases are this cycle's (control commands applied at the drain, before this call)
   int next = 0;
   for (int f = 0; f < nFrames; ++f) {
     const int64_t s = start + f;
@@ -1145,7 +1145,7 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
     for (int o = 0; o < ports_; ++o) {   // retriggered gates whose gap has passed rise now
       if (riseAt_[size_t(o)] == kNoRise || riseAt_[size_t(o)] > s) continue;
       riseAt_[size_t(o)] = kNoRise;
-      // Phase D fixes F: the rise is the owner's gate-on, fenced as one at its current grant (another instance's
+      // The rise is the owner's gate-on, fenced as one at its current grant (another instance's
       // overlapping lease now holds the port: it does not fire).
       const uint32_t ow = levelOwner_[size_t(o)];
       if (const Lease* L = effectiveLease(ow); L && portFenced(ow, L->revision, portOfOrdinal(o))) continue;
@@ -1166,13 +1166,13 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
         timedOut = true;
       }
       const ClockOutputs o = e.clock.at(s);
-      if (!o.run && e.last.run) ++(timedOut ? e.timeouts : e.stops);   // M7 Task 12d
+      if (!o.run && e.last.run) ++(timedOut ? e.timeouts : e.stops);
       if ((e.portFlags & 1) && o.clock != e.last.clock) setClockGate(e, e.clockPort, o.clock);
       if ((e.portFlags & 2) && o.run != e.last.run) setClockGate(e, e.runPort, o.run);
       if ((e.portFlags & 4) && o.reset != e.last.reset) setClockGate(e, e.resetPort, o.reset);
       e.last = o;   // the entry owns the gates it drives: dropClockPorts() lowers only those still its own
     }
-    stepModulators(s, f, inputs);   // M5: the generators, after the frame's commands (a Transport, a gate) and before the routes
+    stepModulators(s, f, inputs);   // The generators, after the frame's commands (a Transport, a gate) and before the routes
     stepRoutes(f, inputs);
     writeFrame(f, chans, nChans);
   }

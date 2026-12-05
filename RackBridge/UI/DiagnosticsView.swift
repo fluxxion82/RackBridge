@@ -12,10 +12,10 @@ struct DiagnosticsView: View {
     Form {
       Section {
         StatusRow("Bridge", StatusText.statusLine(s.bridge, refused: s.studio.refused))
-        // T16-1: Live's device (its rate and buffer while foreign), then, while foreign, Δ, the Live blocks held and the
+        // Live's device (its rate and buffer while foreign), then, while foreign, Δ, the Live blocks held and the
         // engine's buffer; the residuals, the device's notices and the tap's error in any state while the bridge reports them.
         StatusRow("Live", StatusText.liveRow(s))
-        if let timing {   // v8 (review F9, F1): while the engine runs on another device than Live's
+        if let timing {   // While the engine runs on another device than Live's
           StatusRow("Aligned", timing.aligned)
         }
         ForEach(Array(StatusText.deviceLines(s.bridge).enumerated()), id: \.offset) { _, line in
@@ -40,19 +40,19 @@ struct DiagnosticsView: View {
             }
           }
         }
-        if let timing {   // under the counters: the Live timeline's locks, losses and blocks per cycle (Gate D reads it)
+        if let timing {   // under the counters: the Live timeline's locks, losses and blocks per cycle
           Text(timing.timeline)
             .font(.caption)
             .foregroundStyle(.secondary)
             .fitsWidth()
             .accessibilityLabel(timing.timeline)
-          Text(timing.counters)   // T16-1: losses by reason, Live breaks, outliers (what a user reports)
+          Text(timing.counters)   // Losses by reason, Live breaks, outliers (what a user reports)
             .font(.caption)
             .foregroundStyle(.secondary)
             .fitsWidth()
             .accessibilityLabel("Timing counters: \(timing.counters)")
         }
-        if let restart = StatusText.lastRestart(s.bridge) {   // Task 15c (GD-3): why the engine last restarted
+        if let restart = StatusText.lastRestart(s.bridge) {   // Why the engine last restarted
           Text(restart)
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -71,7 +71,7 @@ struct DiagnosticsView: View {
   }
 }
 
-/// Fix F (gate E): a status line, its name and its value. Not a LabeledContent: Live lays one out on a single line at its
+/// A status line, its name and its value. Not a LabeledContent: Live lays one out on a single line at its
 /// full width, and the bridge's status line then widened the page past a 420 pt window. The value wraps in what the
 /// name leaves (the layout that holds in Live: memory note live-swiftui-layout-debugging).
 struct StatusRow: View {
@@ -89,7 +89,7 @@ struct StatusRow: View {
       Text(value)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.trailing)
-        .fitsWidth(alignment: .trailing)   // fix G: wraps, asks for no more than the row leaves
+        .fitsWidth(alignment: .trailing)   // wraps, asks for no more than the row leaves
     }
     .accessibilityElement(children: .combine)
   }

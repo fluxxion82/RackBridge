@@ -107,7 +107,7 @@ TEST_CASE("after a reset the anchor is reusable and forgets the old cycles") {
   CHECK_FALSE(a.hostRenderedBeforeUs(5 * kCycle + 1));
 }
 
-TEST_CASE("M7: sampleAtHost converts a due host time with the newest cycle's own clock") {
+TEST_CASE("sampleAtHost converts a due host time with the newest cycle's own clock") {
   CycleAnchor a;
   CHECK_FALSE(a.sampleAtHost(1'000'000).has_value());   // no cycle yet
   // 44.1 kHz, +100 ppm: sample 2000 plays at host 50 ms.

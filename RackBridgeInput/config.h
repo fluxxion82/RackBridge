@@ -24,11 +24,11 @@
 #define PLUG_DOES_MIDI_IN 0
 #define PLUG_DOES_MIDI_OUT 0
 #define PLUG_DOES_MPE 0
-// M7 (design §9.2, Decision 41): the state is a chunk: "RBIn", version, {"inputPort": ...}, then the parameters.
+// The state is a chunk: "RBIn", version, {"inputPort": ...}, then the parameters.
 #define PLUG_DOES_STATE_CHUNKS 1
 #define PLUG_HAS_UI 1
 #define PLUG_WIDTH 360
-// M7: + the port picker's row. (No trailing comment: iPlug2's parse_config.py reads the value as an int.)
+// Includes the port picker's row. (No trailing comment: iPlug2's parse_config.py reads the value as an int.)
 #define PLUG_HEIGHT 306
 #define PLUG_FPS 30
 #define PLUG_SHARED_RESOURCES 0

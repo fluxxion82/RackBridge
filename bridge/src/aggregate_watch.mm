@@ -72,7 +72,7 @@ bool readAggregateFacts(AudioDeviceID dev, AggregateFacts& out) {
   // sub-device object's own property.
   const bool master = stringRead(dev, kAudioAggregateDevicePropertyMainSubDevice, f.clockMasterUid);
   const bool clock = stringRead(dev, kAudioAggregateDevicePropertyClockDevice, f.clockDeviceUid);
-  // Phase D fixes B (Codex fixD #4): the aggregate's own output count, read now with its status (T14-1 compares it with
+  // The aggregate's own output count, read now with its status (compared with
   // its sub-devices' sum; a notification compares it with the start's): an unreadable count is unreadable facts.
   uint32_t own = 0;
   const bool ownRead = outputCount(dev, own);
@@ -90,7 +90,7 @@ bool readAggregateFacts(AudioDeviceID dev, AggregateFacts& out) {
     if (sd.name.empty() && real != kAudioObjectUnknown) sd.name = stringProp(real, kAudioObjectPropertyName);
     sd.readable = !sd.uid.empty() && driftRead && countRead;
     sd.isAggregate = real != kAudioObjectUnknown && classIs(real, kAudioAggregateDeviceClassID);
-    sd.objectId = sub;   // phase D fixes C: the object the watch listens to
+    sd.objectId = sub;   // The object the watch listens to
     f.subs.push_back(sd);
   }
   out = f;
@@ -101,7 +101,7 @@ struct AggregateWatch::Impl {
   dispatch_queue_t queue{nullptr};
   AudioObjectPropertyListenerBlock block{nullptr};
   std::vector<std::pair<AudioObjectID, AudioObjectPropertyAddress>> installed;
-  SubDeviceIdentities subs;   // phase D fixes B, C: the sub-devices listened to (UID and object)
+  SubDeviceIdentities subs;   // The sub-devices listened to (UID and object)
 };
 
 AggregateWatch::AggregateWatch() : impl_(std::make_unique<Impl>()) {

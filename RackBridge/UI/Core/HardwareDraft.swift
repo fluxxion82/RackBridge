@@ -1,6 +1,6 @@
 import Foundation
 
-/// M7 (design §11.1): the Hardware page's draft of the studio: devices, modules and Live's device as the editor edits
+/// The Hardware page's draft of the studio: devices, modules and Live's device as the editor edits
 /// them before Apply. The plug-in validates (`checkStudio`: its studioError, the one rule set) and applies (`setStudio`);
 /// this model only edits, generates ids and channels as the engine's catalogue does, and encodes the studio JSON
 /// (config.json v3's "devices", "nextDeviceId", "liveDevice", "modules"). Review round 1: an empty Live-device record
@@ -18,7 +18,7 @@ struct DraftDevice: Equatable, Codable {
     self.name = name
   }
 
-  /// Gate F #7: the UID is optional in config.json (a record placed by its name, as the migrated "Clarett"): missing
+  /// The UID is optional in config.json (a record placed by its name, as the migrated "Clarett"): missing
   /// reads "".
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -39,7 +39,7 @@ struct DraftLiveDevice: Equatable, Codable {
     self.channel = channel
   }
 
-  /// Gate F #7: each key is optional in config.json (a record by name only, or by UID only): missing reads the default.
+  /// Each key is optional in config.json (a record by name only, or by UID only): missing reads the default.
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     uid = try c.decodeIfPresent(String.self, forKey: .uid) ?? ""
@@ -62,10 +62,10 @@ struct DraftModule: Equatable, Codable {
   var dataChannels: [Int]? = nil   // ES-5 on an ES-9
   var header: Int? = nil      // ESX: 2-6
   var range: String? = nil    // ESX-8CV: "calibrated" / "wide"
-  var outVolts: Double? = nil // generic (design §4.5): volts at full scale of its outputs, 1-20; nil = not given
+  var outVolts: Double? = nil // generic: volts at full scale of its outputs, 1-20; nil = not given
   var inVolts: Double? = nil  // generic: the same for its inputs
   var inDc: Bool? = nil       // generic: its inputs are DC-coupled (nil / false: AC-coupled, unavailable for CV)
-  /// Phase H (config v4): the ADAT port the lightpipe of an ES-3, an ES-8 over ADAT or an ES-6 goes to: nil an ADAT port
+  /// (config v4): the ADAT port the lightpipe of an ES-3, an ES-8 over ADAT or an ES-6 goes to: nil an ADAT port
   /// of its own interface, else an ES-8 on USB on that interface (its ADAT out, in, or both). An ES-6's `host` is the ES-8
   /// or ES-3 whose header it is on.
   var adatPort: String? = nil
@@ -106,7 +106,7 @@ struct HardwareDraft: Equatable {
   static let displayNames = ["es8": "ES-8", "es3": "ES-3", "es9": "ES-9", "es6": "ES-6", "es5": "ES-5",
                              "esx8gt": "ESX-8GT", "esx8cv": "ESX-8CV", "ntx8cv": "NTX-8CV", "generic": "Interface"]
   static let baseTypes = ["es8", "es3", "es9", "es6", "ntx8cv", "generic"]
-  /// The engine catalogue's `verified` (design §4.3): the types the project has run on a rig. The page marks every
+  /// The engine catalogue's `verified`: the types the project has run on a rig. The page marks every
   /// other module "not yet tested on hardware".
   static let verifiedTypes: Set<String> = ["es8", "es3", "es5"]
   /// The engine's kMaxGenericIdNumber: generic, generic-2 ... generic-9 (a port name stays within 15 characters).
@@ -128,7 +128,7 @@ struct HardwareDraft: Equatable {
 
   /// The engine's freeDeviceId: dev<n>, n the larger of nextDeviceId and one past the highest "dev<n>" (an id handed
   /// out once in the file is never handed out again, so a removed device's saved references cannot rebind); nil once
-  /// dev999 was handed out (review round 2: the mark is then the exhaustion sentinel, never dev999 again).
+  /// dev999 was handed out (the mark is then the exhaustion sentinel, never dev999 again).
   func freeDeviceId() -> String? {
     let mark = deviceIdMark()
     return mark >= HardwareDraft.deviceIdsExhausted ? nil : "dev\(mark)"
@@ -184,7 +184,7 @@ struct HardwareDraft: Equatable {
   }
 
   /// The engine's defaultChannels (module_catalogue.cpp): an ES-8 on USB outs 1-8 / ins 1-4, an ES-9 outs 9-16 / ins
-  /// 1-14, an NTX-8CV outs 1-8; nil where the catalogue has none (Phase G: an ES-8 over ADAT, whose channels are the
+  /// 1-14, an NTX-8CV outs 1-8; nil where the catalogue has none (an ES-8 over ADAT, whose channels are the
   /// interface's own, whatever its name).
   static func defaultChannels(type: String, link: String) -> (outs: [Int], ins: [Int])? {
     switch type {
@@ -197,7 +197,7 @@ struct HardwareDraft: Equatable {
     }
   }
 
-  /// The type's display name, then " 2", " 3" for later ones (design §4.2). T18-5: the first of them no module of the
+  /// The type's display name, then " 2", " 3" for later ones. The first of them no module of the
   /// draft carries (remove the ES-3, keep "ES-3 2", add an ES-3: "ES-3", never "ES-3 2" twice).
   func defaultLabel(_ type: String) -> String {
     let base = HardwareDraft.displayNames[type] ?? type
@@ -208,7 +208,7 @@ struct HardwareDraft: Equatable {
     return "\(base) \(n)"
   }
 
-  /// Output (or input) channels already taken on `device` by base modules (but `except`). Phase H: an ADAT bank is taken
+  /// Output (or input) channels already taken on `device` by base modules (but `except`). An ADAT bank is taken
   /// whole: an ES-6's inputs 7 and 8 stay its ES-7's, a standalone ES-8's inputs 5–8 arrive silent on its lightpipe.
   func usedChannels(device: String, inputs: Bool, except: String? = nil) -> Set<Int> {
     var s = Set<Int>()
@@ -223,7 +223,7 @@ struct HardwareDraft: Equatable {
     return s
   }
 
-  /// Phase H: a complete bank of eight free consecutive channels on `device` (outputs or inputs, `except` not counted):
+  /// A complete bank of eight free consecutive channels on `device` (outputs or inputs, `except` not counted):
   /// one ADAT lightpipe's, so a module's jacks keep their positions in it.
   func freeBank(device: String, inputs: Bool, except: String? = nil) -> [Int] {
     let used = usedChannels(device: device, inputs: inputs, except: except)
@@ -232,7 +232,7 @@ struct HardwareDraft: Equatable {
     return Array(c..<(c + 8))
   }
 
-  /// Phase H: the ADAT channels of ES-8 on USB `p`: its outputs 9–16 and inputs 5–12 counted from its own first output
+  /// The ADAT channels of ES-8 on USB `p`: its outputs 9–16 and inputs 5–12 counted from its own first output
   /// and input (16 out / 12 in over USB, 8 and 4 of them its jacks; Expert Sleepers' pages do not number them).
   func es8Bank(_ p: DraftModule, inputs: Bool) -> [Int] {
     let first = ((inputs ? p.ins : p.outs) ?? []).first { $0 > 0 } ?? 1
@@ -240,13 +240,13 @@ struct HardwareDraft: Equatable {
     return Array(start..<(start + 8))
   }
 
-  /// Phase H: ES-8 on USB `port`'s ADAT out (or in) is free of other modules but `except`: its out feeds one ES-3 or
+  /// ES-8 on USB `port`'s ADAT out (or in) is free of other modules but `except`: its out feeds one ES-3 or
   /// standalone ES-8, its in takes one ES-6 or standalone ES-8 (the engine's studioError counts the same).
   func adatFree(_ port: String, out: Bool, except: String? = nil) -> Bool {
     !modules.contains { $0.id != except && $0.adatPort == port && (out ? $0.type != "es6" : $0.type != "es3") }
   }
 
-  /// Phase H: the ES-8s on USB on `device` whose ADAT out (`out`) and / or in (`in`) is free for module `except`.
+  /// The ES-8s on USB on `device` whose ADAT out (`out`) and / or in (`in`) is free for module `except`.
   func freeEs8Ports(device: String, out: Bool, in: Bool, except: String? = nil) -> [DraftModule] {
     modules.filter { $0.type == "es8" && $0.link != "adat" && $0.device == device && $0.id != except
       && (!out || adatFree($0.id, out: true, except: except)) && (!`in` || adatFree($0.id, out: false, except: except)) }
@@ -263,7 +263,7 @@ struct HardwareDraft: Equatable {
 
   /// Adds a base module on `device` with the catalogue's default channels; returns its id. An ES-8 with no `link` given
   /// is on USB when its interface is an Expert Sleepers USB device (or has no name yet), else behind that interface over
-  /// ADAT (the only way to reach it), on a free bank of the interface's channels. Phase H: an ES-3 records the ADAT port
+  /// ADAT (the only way to reach it), on a free bank of the interface's channels. An ES-3 records the ADAT port
   /// it is on (an ES-8 on USB here whose ADAT out is free, its bank; else the interface's own, a free bank); an ES-6 the
   /// first ES-8 or ES-3 here whose ES-6 header is free, and its lightpipe's port the same way (inputs at bank positions
   /// 1–6).
@@ -296,7 +296,7 @@ struct HardwareDraft: Equatable {
       } else {
         m.ins = Array(freeBank(device: device, inputs: true).prefix(6))
       }
-      m.channelsToCheck = true   // Phase H: its lightpipe's ADAT channels are an inference (an ES-8's) or the interface's own
+      m.channelsToCheck = true   // Its lightpipe's ADAT channels are an inference (an ES-8's) or the interface's own
     case "ntx8cv":
       m.outs = defaultsOrFree(type: type, link: "usb", device: device, except: nil).0
       m.ins = []
@@ -307,7 +307,7 @@ struct HardwareDraft: Equatable {
     return id
   }
 
-  /// Adds a generic interface (design §4.5) on `device`: `outs` outputs and `ins` inputs on the device's next free
+  /// Adds a generic interface on `device`: `outs` outputs and `ins` inputs on the device's next free
   /// channels, the volts the user gave (no default: nil leaves the draft refused until given), inputs AC-coupled
   /// unless `inDc`. Nil (nothing added) once generic-9 is taken.
   @discardableResult
@@ -323,12 +323,12 @@ struct HardwareDraft: Equatable {
     return id
   }
 
-  /// The catalogue's channels where it has them (T18-7: exactly, as the M6 repair assigns them: they are the module's
+  /// The catalogue's channels where it has them (exactly, as the v0.1 repair assigns them: they are the module's
   /// jacks, so another module on them is a clash `checkStudio` reports, never a silent move to other channels), else the
   /// device's next free ones (an ES-8 over ADAT behind an interface the catalogue does not know).
   func defaultsOrFree(type: String, link: String, device: String, except: String?) -> ([Int], [Int]) {
     if let d = HardwareDraft.defaultChannels(type: type, link: link) { return (d.outs, d.ins) }
-    // Phase H: a standalone ES-8 on its interface's own ADAT port: a free bank each way, its inputs at positions 1–4.
+    // A standalone ES-8 on its interface's own ADAT port: a free bank each way, its inputs at positions 1–4.
     return (freeBank(device: device, inputs: false, except: except),
             Array(freeBank(device: device, inputs: true, except: except).prefix(4)))
   }
@@ -339,7 +339,7 @@ struct HardwareDraft: Equatable {
   mutating func setLink(_ id: String, _ link: String, nextFree free: Bool = false) {
     guard let i = modules.firstIndex(where: { $0.id == id }), modules[i].type == "es8", let device = modules[i].device else { return }
     modules[i].link = link
-    modules[i].adatPort = nil   // Phase H: USB, or its interface's own ADAT port (an ES-8's port: `connect`)
+    modules[i].adatPort = nil   // USB, or its interface's own ADAT port (an ES-8's port: `connect`)
     modules[i].wiringToConfirm = nil
     if free {
       modules[i].outs = nextFree(device: device, count: 8, inputs: false, except: id)
@@ -378,7 +378,7 @@ struct HardwareDraft: Equatable {
     var grew = true
     while grew {
       grew = false
-      // Phase H: an ES-6 goes with its header's module, an ES-3 or ES-6 with the ES-8 whose ADAT port it uses.
+      // An ES-6 goes with its header's module, an ES-3 or ES-6 with the ES-8 whose ADAT port it uses.
       for m in modules where !gone.contains(m.id) && (m.host.map(gone.contains) == true || m.adatPort.map(gone.contains) == true) {
         gone.insert(m.id)
         grew = true
@@ -388,7 +388,7 @@ struct HardwareDraft: Equatable {
     guessed.subtract(gone)
   }
 
-  /// T18-2: the output ports of this draft an output trim can name (the engine's `trimmable`: a table output that is not a
+  /// The output ports of this draft an output trim can name (the engine's `trimmable`: a table output that is not a
   /// gate): every output of a base module ("es3.out1", a generic interface's up to its count) and of an ESX-8CV; no ES-5
   /// or ESX-8GT gate.
   func trimmableOutputs() -> Set<String> {
@@ -425,7 +425,7 @@ struct HardwareDraft: Equatable {
   /// Decodes the snapshot's studio JSON (an unreadable one is an empty draft; `read` says why).
   static func decode(_ text: String) -> HardwareDraft { read(text).draft ?? HardwareDraft() }
 
-  /// Gate F #7: the typed draft of a studio JSON, or why it cannot be typed ("modules[0].outs[1]: Expected to decode Int
+  /// The typed draft of a studio JSON, or why it cannot be typed ("modules[0].outs[1]: Expected to decode Int
   /// but found a string instead."): a refused config.json may hold keys of the wrong type, which the page then shows
   /// as written instead of an empty draft. An empty text is an empty draft.
   static func read(_ text: String) -> (draft: HardwareDraft?, why: String?) {
@@ -466,7 +466,7 @@ struct DetectedDevice: Equatable {
   var name: String
   var outputs: Int
   var inputs: Int
-  /// Phase H: CoreAudio's channel names (snapshot `devices[].outputNames` / `inputNames`), one per channel.
+  /// CoreAudio's channel names (snapshot `devices[].outputNames` / `inputNames`), one per channel.
   var outputNames: [String] = []
   var inputNames: [String] = []
 }
@@ -487,7 +487,7 @@ enum HardwareSuggestions {
   }
 }
 
-// MARK: - Task 18 Step 3 (v9.12 and the page's edits; specified, written after Step 1b's blocks)
+// MARK: - The page's edits
 
 extension HardwareDraft {
   /// The engine's kMaxLabelChars (studio.cpp labelError): 1-24 UTF-8 code points.
@@ -546,7 +546,7 @@ extension HardwareDraft {
     if let i = modules.firstIndex(where: { $0.id == id }) { modules[i].range = range }
   }
 
-  /// Phase H: an ES-7 adds the ES-6's lightpipe channels 7 and 8: its inputs 7 and 8 follow its input 6 (the bank's last
+  /// An ES-7 adds the ES-6's lightpipe channels 7 and 8: its inputs 7 and 8 follow its input 6 (the bank's last
   /// two positions); its six inputs keep their channels.
   mutating func setEs7(_ id: String, _ on: Bool) {
     if let i = modules.firstIndex(where: { $0.id == id }), modules[i].type == "es6" {
@@ -558,7 +558,7 @@ extension HardwareDraft {
   }
 
   /// A generic interface's counts (outputs 0-32, inputs 0-24), each from its first channel (nil: the device's next free
-  /// ones), its volts (nil: not given; the check says so) and its DC flag (design §4.5). Gate F #5: a side whose count and
+  /// ones), its volts (nil: not given; the check says so) and its DC flag. A side whose count and
   /// first channel are what the module already has keeps its per-jack channels exactly (outputs [1, 3] stay [1, 3] when
   /// only the volts change); only an explicit change of that side's count or first channel rebuilds it.
   mutating func setGeneric(_ id: String, outs: Int, ins: Int, outFirst: Int?, inFirst: Int?, outVolts: Double?, inVolts: Double?,
@@ -582,7 +582,7 @@ extension HardwareDraft {
   /// Hardware page 0.2.1: a module's one plain line, what it gives and what it is connected to. A base module: its jacks
   /// ("8 outputs, 4 inputs"), then "USB" for an ES-8 on USB, an ES-9 or an NTX-8CV, "ADAT" for an ES-8 behind an
   /// interface; its channels ("channels 11–18 / 13–16": outputs / inputs) behind an interface, for the other types, and
-  /// wherever they are not the module's ordinary ones (`ordinaryChannels`). Phase G: no wiring is guessed (an ES-3 at
+  /// wherever they are not the module's ordinary ones (`ordinaryChannels`). No wiring is guessed (an ES-3 at
   /// 9–16 after an ES-8 on USB was "ES-8's ADAT out"): RackBridge detects interfaces, never how a module is cabled. A hosted module: what it gives and where it sits ("8 gates · on ES-8 (uses its output 7)",
   /// both outputs of the pair while an expander sits on header 4–6, as the engine's es5RightUsed; "8 CV outputs · on
   /// ES-5, header 3").
@@ -618,7 +618,7 @@ extension HardwareDraft {
   }
 
   /// Hardware page 0.2.1: Live plays on interface record `id`: the empty record ("The same interface") stands for it
-  /// (`impliedLiveDevice`), or (review of 0.2.1, finding 3) Live's record and this one resolve to the same connected
+  /// (`impliedLiveDevice`), or Live's record and this one resolve to the same connected
   /// device by the engine's UID/name rule (`resolve`: a recovery draft's "Clarett" and Live's "Clarett 8Pre" are one
   /// device; two devices both named "USB Audio" are not). When either is not connected, only the empty record counts.
   /// Its timing trim has no effect then (Audio and timing's Trim applies), so the page greys the field.
@@ -644,8 +644,8 @@ extension HardwareDraft {
     Set(modules.compactMap { m in ordinaryChannels(m.id) == nil || isOrdinary(m.id) ? nil : m.id })
   }
 
-  /// A base module sits on its ordinary channels: the draft's own default for it (`ordinaryChannels`) and, review of
-  /// 0.2.1 finding 2, each side one ascending run (a next-free map split around another module's channels, [1, 2,
+  /// A base module sits on its ordinary channels: the draft's own default for it (`ordinaryChannels`) and
+  /// each side one ascending run (a next-free map split around another module's channels, [1, 2,
   /// 11…16], is never ordinary). False for a module without a default.
   func isOrdinary(_ id: String) -> Bool {
     guard let m = modules.first(where: { $0.id == id }), let o = ordinaryChannels(id) else { return false }
@@ -662,7 +662,7 @@ extension HardwareDraft {
   /// Hardware page 0.2.1: the channels the draft itself would give a base module on its interface and link (the same
   /// defaults as on Add and on a change of "Connected by"), computed with that module left out of the occupied channels,
   /// so a module on its own default run is ordinary: an ES-8 on USB at 1–8 / 1–4, an ES-3 after an ES-8 on USB at 9–16. Nil where there is no default (a generic interface: its form sets its channels;
-  /// Phase G: an ES-8 over ADAT, whose channels are the interface's own) and for a hosted module.
+  /// An ES-8 over ADAT, whose channels are the interface's own) and for a hosted module.
   func ordinaryChannels(_ id: String) -> (outs: [Int], ins: [Int])? {
     guard let m = modules.first(where: { $0.id == id }), m.onDevice, let device = m.device else { return nil }
     switch m.type {
@@ -690,7 +690,7 @@ extension HardwareDraft {
     return out.joined(separator: ", ")
   }
 
-  /// The engine's name rule (design §4.1) over the detected devices: by UID; a record without one by its name, exact
+  /// The engine's name rule over the detected devices: by UID; a record without one by its name, exact
   /// (ignoring case) first, else contained, and only when exactly one device matches.
   static func resolve(_ d: DraftDevice, in detected: [DetectedDevice]) -> DetectedDevice? {
     if !d.uid.isEmpty { return detected.first { $0.uid == d.uid } }
@@ -709,7 +709,7 @@ extension HardwareDraft {
     return n.contains("ES-8") || n.contains("ES-9") || n.contains("NTX-8CV")
   }
 
-  /// The USB choice's device (v9.12): the detected device whose name names an ES-8, a plain one (16 out, 12 in) first;
+  /// The USB choice's device: the detected device whose name names an ES-8, a plain one (16 out, 12 in) first;
   /// none detected: a record {uid: "", name: "ES-8"} the name rule finds once it is connected.
   static func usbTarget(detected: [DetectedDevice]) -> (uid: String, name: String) {
     let named = detected.filter { namesEs8($0.name) }
@@ -718,7 +718,7 @@ extension HardwareDraft {
   }
 
   /// The ES-8's "Connected by" choices: "USB", then "ADAT behind <device>" for each detected device that is not one Expert
-  /// Sleepers USB device (review h4: by its exact name, `isKnownDevice`; "ES-8 + Clarett" may be an aggregate), then
+  /// Sleepers USB device (by its exact name, `isKnownDevice`; "ES-8 + Clarett" may be an aggregate), then
   /// (`current`: the interface the ES-8 sits on) "USB, inside <interface>" when that is not one either: an aggregate
   /// device with a name of its own that holds a USB ES-8. It keeps the
   /// interface (its UID) and the ES-8 on the next free channels, where plain "USB" would replace it with the ES-8 itself.
@@ -742,20 +742,20 @@ extension HardwareDraft {
     return "USB"
   }
 
-  /// v9.12: the ES-8's link in one step. With one device per studio (M7) the link decides the studio's device: the ES-8's
+  /// The ES-8's link in one step. With one device per studio the link decides the studio's device: the ES-8's
   /// device is replaced by the chosen one (replaceDevice: Live's device stays where it was, an implied empty record is
   /// written out first), then setLink applies the catalogue's channels for the new link on it (USB outs 1-8 / ins 1-4;
-  /// ADAT the first free, which the Edit form shows to change: Phase G). The ES-5 and the expanders follow their host;
+  /// ADAT the first free, which the Edit form shows to change). The ES-5 and the expanders follow their host;
   /// other modules on that device keep their channels (checkStudio reports a clash).
   @discardableResult
   mutating func moveEs8(link: String, uid: String, name: String, id: String = "es8") -> String? {
     guard let m = modules.first(where: { $0.id == id && $0.type == "es8" }), let device = m.device else { return nil }
     replaceDevice(device, uid: uid, name: name)
     setLink(id, link, nextFree: link == "usb" && !name.isEmpty && !HardwareDraft.isExpertSleepersUsb(name))
-    return rewire(id)   // review round 2: an ES-8 leaving USB lends no ADAT port: what used it moves or goes
+    return rewire(id)   // An ES-8 leaving USB lends no ADAT port: what used it moves or goes
   }
 
-  /// v9.12 (Step 2b): the ES-8 module on USB with the Clarett's ADAT channels (outs 11-18, ins 13-16, in order) whose
+  /// The ES-8 module on USB with the Clarett's ADAT channels (outs 11-18, ins 13-16, in order) whose
   /// device the detected devices resolve to a plain ES-8 (16 outputs, 12 inputs); nil otherwise (an aggregate's counts,
   /// an absent device, any other map).
   func usbChannelsRepair(detected: [DetectedDevice]) -> String? {
@@ -776,8 +776,7 @@ extension HardwareDraft {
   }
 
   /// The instances that hold a port this draft no longer has, or no longer lets them hold ("Bass (pitch 1)", each once, in
-  /// port order): a port of a module the draft dropped, one past a generic interface's outputs, or (Phase G review round
-  /// 1) one the draft reserves (`reservation`: an ES-5 added, moved or re-paired onto it, a channel set to "off"). The
+  /// port order): a port of a module the draft dropped, one past a generic interface's outputs, or one the draft reserves (`reservation`: an ES-5 added, moved or re-paired onto it, a channel set to "off"). The
   /// plug-in's setStudio asks for the same confirmation (studio_commands.h lossText).
   func losses(ports: [StudioPort]) -> [String] {
     var out: [String] = []
@@ -814,7 +813,7 @@ extension HardwareDraft {
     return devices.first?.id ?? ""
   }
 
-  /// Phase G review round 1: why output port `name` ("es8.out7") cannot be held in this draft, as the engine's table
+  /// Review round 1: why output port `name` ("es8.out7") cannot be held in this draft, as the engine's table
   /// reserves it: "ES-5 data" for a host output an ES-5 on an ES-8 or ES-3 uses (its pair's first output; both while an
   /// expander sits on header 4–6), "not mapped" for a base module's output on channel 0 ("off"); nil otherwise.
   func reservation(_ name: String) -> String? {
@@ -841,11 +840,11 @@ extension HardwareDraft {
 }
 
 extension HardwareDraft {
-  /// The page's line under a module of a type the project has not run on a rig (design §4.3).
+  /// The page's line under a module of a type the project has not run on a rig.
   static let unverifiedLine = "not yet tested on hardware"
-  /// Design §4.5: the cabling warning under a generic interface (Expert Sleepers' compatibility notes).
+  /// The cabling warning under a generic interface (Expert Sleepers' compatibility notes).
   static let cablingWarning = "Use TRS-to-TS cables with the ring unconnected: a mono lead shorts a balanced output's ring"
-  /// The F14 sentence under a module's Remove (design §4.2); Gate F fixes (H3, Note 5): its example is the removed
+  /// The F14 sentence under a module's Remove; its example is the removed
   /// module's own first port.
   static func removalNote(_ m: DraftModule) -> String {
     "Ports of this module are named after its type (\(firstPort(m))); sets that refer to them will show them unresolved, also if you add another module in its place."
@@ -912,7 +911,7 @@ extension HardwareDraft {
     }
   }
 
-  /// The coupling note under a module (design §4.3, Decision 56); nil for none.
+  /// The coupling note under a module; nil for none.
   static func note(_ m: DraftModule) -> String? {
     switch m.type {
     case "es9": return "Turn its DC-block filters off (per input pair, in its Configurator) to read CV; the factory setting is not documented"
@@ -930,8 +929,8 @@ extension HardwareDraft {
   func tree(device: String) -> [(module: DraftModule, depth: Int)] {
     var out: [(module: DraftModule, depth: Int)] = []
     var placed = Set<Int>()
-    // Phase H: an ES-6 sits under its header's module only when that is a valid header (an ES-8 or ES-3, itself not, on
-    // the same interface); review round 2: a refused file's ES-6 on itself or on another ES-6 stays a root, repairable.
+    // An ES-6 sits under its header's module only when that is a valid header (an ES-8 or ES-3, itself not, on
+    // the same interface); a refused file's ES-6 on itself or on another ES-6 stays a root, repairable.
     func underHeader(_ m: DraftModule) -> Bool {
       m.type == "es6" && m.host != m.id && modules.contains { $0.id == m.host && ["es8", "es3"].contains($0.type) && $0.device == m.device }
     }
@@ -1008,7 +1007,7 @@ extension HardwareDraft {
   }
 }
 
-// MARK: - Phase G: what adding a module assumes, shown and changeable at once
+// MARK: - What adding a module assumes, shown and changeable at once
 
 extension HardwareDraft {
   /// An ES-5 on ES-9 `host`: its data channels, the ES-9's USB channels 7 and 8 (the engine's kDefaultEs9Es5Channels),
@@ -1051,8 +1050,8 @@ extension HardwareDraft {
     guard let i = modules.firstIndex(where: { $0.id == id }), modules[i].type == "es6" || modules[i].host != nil,
           modules[i].host != host, let h = modules.first(where: { $0.id == host }) else { return nil }
     if modules[i].type == "es6" {
-      // Phase H: on another interface's header its lightpipe goes to that interface too, on a new bank (review round 2:
-      // allocated whatever the choice's id, `placeLightpipe`).
+      // On another interface's header its lightpipe goes to that interface too, on a new bank
+      // (allocated whatever the choice's id, `placeLightpipe`).
       if let d = h.device, d != modules[i].device {
         let target = lightpipeTarget(id, device: d, host: host)
         if let why = target.why { return why }
@@ -1084,7 +1083,7 @@ extension HardwareDraft {
     return nil
   }
 
-  /// Phase G: the sentence a module's Edit form opens with, what it uses in the user's words ("ES-3 uses outputs 9–16 of
+  /// The sentence a module's Edit form opens with, what it uses in the user's words ("ES-3 uses outputs 9–16 of
   /// ES-8.", "ES-5 on ES-3, using its outputs 7 and 8.", "ESX-8CV on ES-5, header 3."). An ES-5 uses its pair's first
   /// output, both while an expander sits on header 4–6 (the engine's es5RightUsed).
   static func placement(_ m: DraftModule, in d: HardwareDraft) -> String {
@@ -1101,7 +1100,7 @@ extension HardwareDraft {
     }
     let device = d.devices.first { $0.id == m.device }.map { $0.name.isEmpty ? $0.id : $0.name } ?? (m.device ?? "")
     let outs = m.outs ?? [], ins = m.ins ?? []
-    // Phase H: an ES-3 or ES-6 opens with what it is connected to, derived from the interface it is on.
+    // An ES-3 or ES-6 opens with what it is connected to, derived from the interface it is on.
     if m.type == "es3", !outs.isEmpty, let c = d.connection(m.id) { return "\(m.label) on the \(c.title), using its outputs \(runs(outs))." }
     if m.type == "es6", !ins.isEmpty, let c = d.connection(m.id) { return "\(m.label) on the \(c.title), using inputs \(runs(ins)) of \(device)." }
     let parts = [outs.isEmpty ? nil : "outputs \(runs(outs))", ins.isEmpty ? nil : "inputs \(runs(ins))"].compactMap { $0 }
@@ -1109,7 +1108,7 @@ extension HardwareDraft {
     return "\(m.label) uses \(parts.joined(separator: " and ")) of \(device)."
   }
 
-  /// Phase G: interface record `device`, chosen with Change…, cannot hold its modules as mapped: one sentence saying so
+  /// Interface record `device`, chosen with Change…, cannot hold its modules as mapped: one sentence saying so
   /// ("MacBook Pro Speakers has 2 outputs; the modules below use outputs up to 16: Apply setup waits until they fit."),
   /// from the counts CoreAudio reports for the device the record resolves to; nil when they fit, or when the record
   /// resolves to no connected device (its counts are not known). Outputs beyond the device are what the plug-in refuses;
@@ -1143,13 +1142,13 @@ extension HardwareDraft {
     }
   }
 
-  /// Phase G, "Start this interface empty": every module on interface record `device` goes, with what it hosts; the
+  /// "Start this interface empty": every module on interface record `device` goes, with what it hosts; the
   /// record, Live plays on and the other interfaces' modules stay.
   mutating func emptyDevice(_ device: String) {
     for m in modules where m.device == device { remove(m.id) }
   }
 
-  /// Phase G: the plug-in's check `error` names the module labelled `label` (so the Edit form shows it beside the
+  /// The plug-in's check `error` names the module labelled `label` (so the Edit form shows it beside the
   /// fields): the label as a whole word, not the start of a longer label ("ES-8" in "ES-8 2 out 1" is "ES-8 2").
   static func mentions(_ error: String, label: String) -> Bool {
     guard !label.isEmpty else { return false }
@@ -1168,7 +1167,7 @@ extension HardwareDraft {
   }
 }
 
-// MARK: - Phase H: Connected to, the wiring the setup records
+// MARK: - Connected to, the wiring the setup records
 
 extension HardwareDraft {
   /// One entry of a module's Connected to (or an ES-6's Lightpipe to) menu: `id` is what `connect` takes ("usb",
@@ -1227,7 +1226,7 @@ extension HardwareDraft {
 
   /// Record `device` may have ADAT ports of its own: not when it is one Expert Sleepers USB device by its exact name
   /// (an ES-8's port is its module's, `port:`; an ES-9's optical ports are S/PDIF, es9.html; an NTX-8CV has none). Any
-  /// other name may be an aggregate (review h3).
+  /// other name may be an aggregate.
   func ownAdat(_ device: String) -> Bool {
     devices.first { $0.id == device }.map { !HardwareDraft.isKnownDevice($0.name) } ?? false
   }
@@ -1352,12 +1351,12 @@ extension HardwareDraft {
 
   /// Addition A: where the lightpipe of ES-6 `id`, moved onto header `host` on record `device`, goes: a free ES-8 ADAT
   /// input there (its header's ES-8 first); else an ADAT input of the interface when it may have one (not counted; the
-  /// header gives only the clock, review h3). Never a port that is not there:
+  /// header gives only the clock). Never a port that is not there:
   /// otherwise `why` says which input is taken, as the plug-in's check does.
   func lightpipeTarget(_ id: String, device: String, host: String?) -> (port: String?, why: String?) {
     let free = freeEs8Ports(device: device, out: false, in: true, except: id)
     if let p = free.first(where: { $0.id == host }) ?? free.first { return (p.id, nil) }
-    if ownAdat(device) { return (nil, nil) }   // review h3: the header gives the clock; the lightpipe may go elsewhere
+    if ownAdat(device) { return (nil, nil) }   // h3: the header gives the clock; the lightpipe may go elsewhere
     let es6 = modules.first { $0.id == id }?.label ?? id
     let es8 = modules.first { $0.id == host && $0.type == "es8" && $0.link != "adat" }
       ?? modules.first { $0.type == "es8" && $0.link != "adat" && $0.device == device }
@@ -1456,7 +1455,7 @@ extension HardwareDraft {
       return (connection, c.link, c.uid, c.name)
     }
     // Review h3: a record not named exactly "ES-8" may be an aggregate: USB inside it, and standalone on its own ADAT port.
-    if let d, !d.name.isEmpty, !HardwareDraft.isKnownDevice(d.name) {   // review h4: never inside an ES-9 or NTX-8CV
+    if let d, !d.name.isEmpty, !HardwareDraft.isKnownDevice(d.name) {   // h4: never inside an ES-9 or NTX-8CV
       if !out.contains(where: { $0.connection.id == "usb:\(d.uid)" }) {
         out.append((Connection(id: "usb:\(d.uid)", title: "USB, inside \(d.name)"), "usb", d.uid, d.name))
       }
@@ -1482,7 +1481,7 @@ extension HardwareDraft {
   }
 }
 
-// MARK: - Phase H: one flat Add a module list
+// MARK: - One flat Add a module list
 
 extension HardwareDraft {
   /// An entry of Add a module: a module type ("es7": an ES-7 fitted on an ES-6; "generic": the interface's own jacks),
@@ -1601,7 +1600,7 @@ extension HardwareDraft {
   }
 }
 
-// MARK: - Phase H, Task 5 (optional): banks an interface names ADAT
+// MARK: - Banks an interface names ADAT
 
 extension HardwareDraft {
   /// A channel name that labels an ADAT channel of a port: a prefix that says ADAT ("ADAT", "ADAT B", "ADAT Out") and the

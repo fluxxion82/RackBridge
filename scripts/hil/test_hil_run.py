@@ -351,7 +351,7 @@ class Runner(unittest.TestCase):
         self.assertTrue(case["fatal"])
         # The transfer must bypass owner trim, so its reference levels are known.
         cfg = hil_host.effective_config(dict(OWNER_LIKE, es8OutScale=[1.1] * 8, es8OutOffset=[0.02] * 8), case["config"])
-        # M7 Task 22: by port name.
+        # By port name.
         self.assertEqual([cfg["outputTrims"]["es8.out%d" % n] for n in (1, 2, 3)],
                          [{"scale": 1.0, "offset": 0.0}] * 2 + [{"scale": 1.1, "offset": 0.02}])
         for g, b, want in ((0.953, -0.031, run.EXIT_OK), (0.90, 0, run.EXIT_FATAL), (1, 0.15, run.EXIT_FATAL)):

@@ -86,7 +86,7 @@ struct JackDetailView: View {
 /// force (or the fit, marked "pending" until it is applied), the two readings, Fit and Apply output trim. A reserved
 /// output (ES-8 out 7 carrying the ES-5's data) is greyed. The readings and the level they were read at live in the
 /// state (`RackBridgeState.trimReading`, the host's UserDefaults), so they stay after Apply's restart, across jacks and
-/// editor sessions. A pending fit is tied to its level (Codex item 83): Apply only while `OutputTrimFit.applicable`.
+/// editor sessions. A pending fit is tied to its level: Apply only while `OutputTrimFit.applicable`.
 struct OutputTrimBlock: View {
   @EnvironmentObject var state: RackBridgeState
   let target: OutputTrimTarget
@@ -184,7 +184,7 @@ struct OutputTrimBlock: View {
     // Also for an edit made in another editor, shown here at the next push: a fit from the old readings is dropped.
     .onChange(of: reading.vPlus) { readingChanged() }
     .onChange(of: reading.vMinus) { readingChanged() }
-    // Codex item 83: a fit belongs to its level: the port's volts changing or a re-read at another level drops it.
+    // A fit belongs to its level: the port's volts changing or a re-read at another level drops it.
     .onChange(of: t) { readingChanged() }
     .onChange(of: reading.level) { readingChanged() }
     // The fit stays (pending) until the config shows it; a refused apply leaves it.

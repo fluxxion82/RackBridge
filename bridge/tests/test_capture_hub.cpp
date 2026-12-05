@@ -1,4 +1,4 @@
-// The capture hub (design §9.3): the layout, the proc's body with hand-built buffer lists, and the hub's lifecycle on a
+// The capture hub: the layout, the proc's body with hand-built buffer lists, and the hub's lifecycle on a
 // fake HAL (permission, refusals, listeners' late notifications, facts that change while it runs). No device is opened
 // here: the hub either has no HAL (RACKBRIDGE_NO_DEVICE) or the fake below.
 #include "doctest/doctest.h"
@@ -406,7 +406,7 @@ TEST_CASE("capture hub: denied microphone access is a state of its own, with no 
   r.hub.release("ES8-UID");
 }
 
-TEST_CASE("capture hub: not determined, it asks macOS once and starts nothing until authorized (19a-R2)") {
+TEST_CASE("capture hub: not determined, it asks macOS once and starts nothing until authorized") {
   // While macOS's prompt is up the HAL would deliver zeros, which the trim turns into its offset: the capture is not
   // started at all. The hub asks (requestAccessForMediaType:, macOS's prompt attributed to the host), the device reads
   // Asking (its ring never Running: render plays literal 0 V), and service() opens it at the first check after the grant.

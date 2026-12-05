@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M6 Phase C: the modulator rows' pure parts (UI/Core/ModulatorPanels.swift): the roles' defaults, Live's division
+/// The modulator rows' pure parts (UI/Core/ModulatorPanels.swift): the roles' defaults, Live's division
 /// notation, the shape panels' drawings and dots, the motion between snapshots, the disclosure, and the Trigger button's
 /// rules in EditorCore.
 final class ModulatorPanelsTests: XCTestCase {
@@ -142,7 +142,7 @@ final class ModulatorPanelsTests: XCTestCase {
     XCTAssertEqual(m, ModulatorMotion(), "no values: forgotten")
   }
 
-  /// Codex plan round 1 #6: a synced LFO faster than the snapshots (1/16 at 120 BPM: 8 Hz, two cycles between two 4 Hz
+  /// A synced LFO faster than the snapshots (1/16 at 120 BPM: 8 Hz, two cycles between two 4 Hz
   /// snapshots) moves at the rate the snapshot gives, and the same phase from another cycle is a fresh sample.
   func testAFastSyncedLfoMovesAtThePublishedRate() {
     var m = ModulatorMotion()
@@ -165,7 +165,7 @@ final class ModulatorPanelsTests: XCTestCase {
     XCTAssertEqual(m.lfoPhase(2, synced, now: t0.addingTimeInterval(1.1))!, 0.3, accuracy: 1e-9, "rate 0: it stands")
   }
 
-  /// Codex plan round 2 #5: a stalled io thread: the editor keeps getting the same publication (the same `seq`). Elapsed
+  /// A stalled io thread: the editor keeps getting the same publication (the same `seq`). Elapsed
   /// time does not make it fresh, so the cursor stops at the horizon; a new publication with the same phase is fresh.
   func testTheSamePublicationAgainIsNotANewSample() {
     var m = ModulatorMotion()
@@ -186,7 +186,7 @@ final class ModulatorPanelsTests: XCTestCase {
     XCTAssertEqual(m.tracks[1], [2, 2])
   }
 
-  /// Codex gate 3 #2: a looping or retriggered envelope can publish the same stage and position on successive
+  /// A looping or retriggered envelope can publish the same stage and position on successive
   /// publications. A new publication (`mod.seq`) is a fresh sample even where its position repeats; the same publication
   /// again keeps its time.
   func testAnEnvelopesNewPublicationIsFreshWhereItsPositionRepeats() {
@@ -209,7 +209,7 @@ final class ModulatorPanelsTests: XCTestCase {
     XCTAssertEqual(m.env[0]?.at, t0.addingTimeInterval(0.25), "no publication id: a repeated position keeps its time")
   }
 
-  /// Codex gate 3 #3: a held Gate envelope at 70 % whose sustain is raised to 100 %: the engine enters Decay and rises from
+  /// A held Gate envelope at 70 % whose sustain is raised to 100 %: the engine enters Decay and rises from
   /// where it is to the new level in the decay time (modulators.cpp: `settleStep = (end - u) / decayFrames`). The panel
   /// moves it up at that rate from the first sample, then at the slope two samples measure, and stops at the level.
   func testDecaySettlesUpwardsToARaisedSustain() {
@@ -265,7 +265,7 @@ final class ModulatorPanelsTests: XCTestCase {
     XCTAssertNil(m.envMovesUntil(2, gate), "idle stands")
   }
 
-  /// Codex gate 3 #1, review 13-14 #3: one press, whoever presses it. VoiceOver's half-second pulse released early (the
+  /// One press, whoever presses it. VoiceOver's half-second pulse released early (the
   /// row collapsed) leaves its timer nothing to do; a timer never releases a newer press; a VoiceOver press while the
   /// mouse holds the button changes nothing (the mouse lets go).
   func testOneTriggerPressWhoeverPressesIt() {

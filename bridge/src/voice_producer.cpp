@@ -40,7 +40,7 @@ void VoiceProducer::pitch(VoiceBlockOutput& out, const VoiceBlockInput& in, int 
   Command c = stamped(in, offset, CommandType::SetCv, *vs.pitchPort);
   c.value = vs.useTable ? tableAt(vs.table, note) : linearPitch(note);
   c.flags = vs.useTable ? uint8_t(kSetCvRaw | kSetCvPitch) : kSetCvPitch;
-  c.ppq = note;   // M4: the renderer adds calibrated route semitones to the note, before the table (command.h)
+  c.ppq = note;   // The renderer adds calibrated route semitones to the note, before the table (command.h)
   emit(out, c);
 }
 
@@ -126,7 +126,7 @@ void VoiceProducer::calibrationHandover(VoiceBlockOutput& out, const VoiceBlockI
     if (vs.calibrating) {
       // Low under the new revision, whether the flag appears now or was set already: the grant that came with these
       // settings dropped this instance's pending commands of the old revision, the mute's own gate-off included while
-      // a positive timing trim still holds it back (Codex round 4: Output-trim Test armed right after the mute).
+      // a positive timing trim still holds it back.
       // pitch() and gate() skip the voice, so its notes are dropped while the allocator keeps it.
       if (vs.gatePort) {
         Command c = stamped(in, 0, CommandType::SetGate, *vs.gatePort);
@@ -161,7 +161,7 @@ void VoiceProducer::calibrationHandover(VoiceBlockOutput& out, const VoiceBlockI
   mod(out, in, 0, uint8_t(modValue_));
 }
 
-// M7 Task 12b: the lift block's settings, taken as the resync of process() takes them, but emitting nothing: the lift's
+// The lift block's settings, taken as the resync of process() takes them, but emitting nothing: the lift's
 // Silence lowered every gate of the instance, and the final state that follows states every pitch and gate.
 void VoiceProducer::adopt(const VoiceBlockInput& in) noexcept RB_NONBLOCKING {
   const RoleSettings& s = *in.settings;
@@ -180,7 +180,7 @@ void VoiceProducer::adopt(const VoiceBlockInput& in) noexcept RB_NONBLOCKING {
 }
 
 void VoiceProducer::forget() noexcept RB_NONBLOCKING {
-  if (holding_) return;   // M7 Task 12b: a followed timeline hold keeps its notes
+  if (holding_) return;   // a followed timeline hold keeps its notes
   tracking_ = false;
   VoiceEvent ev[VoiceAllocator::kMaxEvents];
   alloc_.allOff(ev);
@@ -206,7 +206,7 @@ bool sameExceptFlags(const RoleSettings& a, const RoleSettings& b) noexcept RB_N
     if (a.cv[i].port != b.cv[i].port || a.cv[i].range != b.cv[i].range || a.cv[i].slewMs != b.cv[i].slewMs) return false;
   return true;
 }
-// Phase D fixes: p is a level (CV) output these settings drive: a voice's pitch, the velocity or the mod port, a CV slot.
+// P is a level (CV) output these settings drive: a voice's pitch, the velocity or the mod port, a CV slot.
 bool levelOf(const RoleSettings& s, PortId p) noexcept RB_NONBLOCKING {
   if (s.role == Role::Voice) {
     for (const RoleSettings::Voice& v : s.voice)
@@ -223,7 +223,7 @@ bool sameFlags(const RoleSettings& a, const RoleSettings& b) noexcept RB_NONBLOC
     if (a.voice[v].calibrating != b.voice[v].calibrating) return false;
   return true;
 }
-// M5: the Aux ports, which only the route bank reads. Not part of sameExceptFlags: a new Aux claim (always a new grant)
+// The Aux ports, which only the route bank reads. Not part of sameExceptFlags: a new Aux claim (always a new grant)
 // hands the voices over like a revision change, without the resync that lowers every gate.
 bool sameAux(const RoleSettings& a, const RoleSettings& b) {
   for (size_t v = 0; v < a.voice.size(); ++v)
@@ -281,7 +281,7 @@ void VoiceProducer::event(VoiceBlockOutput& out, const VoiceBlockInput& in, cons
 }
 
 void VoiceProducer::follow(const VoiceBlockInput& in, bool held) noexcept RB_NONBLOCKING {
-  if (!resoundAtLift_) {   // M7 Task 12e: switched off: a hold keeps nothing (process() forgets on a held block)
+  if (!resoundAtLift_) {   // switched off: a hold keeps nothing (process() forgets on a held block)
     holding_ = false;
     tracking_ = false;
     return;
@@ -303,7 +303,7 @@ void VoiceProducer::follow(const VoiceBlockInput& in, bool held) noexcept RB_NON
   }
 }
 
-// M7 Task 12b: the lift that ends a timeline hold: the final state. The voices' pitches, then every configured voice's
+// The lift that ends a timeline hold: the final state. The voices' pitches, then every configured voice's
 // gate as it ends, high for a sounding voice and low for the others (a calibrating voice too): the assembler's Silence
 // lowered every output that was a gate, but a port these settings newly name as a gate may hold a CV level (a pitch
 // output reassigned during the hold), so a low gate is stated too; then the velocity and the mod value.
@@ -335,24 +335,24 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     return out;
   }
   const RoleSettings& s = *in.settings;
-  const bool keep = tracking_ && !in.forget && sameVoicing(in);   // M7 Task 12b: the notes followed through the hold
+  const bool keep = tracking_ && !in.forget && sameVoicing(in);   // the notes followed through the hold
   tracking_ = false;
   holding_ = false;
   if (in.resound) {
-    // M7 Task 12b: the lift that ends a timeline hold, one emission path whatever else this block brings (voice_producer.h):
+    // The lift that ends a timeline hold, one emission path whatever else this block brings (voice_producer.h):
     // every state change first, emitting nothing (the settings, the notes kept or forgotten, the block's own MIDI folded
     // in at its first frame: at most one Live block early, the pitch parameters), then the final state alone: at most
     // kMaxVoices pitches + kMaxVoices gate values (high or low) + the velocity + the mod value (10), so no budget can
     // drop one.
     if (!sameVoicing(in)) adopt(in);
-    if (!keep || in.lossy) {   // M7 Task 12e: a truncated or reordered lift batch keeps nothing either
+    if (!keep || in.lossy) {   // a truncated or reordered lift batch keeps nothing either
       VoiceEvent ev[VoiceAllocator::kMaxEvents];
       alloc_.allOff(ev);
     }
     octave_ = in.octave; fine_ = in.fineCents; bendRange_ = in.bendRange;
     bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
     if (s.role != Role::Voice) return out;
-    if (in.midi && !in.lossy) {   // M7 Task 12e: nothing taken from a truncated or reordered batch
+    if (in.midi && !in.lossy) {   // nothing taken from a truncated or reordered batch
       const int count = std::clamp(in.midi->count, 0, int(MidiBlock::kMaxEvents));
       for (int i = 0; i < count; ++i) {
         VoiceBlockOutput scratch;
@@ -393,10 +393,10 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     octave_ = in.octave; fine_ = in.fineCents; bendRange_ = in.bendRange;
     bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
     if (s.role == Role::Voice) mod(out, in, 0, uint8_t(modValue_));   // 0 too: a refused zero must not stay at the old level
-    // Phase D fixes (found while writing Task 12b): a gate port these settings take over from one of this instance's own
+    // A gate port these settings take over from one of this instance's own
     // CV levels (a CV slot, a pitch, the velocity or the mod port of the settings before) would keep that level until
     // its voice plays: nothing sounds after a resync, so it is stated low once (a calibrating voice's was, above).
-    // Phase D fixes C (Codex fixD2 #1): a recovery after a refused push (in.restate) states every configured gate low:
+    // A recovery after a refused push (in.restate) states every configured gate low:
     // what this producer emitted before may never have entered the ring, while it advanced its state (last_ included).
     if (s.role == Role::Voice && (haveLast_ || in.restate))
       for (int v = 0; v < alloc_.voices(); ++v) {

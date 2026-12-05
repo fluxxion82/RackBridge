@@ -1,6 +1,6 @@
 import Foundation
 
-/// M6 (review D1): how one numeric value reads and how it is typed, shared by every numeric field (`NumericFieldView`)
+/// How one numeric value reads and how it is typed, shared by every numeric field (`NumericFieldView`)
 /// and a knob's type-in (`KnobControl`). `text` is the readout with its unit. `parse` takes what a user types: a number
 /// with or without a unit, the value's own unit or another the format accepts ("1.2 s" in a milliseconds field), a comma
 /// as the decimal point and "−" as the minus sign; nil for anything else (the field restores the value).
@@ -34,7 +34,7 @@ struct NumericFormat {
   }
 
   /// `r` (already at three significant digits) with the decimals its three digits need, trailing zeros past `minimum`
-  /// dropped: with 2, 0.512 is "0.512", 0.51 is "0.51", 0.5 is "0.50" (fix A, Codex gate 1 #4: the readout shows what a
+  /// dropped: with 2, 0.512 is "0.512", 0.51 is "0.51", 0.5 is "0.50" (the readout shows what a
   /// log knob sends).
   static func digits(_ r: Double, minimum: Int) -> String {
     let needed = r == 0 || !r.isFinite ? 0 : max(0, 2 - Int(floor(log10(abs(r)))))
@@ -104,7 +104,7 @@ struct NumericFormat {
 
   /// A signed value in `unit` with `decimals`: "+1.20 st", "0.00 st", "−2.50 V"; typed with or without the unit.
   /// (Route depths and offsets in the destination's unit: st, ct, V, %.) Two decimals become one from 10 ("+12.3 st"),
-  /// so a readout under a knob stays narrow (fable round 1 #14).
+  /// so a readout under a knob stays narrow.
   static func signed(unit: String, decimals: Int) -> NumericFormat {
     NumericFormat(units: [Unit(symbol: unit, factor: 1)], text: { v in
       let scale = pow(10, Double(decimals))

@@ -112,12 +112,12 @@ TEST_CASE("suspension gate: two activations in a row, then one block: one lift o
   CHECK(name(g.onBlock(false)) == "none");
 }
 
-// M4 fixes (R19): the process watchdog's suspension (process_watchdog.h).
+// The process watchdog's suspension (process_watchdog.h).
 TEST_CASE("suspension gate: the watchdog's arm lifts on the next real-time block, once") {
   SuspensionGate g;
   for (int i = 0; i < 4; ++i) CHECK(name(g.onBlock(false)) == "none");
   g.armAfterStall();   // main: setSuspended(id, true) first, then this
-  CHECK(g.active());   // a stall is not a deactivation: blocks keep sending the host's own transport (M5's hold)
+  CHECK(g.active());   // a stall is not a deactivation: blocks keep sending the host's own transport (the watchdog's hold)
   CHECK(name(g.onBlock(false)) == "lift");
   CHECK(name(g.onBlock(false)) == "none");
 }
@@ -151,7 +151,7 @@ TEST_CASE("suspension gate: the watchdog's arm during an offline render changes 
 }
 
 TEST_CASE("suspension gate: the lift after an offline render waits for real-time blocks covering the watchdog's timeout") {
-  // M6 Phase 0, L14 step 7. Live's freeze (snapshots log, 2026-11-05 09:44:49): offline passes, then three real-time
+  // Live's freeze (snapshots log, 2026-11-05 09:44:49): offline passes, then three real-time
   // blocks of 512 frames, then no call at all (the track is frozen). Each lift after the render brought the routes back for
   // the watchdog's 0.25 s (CH2 +2.5 V for about 0.3 s) before the stall suspended them again.
   using rackbridge::bridge::ProcessWatchdog;

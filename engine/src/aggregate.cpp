@@ -6,7 +6,7 @@ const SubDeviceFacts* subDeviceOfChannel(const AggregateFacts& f, int channel, i
   if (channel < 1) return nullptr;
   int base = 0;
   for (const SubDeviceFacts& sd : f.subs) {
-    if (!sd.readable) return nullptr;   // review round 2: its count is unknown, so is this channel's place
+    if (!sd.readable) return nullptr;   // Its count is unknown, so is this channel's place
     if (channel <= base + int(sd.outputs)) {
       if (subChannel) *subChannel = channel - base;
       return &sd;
@@ -45,7 +45,7 @@ AggregateCheck aggregateCheck(const Studio& s, const std::string& deviceId, cons
           r.error = m.label + " data on " + deviceName + ": the aggregate's changes cannot be watched" + check;
           return r;
         }
-        if (f.outputs >= 0) {   // phase D fixes (T14-1): a stacked aggregate's count is not its sub-devices' sum
+        if (f.outputs >= 0) {   // A stacked aggregate's count is not its sub-devices' sum
           int sum = 0;
           bool known = true;
           for (const SubDeviceFacts& sd : f.subs) {
@@ -60,7 +60,7 @@ AggregateCheck aggregateCheck(const Studio& s, const std::string& deviceId, cons
         }
         const SubDeviceFacts* sd = subDeviceOfChannel(f, c);
         if (!sd) {
-          bool unknown = false;   // review round 2: an unreadable sub-device up to this channel hides where it is
+          bool unknown = false;   // An unreadable sub-device up to this channel hides where it is
           int base = 0;
           for (const SubDeviceFacts& s2 : f.subs) {
             if (c <= base) break;
@@ -73,7 +73,7 @@ AggregateCheck aggregateCheck(const Studio& s, const std::string& deviceId, cons
                                    " is on none of its sub-devices (is one missing or unplugged? check the aggregate in Audio MIDI Setup)");
           return r;
         }
-        if (resampled(f, *sd)) {   // phase D fixes (T14-4): a clock device drift-corrects every other sub-device
+        if (resampled(f, *sd)) {   // A clock device drift-corrects every other sub-device
           r.error = m.label + " data on " + sd->name +
                     (!f.clockDeviceUid.empty() ? ": the aggregate's clock device resamples it: clear the clock device, or make " + sd->name + " the clock"
                                                : std::string(": turn drift correction off and lock its clock, or make it the clock source"));

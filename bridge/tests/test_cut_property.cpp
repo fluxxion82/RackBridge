@@ -1,4 +1,4 @@
-// Phase D fixes D-F: a property test of "cut on anomaly" (io_core.h, kRenderDrainPerCycle's comment) against an
+// A property test of "cut on anomaly" (io_core.h, kRenderDrainPerCycle's comment) against an
 // independent oracle of the rules, compared on every rendered frame.
 //
 // The world: four instances on the eight ES-8 outputs of the rig, each holding ports under a lease of its own (with its
@@ -25,7 +25,7 @@
 //       unless an earlier holder's overlapping lease still holds it (then that holder's value, the low owed);
 //  (I3) with no anomaly, output equals the oracle (every frame; edges within 2 frames; route fades excepted);
 //  (I4) nothing is applied out of per-instance order (due samples per port strictly increase: an inversion shows).
-//  (I5, Task 15c) every cut's classification and the cut record equal the oracle's after every cycle: a cut at a sample
+// every cut's classification and the cut record equal the oracle's after every cycle: a cut at a sample
 //       break is eligible (one event per break with an eligible cut, one cut per instance), a cut at a start a failing
 //       ContinuousReanchor, a cut without timestamps undecided (the gauges) until the next valid cycle decides it
 //       (InvalidThenBreak, its instance's later cuts OverBound; else InvalidContinuous); its discards are the commands it
@@ -122,12 +122,12 @@ struct World {
   int invalidCuts{0}, restartCuts{0}, leaseOutstanding{0}, transferOutstanding{0}, overlapOwed{0}, staleBankCuts{0};
   int staleFenced{0}, restarts{0}, framesCompared{0};
   int retires{0}, retireSettled{0};
-  // Task 15c (I5): the oracle's cut record and its undecided cuts per slot (voice i is slot i throughout).
+  // The oracle's cut record and its undecided cuts per slot (voice i is slot i throughout).
   CutRecord expectRec{};
   struct Und { uint32_t cuts{0}, first{0}, rest{0}; };
-  std::map<uint32_t, Und> und;   // by instance id (Codex review of 43aee1c #3: a retired voice's successor is another instance)
+  std::map<uint32_t, Und> und;   // by instance id
   int undecidedOfRetired{0};     // non-vacuity: stretches decided with a retired instance's undecided cuts
-  // Codex confirmation of 4870de7 #1: the io core's undecided table holds 2 x IoCore::kMaxInstances instances; a cut of a
+  // The io core's undecided table holds 2 x IoCore::kMaxInstances instances; a cut of a
   // further distinct instance in the same stretch is untracked (never merged into another's entry).
   static constexpr size_t kUndecidedEntries = 2 * size_t(IoCore::kMaxInstances);
   int churns{0};
@@ -294,7 +294,7 @@ struct World {
     push(q, roleGate[size_t(q)] ? 0.f : 0.001f * float(rnd(1, 900)));
     cycle(false, false);
   }
-  // Codex confirmation of 4870de7 #1: inside one stretch without timestamps every voice is cut and handed to a new instance,
+  // Inside one stretch without timestamps every voice is cut and handed to a new instance,
   // `rounds` times (4 x rounds distinct instances in well under 0.25 s): more than the undecided table holds.
   void churn(int rounds) {
     for (int k = 0; k < rounds; ++k) {
@@ -343,7 +343,7 @@ struct World {
     for (auto& v : control) v.clear();
     pending.clear();
     inFlight.clear();
-    expectRec = CutRecord{};   // Task 15c: a start zeroes the record, its gauges included
+    expectRec = CutRecord{};   // A start zeroes the record, its gauges included
     und.clear();
     for (PortState& s : port) s = PortState{};
     for (OLease& L : lease) L = OLease{};
@@ -379,7 +379,7 @@ struct World {
     ids[size_t(i)] = r.io->allocate();
     REQUIRE((ids[size_t(i)] & 15u) == (old & 15u));   // the same slot: drained in the same order
     for (int p = 1; p <= kPorts; ++p) if (owner[size_t(p)] == i) { open[size_t(p)] = false; bankPort[size_t(p)] = false; }
-    grantIn[size_t(i)] = rnd(2, 6);   // no grant meanwhile: no SetLease settles anything by chance (Codex fixD6)
+    grantIn[size_t(i)] = rnd(2, 6);   // no grant meanwhile: no SetLease settles anything by chance
     ++retires;
   }
   void tickGrants() {
@@ -472,7 +472,7 @@ struct World {
     const bool lineRestart = valid && (brk || cyclesSinceStart == 0);
     std::array<int, kPorts + 1> before{};
     for (const Bank& b : bank) if (b.on) before[size_t(b.port)] = binding(b);
-    // Task 15c (I5): a valid cycle decides every undecided cut first, slot by slot; a break's cycle is the event.
+    // A valid cycle decides every undecided cut first, slot by slot; a break's cycle is the event.
     // The event's members, by instance; its bound: the instances live during its span (every voice's current instance,
     // and every retired instance whose undecided cuts join it).
     std::set<uint32_t> inEvent;
@@ -533,7 +533,7 @@ struct World {
         if (b.on && binding(b) == 2 && (before[size_t(b.port)] != 2 || start < b.staleSince + 480)) ++staleBankCuts;
         ++(valid ? restartCuts : invalidCuts);
         cutCleanup(i);
-        if (!valid) {   // Task 15c (I5): undecided until the next valid cycle
+        if (!valid) {   // Undecided until the next valid cycle
           if (!und.count(ids[size_t(i)]) && und.size() >= kUndecidedEntries) {
             ++expectRec.untrackedCuts;
             expectRec.untrackedDiscards += discards;
@@ -593,7 +593,7 @@ struct World {
     if (!inEvent.empty()) ++expectRec.events;
     r.io->render(c, r.ptrs.data(), kChans);
     ++cyclesSinceStart;
-    {   // Task 15c (I5): the io core's record against the oracle's, and the record's identities against its counters
+    {   // The io core's record against the oracle's, and the record's identities against its counters
       CutRecord got;
       REQUIRE(r.io->cutRecord(got));
       const IoCore::Counters n = r.io->counters();
@@ -639,9 +639,9 @@ struct World {
 
 }  // namespace
 
-TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every frame: I1-I4") {
+TEST_CASE("property: cut on anomaly against its oracle, every frame: I1-I4") {
   int owedTotal = 0, settledTotal = 0, restartCutTotal = 0;
-  int destinationTotal = 0, thenBreakTotal = 0, overTotal = 0, retiredTotal = 0, untrackedTotal = 0;   // Task 15c (I5): the eligible causes, over all seeds   // the rare mechanisms: per seed at full size, over all seeds when scaled
+  int destinationTotal = 0, thenBreakTotal = 0, overTotal = 0, retiredTotal = 0, untrackedTotal = 0;   // The eligible causes, over all seeds   // the rare mechanisms: per seed at full size, over all seeds when scaled
   for (uint32_t seed = 1; seed <= 6; ++seed) {
     CAPTURE(seed);
     World w(seed);

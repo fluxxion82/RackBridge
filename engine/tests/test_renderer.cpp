@@ -978,7 +978,7 @@ TEST_CASE("a command from an older grant is refused; SetLease drops the sender's
   CHECK(r.leaseRevision(2) == 0);
   r.dropInstance(1);                      // dropInstance (and reset()) frees the lease
   CHECK(r.leaseRevision(1) == 0);
-  REQUIRE(r.queueCommand(cv({V01Port::Es8Out, 1}, 0.3f, 64)));   // no lease, no fence (the M1 default)
+  REQUIRE(r.queueCommand(cv({V01Port::Es8Out, 1}, 0.3f, 64)));   // no lease, no fence (the unleased default)
   CHECK(r.stats().fenced == 3);
   CHECK(r.stats().refused == 0);
 }
@@ -1047,7 +1047,7 @@ TEST_CASE("SetLease drops the sender's pending deadlines of an older grant on ev
 }
 
 
-TEST_CASE("the pending list holds 16384 commands (M7: 16 instances x 32 Live blocks x the held budget of 32)") {
+TEST_CASE("the pending list holds 16384 commands (16 instances x 32 Live blocks x the held budget of 32)") {
   auto r = std::make_unique<Renderer>(); setup(*r);
   CHECK(Renderer::kMaxPending == 16384);
   CHECK(Renderer::kMaxPending == 16 * kMaxLiveBlocksHeld * kHeldCommandsPerBlock);
@@ -1098,7 +1098,7 @@ TEST_CASE("reset() forgets leases and clock entries: an old revision on an unlea
   CHECK(r.leaseRevision(1) == 0);
   CHECK(r.clockCount() == 0);
   CHECK(r.clockRevision(1) == 0);
-  REQUIRE(r.queueCommand(stamped(cv({V01Port::Es8Out, 3}, 0.2f, 0), 4)));       // no lease any more: the M1 behaviour
+  REQUIRE(r.queueCommand(stamped(cv({V01Port::Es8Out, 3}, 0.2f, 0), 4)));       // no lease any more: the unleased behaviour
   Buf b(4);
   r.render(0, 4, b.ptrs.data(), kChans);
   CHECK(b.data[12][3] == 0.2f);

@@ -34,7 +34,7 @@ StudioConfig parse(const std::string& text) {
   return *c;
 }
 
-// M7 Task 18: setStudioEs5 went with the Device page's ES-5 switch; the tests that used it to edit a studio add or remove
+// setStudioEs5 went with the Device page's ES-5 switch; the tests that used it to edit a studio add or remove
 // the ES-5 on es8 pair 4 (and the expanders on its headers) by hand, as the Hardware page's draft does.
 void editEs5(StudioConfig& c, bool on) {
   auto& mods = c.studio.modules;
@@ -55,7 +55,7 @@ void editEs5(StudioConfig& c, bool on) {
 
 }  // namespace
 
-TEST_CASE("config v3: a v2 file migrates to es8 and es5 (design §5.2)") {
+TEST_CASE("config v3: a v2 file migrates to es8 and es5") {
   int fv = 0;
   std::string err;
   const auto c = studioConfigFromJson(R"({"version":2,"deviceName":"Clarett","es8OutDeviceChannels":[11,12,13,14,15,16,17,18],
@@ -83,9 +83,9 @@ TEST_CASE("config v3: a v2 file migrates to es8 and es5 (design §5.2)") {
   REQUIRE(off.studio.modules.size() == 1);
   CHECK(off.studio.modules[0].outs == std::vector<int>{3, 4, 5, 6, 7, 8, 9, 10});
   CHECK(off.outputTrims.empty());
-  // Phase B: a v2 file is written as v3, its studio the migrated one, none of v2's device keys (design §5.3).
+  // A v2 file is written as v3, its studio the migrated one, none of v2's device keys.
   const json back = json::parse(toJson(off));
-  CHECK(back["version"] == kConfigVersion);   // Phase H: every save writes version 4
+  CHECK(back["version"] == kConfigVersion);   // Every save writes version 4
   REQUIRE(back["modules"].size() == 1);
   CHECK(back["devices"][0]["name"] == "MOTU");
   CHECK(back["modules"][0]["outs"] == json::array({3, 4, 5, 6, 7, 8, 9, 10}));
@@ -120,7 +120,7 @@ TEST_CASE("config v3: liveDevice defaults to es8's device") {
   CHECK(c.studio.liveDevice.channel == 1);
 }
 
-TEST_CASE("config v3: an invalid studio is refused, never replaced (design §5.2)") {
+TEST_CASE("config v3: an invalid studio is refused, never replaced") {
   json j = json::parse(kTopologyA);
   j["modules"][1]["outs"][0] = 3;   // the ES-3 onto ES-8 out 3's channel
   StudioConfig c = parse(j.dump());
@@ -142,7 +142,7 @@ TEST_CASE("config v3: an invalid studio is refused, never replaced (design §5.2
   CHECK(c.deviceName == "Clarett");   // a refused studio has no v2 view: the defaults (the file carries no v2 keys)
 }
 
-TEST_CASE("config v3: version 3 without modules reads as v2 (design §5.2)") {
+TEST_CASE("config v3: version 3 without modules reads as v2") {
   json j = json::parse(kTopologyA);
   for (const char* k : {"devices", "liveDevice", "modules", "outputTrims", "deviceTrimMs", "future"}) j.erase(k);
   j["deviceName"] = "ES-8";
@@ -176,7 +176,7 @@ TEST_CASE("config v3: round trip of an explicit studio") {
   CHECK(j["version"] == kConfigVersion);
   CHECK(j["modules"].size() == 5);
   for (const char* k : {"deviceName", "es8OutDeviceChannels", "es5Enabled", "es8OutScale", "es8OutOffset", "es8InDeviceChannels"})
-    CHECK_FALSE(j.contains(k));   // no legacy projection (design §5.3)
+    CHECK_FALSE(j.contains(k));   // no legacy projection
   CHECK(j["modules"][2] == json{{"id", "es5"}, {"type", "es5"}, {"label", "ES-5"}, {"host", "es8"}, {"pair", 4}});
   CHECK(j["inputTrims"][0]["input"] == 3);
   CHECK(j["inputTrims"][0]["inputPort"] == "es8.in3");
@@ -252,9 +252,9 @@ TEST_CASE("config v3: a generic interface and an NTX-8CV: volts, the DC flag, st
   CHECK(parse(bad.dump()).studioRefused == "MOTU UltraLite: its outputs need volts at full scale from 1 to 20");
   bad = j;
   bad["modules"][0]["outVolts"] = 10;
-  CHECK(parse(bad.dump()).studioRefused == "modules[0]: \"outVolts\" is an interface's only");   // by presence (review fix A4)
+  CHECK(parse(bad.dump()).studioRefused == "modules[0]: \"outVolts\" is an interface's only");   // by presence
   // Input trims: a new trim must fit its port (its volts / 2 .. x 2, putInputTrim); a stored one is kept by (device UID,
-  // port) within any input's bounds (kMinStoredGain..kMaxStoredGain), whatever the port's volts are now (Codex item 78).
+  // port) within any input's bounds (kMinStoredGain..kMaxStoredGain), whatever the port's volts are now.
   c = parse(j.dump());
   InputTrim t;
   t.deviceUid = "MOTU-UID";
@@ -323,7 +323,7 @@ TEST_CASE("config v3: a generic interface and an NTX-8CV: volts, the DC flag, st
   CHECK(findInputTrim(removed, "MOTU-UID", std::string("generic.in2"))->gain == 2.6);
 }
 
-// ---- M7 phase B: the instance state's persisted references (design §5.4) -------------------------------------------
+// ---- The instance state's persisted references -------------------------------------------
 
 TEST_CASE("instance state v3: a v2 state's numbers read as the migrated modules' names") {
   std::string err;
@@ -376,7 +376,7 @@ TEST_CASE("instance state v3: names are written with the numbers older readers t
   CHECK(r0["output"] == "es3-2.out4");
   CHECK(r0["index"] == 0);                             // not an ES-8 output: v0.1 drops the route
   const json& r1 = j["mixer"]["routes"][1];
-  CHECK(r1["index"] == 5);                             // v0.1: a route on ES-8 out 5, which its outputs claim
+  CHECK(r1["index"] == 5);                             // A route on ES-8 out 5, which its outputs claim
   CHECK(r1["output"] == "es8.out5");
   CHECK(j["mixer"]["mod"]["env"][1]["inputPort"] == "es9.in2");
   CHECK_FALSE(j["mixer"]["mod"]["env"][1].contains("input"));
@@ -408,9 +408,9 @@ TEST_CASE("instance state v3: a Mixer slot is found by its output's name when th
   CHECK(s->mixer.routes[0].index == 3);
 }
 
-// ---- review fix batch A ---------------------------------------------------------------------------------------------
+// ---- Batch A ---------------------------------------------------------------------------------------------
 
-TEST_CASE("config v3 review fixes: a refused studio keeps its keys as read (Codex A1)") {
+TEST_CASE("config v3: a refused studio keeps its keys as read") {
   json j = json::parse(kTopologyA);
   j["modules"][1]["type"] = "esx8md";   // the typed studio stops at modules[1]
   StudioConfig c = parse(j.dump());
@@ -430,7 +430,7 @@ TEST_CASE("config v3 review fixes: a refused studio keeps its keys as read (Code
   CHECK(c.studioAsRead.empty());
 }
 
-TEST_CASE("config v3 review fixes: explicit empty or misplaced keys refuse, absent ones take their defaults (Codex A2, A4)") {
+TEST_CASE("config v3: explicit empty or misplaced keys refuse, absent ones take their defaults") {
   const auto refusal = [](const char* key, json value, int module) {
     json j = json::parse(kTopologyA);
     j["modules"][module][key] = value;
@@ -454,7 +454,7 @@ TEST_CASE("config v3 review fixes: explicit empty or misplaced keys refuse, abse
   CHECK(c.studio.modules[4].range == CvRange::Calibrated);
 }
 
-TEST_CASE("config v3 review fixes: an ES-5's pair and data channels default when left out (Opus Phase A #2)") {
+TEST_CASE("config v3: an ES-5's pair and data channels default when left out") {
   json j = json::parse(kTopologyA);
   j["modules"][2].erase("pair");
   StudioConfig c = parse(j.dump());
@@ -473,7 +473,7 @@ TEST_CASE("config v3 review fixes: an ES-5's pair and data channels default when
   CHECK(c.studio.modules[1].pair == 0);
 }
 
-TEST_CASE("config v3 review fixes: \"modules\" under a version below 3 is refused, above the cap it is explicit (Opus Phase A #1)") {
+TEST_CASE("config v3: \"modules\" under a version below 3 is refused, above the cap it is explicit") {
   json j = json::parse(kTopologyA);
   for (json v : {json(nullptr), json(2), json(3.0), json("3")}) {
     if (v.is_null()) j.erase("version");
@@ -490,10 +490,10 @@ TEST_CASE("config v3 review fixes: \"modules\" under a version below 3 is refuse
   CHECK(c.studio.modules.size() == 5);
 }
 
-TEST_CASE("config v3 review fixes: the start check and the edit refusal (Opus Task 6 #1, Tasks 7-9 #1; batch B #1)") {
+TEST_CASE("config v3: the start check and the edit refusal") {
   // v0.1 started on a device with fewer inputs than es8InDeviceChannels name. Batch B: one rule for every studio,
   // migrated or explicit (so it survives a save and a reload): an input channel beyond the present device's inputs is
-  // not delivered (M4's input decision says why), never a refusal; outputs beyond the device refuse, as in v0.1.
+  // not delivered (the input decision says why), never a refusal; outputs beyond the device refuse, as in v0.1.
   StudioConfig m;   // the v2 defaults: Clarett, outs 11-18, ins 13-16, the ES-5 on
   CHECK(studioError(m.studio, {DeviceFacts{"dev1", "U", 20, 14, 0.0}}) == "");
   CHECK(studioError(m.studio, {DeviceFacts{"dev1", "U", 20, 0, 0.0}}) == "");
@@ -502,8 +502,8 @@ TEST_CASE("config v3 review fixes: the start check and the edit refusal (Opus Ta
   StudioConfig x = parse(kTopologyA);
   CHECK(studioError(x.studio, {DeviceFacts{"dev1", "ES8-UID", 16, 12, 0.0}}) == "");
   CHECK(studioError(x.studio, {DeviceFacts{"dev1", "ES8-UID", 16, 2, 0.0}}) == "");
-  // The regression (Codex batch B #1): a v2 ES-8 on USB with the default inputs 13-16 on its 12-input device, saved
-  // (v3, explicit from then on) and read back, still starts.
+  // The regression: a v2 ES-8 on USB with the default inputs 13-16 on its 12-input device, saved
+  // (explicit from then on) and read back, still starts.
   const StudioConfig v2 = parse(R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8],"es5Enabled":true})");
   const DeviceFacts es8{"dev1", "ES8-UID", 16, 12, 0.0};
   REQUIRE(v2.origin == StudioOrigin::Migrated);
@@ -537,10 +537,10 @@ TEST_CASE("config v3 review fixes: the start check and the edit refusal (Opus Ta
   CHECK(studioEditRefusal(dup) == "");
 }
 
-// M7 Task 18: "picking the device again relinks" (Opus Tasks 7-9 #4) went with setStudioDeviceName: the Hardware page's
+// "picking the device again relinks" went with setStudioDeviceName: the Hardware page's
 // Replace sets a device's UID and name explicitly (HardwareDraft.replaceDevice).
 
-TEST_CASE("instance state v3 review fixes: an envelope without an input stays without one (Opus Tasks 4-5 #2)") {
+TEST_CASE("instance state v3: an envelope without an input stays without one") {
   InstanceState s;
   s.role = Role::Cv;
   s.cv.mod.env[0].trigger = EnvTrigger::Input;
@@ -560,11 +560,11 @@ TEST_CASE("instance state v3 review fixes: an envelope without an input stays wi
   CHECK(longName->cv.mod.env[0].input == 0);
   CHECK(envInputName(longName->cv.mod.env[0]) == "");
   k["cv"]["mod"]["env"][0].erase("inputPort");
-  k["cv"]["mod"]["env"][0]["input"] = 2;   // an M6 state: the number
+  k["cv"]["mod"]["env"][0]["input"] = 2;   // an earlier state: the number
   CHECK(envInputName(instanceStateFromJson(k.dump(), err)->cv.mod.env[0]) == "es8.in2");
 }
 
-TEST_CASE("config v3: the editor's output trims edit the studio (phase B; Task 18: the device and ES-5 edits went)") {
+TEST_CASE("config v3: the editor's output trims edit the studio (the device and ES-5 edits went)") {
   // A migrated studio follows its v2 fields.
   StudioConfig m;
   setStudioOutputTrim(m, "es8.out2", 1.5, -0.01);   // the scale clamps to 1.1
@@ -586,7 +586,7 @@ TEST_CASE("config v3: the editor's output trims edit the studio (phase B; Task 1
   CHECK(u.studio.devices[0].uid == "CL-UID");
 }
 
-TEST_CASE("config v3: device ids are never handed out twice in a file (review round 1: nextDeviceId)") {
+TEST_CASE("config v3: device ids are never handed out twice in a file (nextDeviceId)") {
   StudioConfig c = parse(kTopologyA);
   CHECK(c.studio.nextDeviceId == 2);   // missing: one past the highest
   c.studio.devices.push_back(StudioDevice{freeDeviceId(c.studio), "ES9-UID", "ES-9"});
@@ -622,7 +622,7 @@ TEST_CASE("config v3: device ids are never handed out twice in a file (review ro
   CHECK(freeDeviceId(reloaded.studio) == "");
 }
 
-TEST_CASE("M7 snapshot 7: studioJson and studioFromJson round-trip a studio; the strict reader refuses") {
+TEST_CASE("snapshot 7: studioJson and studioFromJson round-trip a studio; the strict reader refuses") {
   LegacyKeys k;
   Studio s = migratedStudio(k);
   s.devices[0].uid = "es8-uid";
@@ -640,8 +640,8 @@ TEST_CASE("M7 snapshot 7: studioJson and studioFromJson round-trip a studio; the
   CHECK_FALSE(error.empty());
 }
 
-TEST_CASE("review round 1: the Hardware page's \"Same as ES-8\" omits liveDevice: it reads as es8's device and passes") {
-  // The payload HardwareDraft.json() sends for an empty Live-device choice (Task 18): no "liveDevice" key at all.
+TEST_CASE("the Hardware page's \"Same as ES-8\" omits liveDevice: it reads as es8's device and passes") {
+  // The payload HardwareDraft.json() sends for an empty Live-device choice: no "liveDevice" key at all.
   const char* payload = R"({"devices":[{"id":"dev1","name":"ES-8","uid":"es8-uid"}],"modules":[
     {"device":"dev1","id":"es8","ins":[1,2,3,4],"label":"ES-8","link":"usb","outs":[1,2,3,4,5,6,7,8],"type":"es8"}],
     "nextDeviceId":2})";
@@ -659,7 +659,7 @@ TEST_CASE("review round 1: the Hardware page's \"Same as ES-8\" omits liveDevice
   CHECK(studioError(empty) == "Live's device has neither a UID nor a name");
 }
 
-TEST_CASE("Task 15b: deviceBufferFrames, per studio device id, read leniently, written when non-empty, kept by a save") {
+TEST_CASE("deviceBufferFrames, per studio device id, read leniently, written when non-empty, kept by a save") {
   using Frames = std::map<std::string, uint32_t>;
   json j = json::parse(kTopologyA);
   j["devices"].push_back({{"id", "dev2"}, {"uid", "MOTU-UID"}, {"name", "UltraLite-mk5"}});
@@ -694,8 +694,8 @@ TEST_CASE("Task 15b: deviceBufferFrames, per studio device id, read leniently, w
   CHECK(parse(R"({"version":2,"deviceName":"ES-8"})").deviceBufferFrames.empty());
 }
 
-TEST_CASE("Task 18 Step 2b (v9.12): the v2 file M6's Device page left: an ES-8 on USB with the Clarett's ADAT map") {
-  // M6 saved deviceName "ES-8" with the Clarett's channel map: it reads as written (no repair on load).
+TEST_CASE("the v2 file the Device page left: an ES-8 on USB with the Clarett's ADAT map") {
+  // Saved deviceName "ES-8" with the Clarett's channel map: it reads as written (no repair on load).
   const char* m6 = R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[11,12,13,14,15,16,17,18],"es8InDeviceChannels":[13,14,15,16],"es5Enabled":true,"es8OutScale":[1.02,1,1,1,1,1,1,1]})";
   const StudioConfig c = parse(m6);
   REQUIRE(c.origin == StudioOrigin::Migrated);
@@ -720,7 +720,7 @@ TEST_CASE("Task 18 Step 2b (v9.12): the v2 file M6's Device page left: an ES-8 o
                            "ADAT ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels";
   CHECK(studioError(c.studio, {plain}) == text);
   CHECK(studioError(back.studio, {plain}) == text);
-  // Not M6's map (ins 1-4): the range text as before.
+  // Not v0.1's map (ins 1-4): the range text as before.
   Studio ins14 = c.studio;
   ins14.modules[0].ins = {1, 2, 3, 4};
   CHECK(studioError(ins14, {plain}) == "ES-8 out 7 is mapped to device output 17, but the device has 16 outputs");
@@ -742,10 +742,10 @@ TEST_CASE("Task 18 Step 2b (v9.12): the v2 file M6's Device page left: an ES-8 o
   CHECK(studioError(batchB.studio, {plain}) == "");
 }
 
-// M7 Task 22: the HIL rig's frozen fixtures of the file M6's Device page left (scripts/hil/fixtures): read as written,
-// refused on the plain ES-8's facts with the text in config-v2-m6-es8.refusal.txt (the same string as Step 2b's case,
+// The HIL rig's frozen fixtures of the file v0.1's Device page left (scripts/hil/fixtures): read as written,
+// refused on the plain ES-8's facts with the text in config-v2-m6-es8.refusal.txt (the same string as the migration case,
 // inlined here), the repair draft's studio starting there; the aggregate named like an ES-8 starts on its own counts.
-TEST_CASE("Task 22: the HIL fixtures of M6's file: its refusal, the repair's studio, the aggregate") {
+TEST_CASE("the HIL fixtures of that file: its refusal, the repair's studio, the aggregate") {
   const std::filesystem::path dir =
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "scripts" / "hil" / "fixtures";
   const auto slurp = [&](const char* name) {

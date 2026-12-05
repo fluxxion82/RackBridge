@@ -39,7 +39,7 @@ struct InstanceHeader: View {
         }
         .fixedSize()
         .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, eight automatable CV outputs, or a mix of the inputs onto chosen outputs. The other roles' settings are kept.")
-        // Phase D: a dot while the setup draft is not applied (design §2.3); an overlay, so the button never moves.
+        // A dot while the setup draft is not applied; an overlay, so the button never moves.
         let draft = state.rackBar != nil
         Button("Rack") { state.go(.rack) }
           .fixedSize()
@@ -87,7 +87,7 @@ struct InstanceStatus: View {
     let decodeError = state.decodeError
     let color: Color = switch (decodeError != nil, b?.state) {
     case (true, _): .red
-    case (false, .error) where b.map(StatusText.notSetUp) == true: .gray   // Phase G: a new install, not a fault
+    case (false, .error) where b.map(StatusText.notSetUp) == true: .gray   // A new install, not a fault
     case (false, .running): .green
     case (false, .error), (false, .lost): .red
     default: .gray
@@ -171,19 +171,19 @@ struct RackHeader: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .textSelection(.enabled)
       }
-      NoticeList(rack: true, place: place)   // phase E: the problem's reason in its notice (this header has no status line)
+      NoticeList(rack: true, place: place)   // The problem's reason in its notice (this header has no status line)
     }
     .padding(12)
   }
 }
 
-/// One line per notice; a notice with an action carries its button (Restart audio, or phase E's Show). At most
+/// One line per notice; a notice with an action carries its button (Restart audio, or a notice's Show). At most
 /// `maxHeight` tall, so the page below keeps its room down to the minimum editor size (420 x 320): past that a text is
 /// cut short or a row without a button left out (each row's tooltip is its full text), never a button (`NoticeStack`).
 struct NoticeList: View {
   @EnvironmentObject var state: RackBridgeState
   static let maxHeight: CGFloat = 72
-  /// Phase E: the rack header's list (`Notices.list(for:rack:)`).
+  /// The rack header's list (`Notices.list(for:rack:)`).
   var rack = false
   /// The page the header is on (rack header): a notice's Show to this page is not drawn while its row is on screen.
   var place: Place?
@@ -197,7 +197,7 @@ struct NoticeList: View {
       // past the view and was clipped on both sides), and inside a ScrollView the text was drawn about 6 % wider than
       // its laid-out frame, so it ran past the right edge (83fe2a8, c389c55). The same text outside the ScrollView
       // wrapped correctly in Live; offscreen, all three versions looked right.
-      // Phase E: the rows are laid out by `NoticeStack`, a plain layout at the proposed width (its height never above
+      // The rows are laid out by `NoticeStack`, a plain layout at the proposed width (its height never above
       // `maxHeight`), which keeps every row with a button in view.
       // The "and N more" line comes from the model (`Notices.hint`) and is the stack's last subview; the stack places it
       // only when the rows it leaves out are as many as the line says.
@@ -216,7 +216,7 @@ struct NoticeList: View {
   }
 }
 
-/// The notices' rows top to bottom, at most `maxHeight` tall (instance-and-rack phase E; the heights are `NoticeFit`'s,
+/// The notices' rows top to bottom, at most `maxHeight` tall (the heights are `NoticeFit`'s,
 /// UI/Core): every row whole when they fit; otherwise each row with a button keeps at least one line beside it, the
 /// others follow while they fit, and the height left lengthens them, so a cut shortens a text or leaves out a row without
 /// a button, never a button. With no width proposed (an ideal size) it measures as a VStack would.
@@ -323,7 +323,7 @@ struct NoticeRow: View {
     // and pushed the button out of view (not offscreen).
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Image(systemName: icon).foregroundStyle(color)
-      // Phase E: no fixed vertical size: `NoticeStack` may give the text fewer lines than it has when the list is cut (the
+      // No fixed vertical size: `NoticeStack` may give the text fewer lines than it has when the list is cut (the
       // tooltip keeps it whole).
       Text(notice.text)
         .font(.caption)
@@ -337,7 +337,7 @@ struct NoticeRow: View {
           .disabled(state.busy != nil)
           .fixedSize()
       case .show(let place)?:
-        // Phase E (design §4.2): the place where the problem is fixed, through `RackBridgeState.show`.
+        // The place where the problem is fixed, through `RackBridgeState.show`.
         Button("Show") { state.show(place) }
           .controlSize(.small)
           .disabled(!state.canShow(place))

@@ -4,8 +4,8 @@ namespace rackbridge {
 
 namespace {
 
-// Verified (design §4.3): ES-8 (both links), ES-3 and ES-5 have run on the owner's rig; ESX-8GT stays unverified until
-// Task 0 confirms its bit order.
+// Verified: ES-8 (both links), ES-3 and ES-5 have run on the owner's rig; ESX-8GT stays unverified until
+// The bit order is to be confirmed.
 constexpr ModuleTypeInfo kTypes[kModuleTypes] = {
     {ModuleType::Es8, "es8", "ES-8", Placement::Device, 8, 4, JackKind::Level, "out", true, 10.0, true},
     {ModuleType::Es3, "es3", "ES-3", Placement::Device, 8, 0, JackKind::Level, "out", false, 10.0, true},

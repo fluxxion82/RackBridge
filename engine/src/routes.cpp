@@ -46,7 +46,7 @@ bool normaliseRoute(Route& r) noexcept RB_NONBLOCKING {
     default:
       return false;
   }
-  if (!isInputSource(r.source)) r.input = PortName{};   // M7: only an input route names a port
+  if (!isInputSource(r.source)) r.input = PortName{};   // Only an input route names a port
   if (r.dest != RouteDest::VoicePitch || r.mode != PitchMode::Raw) r.mode = PitchMode::Calibrated;
   if (r.dest != RouteDest::VoicePitch || r.mode != PitchMode::Calibrated) r.quantize = false;
   const UnitInfo u = routeUnit(r.dest, r.mode);
@@ -63,7 +63,7 @@ float routeFloat(double v, double bound) noexcept RB_NONBLOCKING {
 int normaliseBank(RouteBank& b) noexcept RB_NONBLOCKING {
   b.voices = b.voices < 0 ? 0 : (b.voices > kRouteVoices ? kRouteVoices : b.voices);
   for (RouteBank::Voice& v : b.voice) {
-    if (v.out < -1 || v.out >= kMaxPorts) v.out = -1;   // M7: any port's ordinal
+    if (v.out < -1 || v.out >= kMaxPorts) v.out = -1;   // Any port's ordinal
     if (v.aux < -1 || v.aux >= kMaxPorts) v.aux = -1;
     if (v.gate < -1 || v.gate >= kMaxPorts) v.gate = -1;
   }
@@ -120,7 +120,7 @@ double routeFadeStep(double sampleRate) noexcept RB_NONBLOCKING {
 
 double stepRoute(RouteState& s, const Route& r, const UnitInfo& u, bool valid, double volts, double slewStep, double fadeStep,
                  bool sound) noexcept RB_NONBLOCKING {
-  // M6: the amount and offset in force ramp to the route's over the fade's frames (fadeStep = 1 / frames).
+  // The amount and offset in force ramp to the route's over the fade's frames (fadeStep = 1 / frames).
   if (!s.ramped || !(fadeStep > 0.0) || fadeStep >= 1.0) {
     s.amount = r.amount;
     s.offset = r.offset;
@@ -190,7 +190,7 @@ float pitchThroughTable(const std::array<float, kTableNotes>& table, double note
 
 float pitchLinear(double note, const OutputSums& s, float scale, float offset, bool& clipped) noexcept RB_NONBLOCKING {
   // The Linear level is clamped to full scale before the raw volts and the trim, as the renderer clamps the producer's
-  // level (Renderer::apply, SetCv): a saturated note with nothing routed is its M3 value, and a route moves it from there.
+  // level (Renderer::apply, SetCv): a saturated note with nothing routed is its plain value, and a route moves it from there.
   const float linear = fullScale(linearPitch(note + s.notes), clipped);
   const float base = float(double(linear) + s.volts * kFsPerVolt);
   return fullScale(base * scale + offset, clipped);

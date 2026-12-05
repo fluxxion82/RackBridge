@@ -24,14 +24,14 @@ struct CvView: View {
       }
       .disabled(s.instanceId == 0)
 
-      ModulatorsSectionView(snapshot: s, page: "cv")   // M5: the LFOs and envelopes, above the routes that read them
-      ModSectionView(snapshot: s)   // M4: the routes from the inputs (M5: and the modulators)
+      ModulatorsSectionView(snapshot: s, page: "cv")   // The LFOs and envelopes, above the routes that read them
+      ModSectionView(snapshot: s)   // The routes from the inputs (and the modulators)
     }
     .formStyle(.grouped) }
   }
 }
 
-/// One CV slot: the port, the range and the slew on a row (with what the output carries under the slot's name, M6),
+/// One CV slot: the port, the range and the slew on a row (with what the output carries under the slot's name),
 /// the claim error under it, then the value slider with the volts the range gives it.
 struct CvSlotRow: View {
   @EnvironmentObject var state: RackBridgeState
@@ -53,7 +53,7 @@ struct CvSlotRow: View {
         }
         .labelsHidden()
         .fixedSize()
-        // M6 (review D1, C3): the shared field: the slew with its unit, ↑ / ↓, a tinted draft (not orange); a page
+        // The shared field: the slew with its unit, ↑ / ↓, a tinted draft (not orange); a page
         // change and the editor's close apply a typed value (PendingDrafts), as before.
         NumericFieldView(title: "\(Signal.title(signal)) slew", value: c.slewMs, format: .milliseconds, width: 76,
                          step: { CvSlotRow.slewScale.stepped($0, by: $1) },
@@ -62,7 +62,7 @@ struct CvSlotRow: View {
       }
     } label: {
       Text(Signal.title(signal))
-      // M6: what the jack carries. Caption size (T18-8's topology A pages at 420 pt with Live's text): at body size the
+      // What the jack carries. Caption size: at body size the
       // volts widened the slot's label past the window when the port carries a level.
       if let v = OutputVolts.text(port: c.port, signal: signal, snapshot) { Text(v).font(.caption).monospacedDigit() }
     }

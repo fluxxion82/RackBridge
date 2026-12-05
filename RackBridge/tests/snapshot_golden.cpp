@@ -187,7 +187,7 @@ SnapshotData running()
   c.inputs = inputDevices();
   c.sweep = SnapshotData::Calibration::Sweep{37, 131, 0.25, 329.6, {{-4.0, -12.5}, {0.0, 3.25}, {0.25, 4.0}}, 0.75};
   c.error = "roleChanged";
-  // Schema 4 (M4): the Voice, CV and Mixer routes kept while the role is Clock (the Clock role has none, so no route
+  // Schema 4: the Voice, CV and Mixer routes kept while the role is Clock (the Clock role has none, so no route
   // clip); the inputs on, two of them trimmed (their meters say so) and read by two instances, one clipping; an output
   // clip; the trim run done.
   SnapshotData::Route p;
@@ -226,7 +226,7 @@ SnapshotData running()
   m.index = 2;
   m.slewMs = 5.0;
   s.instance.mixer = {{"", "es8.out2", "", "", "", "es8.out6", "", ""}, {m}, {}};
-  // Schema 5 (M5): every role's generators kept while the role is Clock, each key off its default somewhere; an Aux
+  // Schema 5: every role's generators kept while the role is Clock, each key off its default somewhere; an Aux
   // route on voice 2 (whose Aux port is ES-8 out 6). No values: the Clock role has no bank.
   SnapshotData::Route x;
   x.id = 11;
@@ -284,7 +284,7 @@ SnapshotData running()
   return s;
 }
 
-// RACKBRIDGE_NO_DEVICE before the first real-time block (errata, Task 15 (6)): the bridge has not tried to start,
+// RACKBRIDGE_NO_DEVICE before the first real-time block (an erratum): the bridge has not tried to start,
 // so it reads "stopped" with no error; nothing is enumerated, nothing claimed, ES-8 out 7 reserved for the ES-5.
 // Everything else at its default: no clock entry, no test level, an empty calibration library.
 SnapshotData noDevice()
@@ -408,7 +408,7 @@ SnapshotData calibrationCaptureFailed()
   return s;
 }
 
-// Schema 4 (M4): a Voice instance with a pitch route the microphone has not been granted for: the permission was
+// Schema 4: a Voice instance with a pitch route the microphone has not been granted for: the permission was
 // refused, the inputs stay off (the latch off, the switch on, so no input error) and the notice asks for Retry; the trim
 // run refused at its +3 V check (checkFailed carries no detail); ES-8 in 4 not mapped.
 SnapshotData routesDenied()
@@ -437,7 +437,7 @@ SnapshotData routesDenied()
   return s;
 }
 
-// Schema 4 (M4): the trim run waiting for its reference lost it to another instance (referenceLost; errorDetail is the
+// Schema 4: the trim run waiting for its reference lost it to another instance (referenceLost; errorDetail is the
 // reference's port error, as the plug-in copies it), and the restart that followed started output-only: the latch on,
 // the inputs off, inputError the client's plan refusal (io_cycle.cpp planInputs).
 SnapshotData inputsFailed()
@@ -461,7 +461,7 @@ SnapshotData inputsFailed()
   return s;
 }
 
-// Schema 5 (M5): the dense Voice page (design §11: four modulator rows and eight routes at 420 x 320). "Lead" (id 3), two
+// Schema 5: the dense Voice page. "Lead" (id 3), two
 // voices, each with an Aux port (voice 2's claim failed), every generator set: LFO 1 a synced dotted 1/8 triangle, LFO 2
 // a free unipolar smooth random, Env 1 on the voices' gates, Env 2 on ES-8 in 2; eight routes from all four kinds of
 // source onto pitch, fine and the Aux outputs; the live values at the last cycle; the inputs on, in 2 trimmed.
@@ -469,7 +469,7 @@ SnapshotData modulators()
 {
   SnapshotData s = voiceRunning();
   s.instanceId = 3;
-  s.stateLoads = 2;   // M6
+  s.stateLoads = 2;
   s.restoreSerial = 7;
   s.instance.label = "Lead";
   s.instance.labelFollowsTrack = false;
@@ -547,8 +547,8 @@ SnapshotData modulators()
   return s;
 }
 
-// Schema 7 (topology A, design §13): RackBridge on the ES-8 over USB (dev1) with an ES-3 on its ADAT out, the ES-5 on es8
-// pair 4, Live on the Clarett; a generic interface on dev2 (Decision 56: "MOTU UltraLite", two outputs at 8.5 V, one
+// Schema 7 (topology A): RackBridge on the ES-8 over USB (dev1) with an ES-3 on its ADAT out, the ES-5 on es8
+// pair 4, Live on the Clarett; a generic interface on dev2 ("MOTU UltraLite", two outputs at 8.5 V, one
 // AC-coupled input at 10 V), offline. A CV instance ("Mod", id 4) holds es3.out2 for CV 1; CV 2 names es9.out1, which is
 // not in this studio (an unresolved reference); another instance holds es3.out1. The engine runs foreign and locked.
 rackbridge::Studio topologyA()
@@ -613,8 +613,8 @@ SnapshotData studioA()
   s.timeline.liveGeneration = 1;
   s.config.outputTrims = {{"es3.out2", {0.99, 0.0}}, {"es8.out1", {1.005, 0.0005}}};
   s.config.deviceTrimMs = {{"dev1", -1.25}};
-  s.config.deviceBufferFrames = {{"dev1", 128}};   // Task 18: the Hardware page's buffer size (Task 15b's key)
-  // Phase H: the ES-8's channel names, distinct per direction and channel, so the decoder's positions are checked.
+  s.config.deviceBufferFrames = {{"dev1", 128}};   // The Hardware page's buffer size
+  // The ES-8's channel names, distinct per direction and channel, so the decoder's positions are checked.
   std::vector<std::string> outNames, inNames;
   for (int c = 1; c <= 16; ++c) outNames.push_back("ES-8 out " + std::to_string(c));
   for (int c = 1; c <= 12; ++c) inNames.push_back("ES-8 in " + std::to_string(c));
@@ -624,7 +624,7 @@ SnapshotData studioA()
 }
 
 // Schema 7: a foreign engine (topology A) whose Live timeline is held after a dropout of Live's device (one loss,
-// corroborated by one break), with a module's stream-latency residual and a device notice; Gate D's timing keys all set.
+// corroborated by one break), with a module's stream-latency residual and a device notice; the timing keys all set.
 // A Clock instance ("Clock T", id 5) on es8.out1.
 SnapshotData foreign()
 {
@@ -638,7 +638,7 @@ SnapshotData foreign()
   s.instance.labelFollowsTrack = false;
   s.instance.clockPort = "es8.out1";
   setStudio(s, topologyA(), "running");
-  s.studio.devices[1].status = "offline";   // T16-4: MOTU-UID is not among the detected devices, as BuildSnapshot says
+  s.studio.devices[1].status = "offline";   // MOTU-UID is not among the detected devices, as BuildSnapshot says
   port(s, "es8.out1").owner = SnapshotData::Owner{5, "Clock T", "clock", "clock"};
   SnapshotData::Bridge& b = s.bridge;
   b.state = "running";
@@ -658,12 +658,12 @@ SnapshotData foreign()
   b.liveBlocksHeld = 8;
   b.cuts = 1;
   b.cutFenced = 2;
-  // Task 15c: that cut was one eligible event (a destination break with nothing newly drained: no discard), and the
+  // That cut was one eligible event (a destination break with nothing newly drained: no discard), and the
   // fence's two drops; the record's totals are the snapshot's dropped (0) and cuts (1).
   b.cutRecord.eligibleCuts = 1;
   b.cutRecord.events = 1;
   b.cutRecord.cutFenced = 2;
-  // Task 15c (GD-3): the engine's last restart and its cause (a buffer change of the ES-8: stop, barrier, start).
+  // The engine's last restart and its cause (a buffer change of the ES-8: stop, barrier, start).
   b.restarts = {{1, "buffer", "ES-8", "buffer 128 -> 64", 1, 4, "started"}};
   b.liveDevice = "Clarett 8Pre";
   b.liveRate = 48000;
@@ -682,13 +682,13 @@ SnapshotData foreign()
   t.liveBreaks = 1;
   t.liveGeneration = 2;
   t.liveGaps = 1;
-  t.filter = {2, 37, 1, 4, 3, 1, -12.5, "step"};   // Gate D rerun: the tap filter's period (ppm) and its newest line's rule
+  t.filter = {2, 37, 1, 4, 3, 1, -12.5, "step"};   // The tap filter's period (ppm) and its newest line's rule
   s.config.deviceTrimMs = {{"dev1", -1.25}};
   s.devices = {{"ES8-UID", "ES-8", 16, 12, 48000, {}, {}}, {"CL-UID", "Clarett 8Pre", 26, 20, 48000, {}, {}}};
   return s;
 }
 
-// T16-4: a config.json whose studio the reader refused (a module of a type this build does not know): the bridge stays
+// A config.json whose studio the reader refused (a module of a type this build does not know): the bridge stays
 // stopped with the refusal, the page shows the studio's keys as written (studioAsRead) and the recovery draft (the v2
 // defaults' studio with the backup's output trims); the ports are those of the defaults the refused config holds.
 SnapshotData studioRefused()

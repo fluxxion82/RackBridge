@@ -41,7 +41,7 @@ TEST_CASE("input effect: config.json is where the bridge keeps it") {
   CHECK(configPath(nullptr, nullptr).empty());
 }
 
-TEST_CASE("Phase G: before a config.json reads, the effect has the first-run setup: no input port, no rig assumed") {
+TEST_CASE("before a config.json reads, the effect has the first-run setup: no input port, no rig assumed") {
   // RackBridgeInput's mConfig starts as firstRunConfig() and LoadConfig keeps it while readConfigText gives nothing: a
   // broken file without "modules" and an unreadable one (read as "") at the first load.
   const StudioConfig first = firstRunConfig();
@@ -70,7 +70,7 @@ struct FailingBuf : std::streambuf
 };
 }  // namespace
 
-TEST_CASE("Phase G review round 3: config.json is taken only when read whole; partial text is a failed read") {
+TEST_CASE("config.json is taken only when read whole; partial text is a failed read") {
   const std::string whole = R"({"version":3,"devices":[],"liveDevice":{"uid":"","name":"","channel":1},"modules":[]})";
   const std::string head = whole.substr(0, whole.find("[]}") + 1);   // names "modules", does not parse
   REQUIRE(readConfigText(head).has_value());                          // the hazard: taken as a refused studio
@@ -120,7 +120,7 @@ TEST_CASE("input effect: the trim an input port gets") {
   CHECK(p.trimmed);
   CHECK_FALSE(p.otherDevice);
   CHECK_FALSE(pickTrim(c, "es8.in2", 10.0, "Clarett:uid").trimmed);
-  // A trim written by M4-M6 code (no inputPort) is es8.in<input>'s.
+  // A trim written by v0.1 code (no inputPort) is es8.in<input>'s.
   InputTrim old = trim("Old:uid", 2, 10.2, 0.0);
   old.inputPort.clear();
   c.inputTrims.push_back(old);
@@ -458,7 +458,7 @@ TEST_CASE("input effect: text fitting measures whole code points only") {
     CHECK(cpWidth(l, cut.size) <= 340.f);
 }
 
-TEST_CASE("M7: the state chunk: framed, round trip, v0.1 states, refusals before anything is committed")
+TEST_CASE("the state chunk: framed, round trip, v0.1 states, refusals before anything is committed")
 {
   std::vector<uint8_t> c = chunkHeader(std::string("es9.in11"));
   const double params[2] = {2.0, 0.5};
@@ -496,7 +496,7 @@ TEST_CASE("M7: the state chunk: framed, round trip, v0.1 states, refusals before
   CHECK_FALSE(paramsFinite(nb, sizeof nan, 0, 2));   // too short
 }
 
-TEST_CASE("M7: the Input parameter follows an es8 input and ignores another module's")
+TEST_CASE("the Input parameter follows an es8 input and ignores another module's")
 {
   CHECK(inputParamOf(std::string("es8.in3")) == 2);
   CHECK(inputParamOf(std::string("es9.in3")) == -1);
@@ -505,9 +505,9 @@ TEST_CASE("M7: the Input parameter follows an es8 input and ignores another modu
   CHECK(portOfInputParam(9) == "es8.in4");
 }
 
-TEST_CASE("M7: every pick that moves the saved port tells the host, whatever the port (gate F #1)")
+TEST_CASE("every pick that moves the saved port tells the host, whatever the port")
 {
-  // Codex's sequence: a set saved with es8.in1 (the parameter 0), then the picker selects es9.in11: the chunk changes
+  // Sequence: a set saved with es8.in1 (the parameter 0), then the picker selects es9.in11: the chunk changes
   // while the parameter does not, so the host must be told (MarkStateDirty) or it may discard the selection unasked.
   // pickStep is what the picker's PickPort applies, under the state mutex.
   const auto saved = [](const std::optional<std::string>& port, int req, int param) {
@@ -573,7 +573,7 @@ InputTrim portTrim(const char* uid, const char* port, double gain, double offset
   return t;
 }
 
-// Fields of one publication carry its serial three times more (channel, gain and Task 19a's captureChannel), so a
+// Fields of one publication carry its serial three times more (channel, gain and the captureChannel), so a
 // mixed read shows.
 InputProcessing stamped(uint32_t serial, int salt)
 {
@@ -583,7 +583,7 @@ InputProcessing stamped(uint32_t serial, int salt)
   p.gain = float(serial % 100000) + float(salt) / 8.f;
   p.offset = -float(salt);
   p.es8Index = int8_t(salt == 0 ? 0 : salt - 1);   // the current port is an es8 input: automation applies
-  p.captureChannel = int16_t((3 * serial + uint32_t(salt)) % 30000);   // Task 19a: the direct fields travel too
+  p.captureChannel = int16_t((3 * serial + uint32_t(salt)) % 30000);   // The direct fields travel too
   return p;
 }
 bool onePublication(const InputProcessing& cur, const std::array<InputProcessing, 4>& es8)
@@ -611,7 +611,7 @@ void publishStamped(InputProcessingCell& cell)
 }
 }  // namespace
 
-TEST_CASE("M7: a port's view: its label, device, trim at its volts and snapshot; a port the studio lacks plays 0 V") {
+TEST_CASE("a port's view: its label, device, trim at its volts and snapshot; a port the studio lacks plays 0 V") {
   StudioConfig c = studioConfig();
   CHECK(c.studioRefused == "");
   const StudioTable t(c.studio);
@@ -647,7 +647,7 @@ TEST_CASE("M7: a port's view: its label, device, trim at its volts and snapshot;
   CHECK(pickerText(v) == "Port: es3.in1 (not in this studio)");
 }
 
-TEST_CASE("M7 (Decision 56): volts per input port; an AC-coupled port is not valid and not a choice") {
+TEST_CASE("volts per input port; an AC-coupled port is not valid and not a choice") {
   StudioConfig c = studioConfig();
   const StudioTable t(c.studio);
   // A 5 V DC generic input untrimmed reads 5 V per full scale.
@@ -695,7 +695,7 @@ TEST_CASE("M7 (Decision 56): volts per input port; an AC-coupled port is not val
     CHECK(r.port.rfind("generic-2.", 0) == std::string::npos);
 }
 
-TEST_CASE("M7: a recall followed by a processed block before any idle tick plays the recalled port") {
+TEST_CASE("a recall followed by a processed block before any idle tick plays the recalled port") {
   const StudioConfig c = studioConfig();
   const StudioTable t(c.studio);
   InputProcessingCell cell;
@@ -742,7 +742,7 @@ TEST_CASE("M7: a recall followed by a processed block before any idle tick plays
   CHECK(view.chosen(-1).es8Index == 3);
 }
 
-TEST_CASE("M7: automation plays an es8 input at once and is ignored while the port is es9.in11") {
+TEST_CASE("automation plays an es8 input at once and is ignored while the port is es9.in11") {
   const StudioConfig c = studioConfig();
   const StudioTable t(c.studio);
   InputProcessingCell cell;
@@ -764,7 +764,7 @@ TEST_CASE("M7: automation plays an es8 input at once and is ignored while the po
   CHECK(view.chosen(0).channel == 10);
 }
 
-TEST_CASE("M7: after a studio change a recalled port plays 0 V with a reason, never a stale channel") {
+TEST_CASE("after a studio change a recalled port plays 0 V with a reason, never a stale channel") {
   StudioConfig c = studioConfig();
   StudioTable t(c.studio);
   Publication p = publication(c, t, {}, "es9.in11");
@@ -804,7 +804,7 @@ TEST_CASE("M7: after a studio change a recalled port plays 0 V with a reason, ne
   CHECK(v.reason == kAcCoupledReason);
 }
 
-TEST_CASE("M7 concurrency: a reader paused between its two sequence loads across two publishes never mixes them") {
+TEST_CASE("concurrency: a reader paused between its two sequence loads across two publishes never mixes them") {
   StudioConfig c = studioConfig();
   StudioTable t(c.studio);
   InputProcessingCell cell;
@@ -850,7 +850,7 @@ TEST_CASE("M7 concurrency: a reader paused between its two sequence loads across
   CHECK(view.current().selectionSerial == cell.serial());
 }
 
-TEST_CASE("M7 concurrency: 1e6 blocks against automation, the AU state thread and the config poll") {
+TEST_CASE("concurrency: 1e6 blocks against automation, the AU state thread and the config poll") {
   InputProcessingCell cell;
   std::mutex stateMutex;   // the plug-in's mStateMutex: every writer
   std::atomic<int8_t> requested{-1};
@@ -859,7 +859,7 @@ TEST_CASE("M7 concurrency: 1e6 blocks against automation, the AU state thread an
     publishStamped(cell);
   }
   // The view's first read before any writer runs: its default snapshot (serial 0, not valid) is no publication, and under
-  // TSan all four tries of a first read against running writers can tear (Task 19 review #1).
+  // TSan all four tries of a first read against running writers can tear.
   RenderView view;
   REQUIRE(view.update(cell));
   std::atomic<bool> stop{false};
@@ -917,7 +917,7 @@ TEST_CASE("M7 concurrency: 1e6 blocks against automation, the AU state thread an
   MESSAGE("writes " << writes.load() << ", torn reads " << torn);
 }
 
-// ---- M7 Task 19a (design §9.3): the source rule, the hub plan, the 0 V reasons, the direct block, the texts ----
+// ---- The source rule, the hub plan, the 0 V reasons, the direct block, the texts ----
 namespace {
 // Topology A: the ES-8 on USB (dev1), an ES-6 on the Clarett's ADAT (dev2), Live on the Clarett.
 Studio directStudio()
@@ -947,7 +947,7 @@ Studio directStudio()
 const std::vector<NamedDevice> kPresent{{"CL-UID", "Clarett 8Pre Thunderbolt"}, {"ES8-UID", "ES-8"}, {"MBP-UID", "MacBook Pro Speakers"}};
 }  // namespace
 
-TEST_CASE("M7: direct capture: a port on Live's device is host audio, any other is direct")
+TEST_CASE("direct capture: a port on Live's device is host audio, any other is direct")
 {
   Studio s = directStudio();
   StudioTable t(s);
@@ -965,17 +965,17 @@ TEST_CASE("M7: direct capture: a port on Live's device is host audio, any other 
   s.liveDevice = {"ES8-UID", "ES-8", 1};
   CHECK(sourceOf(s, StudioTable(s), "es8.in1", kPresent).source == InputSource::Host);
   CHECK(sourceOf(s, StudioTable(s), "es6.in1", kPresent).source == InputSource::Direct);
-  // liveDevice unset: everything is Live's (v0.1).
+  // liveDevice unset: everything is Live's.
   s.liveDevice = {};
   CHECK(sourceOf(s, StudioTable(s), "es8.in1", kPresent).source == InputSource::Host);
   CHECK(sourceOf(s, StudioTable(s), "es6.in1", kPresent).source == InputSource::Host);
-  // A port this studio does not have: not known, Task 19's rule (silence) decides.
+  // A port this studio does not have: not known, the rule (silence) decides.
   c = sourceOf(s, StudioTable(s), "es9.in1", kPresent);
   CHECK_FALSE(c.known);
   CHECK(c.source == InputSource::Host);
 }
 
-TEST_CASE("M7: direct capture: two accepted names of one device are one device; an ambiguous or absent name decides nothing")
+TEST_CASE("direct capture: two accepted names of one device are one device; an ambiguous or absent name decides nothing")
 {
   Studio s = directStudio();
   // The studio's record has no UID and says "Clarett"; Live's says "Clarett 8Pre" with no UID either: both place the
@@ -1010,9 +1010,9 @@ TEST_CASE("M7: direct capture: two accepted names of one device are one device; 
         "0 V: Live's device 'Babyface' is not found by name (retrying)");
 }
 
-TEST_CASE("M7: a refused studio (partially parsed) publishes 0 V with its reason and releases the capture (gate F #3)")
+TEST_CASE("a refused studio (partially parsed) publishes 0 V with its reason and releases the capture")
 {
-  // Codex's file: a v3 studio with a valid ES-8 (its own USB device) followed by a module the reader does not know, and
+  // File: a v3 studio with a valid ES-8 (its own USB device) followed by a module the reader does not know, and
   // liveDevice after the modules. The reader stops at the unknown module: studioRefused, a partial studio holding the
   // ES-8 and no Live device (so the partial studio would make es8.in1 host audio: some other device's track audio).
   const std::string text =
@@ -1075,9 +1075,9 @@ TEST_CASE("M7: a refused studio (partially parsed) publishes 0 V with its reason
   CHECK(effectTable(ok).inputs().size() == StudioTable(ok.studio).inputs().size());
 }
 
-TEST_CASE("M7: direct capture: equal names never override a failed resolution when one side's identity is known (gate F #6)")
+TEST_CASE("direct capture: equal names never override a failed resolution when one side's identity is known")
 {
-  // Codex's sequence: the studio device has a known UID and the name "Clarett"; Live is identified by the name "Clarett"
+  // Sequence: the studio device has a known UID and the name "Clarett"; Live is identified by the name "Clarett"
   // only; two Claretts are connected. Live's name is ambiguous: the source cannot be told, so the port is refused (0 V,
   // nothing opened) with the reason, never host audio by the equal names.
   Studio s = directStudio();
@@ -1117,7 +1117,7 @@ TEST_CASE("M7: direct capture: equal names never override a failed resolution wh
   CHECK(sourceOf(s, StudioTable(s), "es6.in1", one).source == InputSource::Host);
 }
 
-TEST_CASE("M7: direct capture: a background recall never opens a device; main does, and picks up a device that appears later")
+TEST_CASE("direct capture: a background recall never opens a device; main does, and picks up a device that appears later")
 {
   Studio s = directStudio();
   s.devices[0] = {"dev1", "", "ES-8"};   // a record without a UID: the name rule places it
@@ -1156,7 +1156,7 @@ TEST_CASE("M7: direct capture: a background recall never opens a device; main do
   CHECK_FALSE(p.pending);
 }
 
-TEST_CASE("M7: direct capture: why a direct port plays 0 V, in order, and the editor's texts")
+TEST_CASE("direct capture: why a direct port plays 0 V, in order, and the editor's texts")
 {
   using S = rackbridge::bridge::CaptureDeviceState;
   const Studio s = directStudio();
@@ -1215,12 +1215,12 @@ TEST_CASE("M7: direct capture: why a direct port plays 0 V, in order, and the ed
   CHECK(sourceText(in1, 0.0) == "direct from ES-8");
   CHECK(sourceText(sourceOf(s, t, "es6.in1", kPresent), 19.0) == "from Live's input");
   CHECK(driftText(12, 0, 0, 1) == "CV only: 12 skips, 0 repeats, 0 underruns, 1 resync");
-  // The checklist's ppm: counter deltas over the frames between two readings, skips minus repeats.
+  // The ppm: counter deltas over the frames between two readings, skips minus repeats.
   CHECK(driftPpm(100, 0, 676, 0, 600.0 * 48000.0) == doctest::Approx(20.0));
   CHECK(driftPpm(0, 10, 0, 586, 600.0 * 48000.0) == doctest::Approx(-20.0));
 }
 
-TEST_CASE("M7: direct capture: a refused direct block is literal 0 V, never the trim's offset; a good one is trimmed")
+TEST_CASE("direct capture: a refused direct block is literal 0 V, never the trim's offset; a good one is trimmed")
 {
   using rackbridge::bridge::CaptureReader;
   using rackbridge::bridge::CaptureRing;
@@ -1251,7 +1251,7 @@ TEST_CASE("M7: direct capture: a refused direct block is literal 0 V, never the 
   CHECK(block(&ring, 6, 48000.0, 64, false) == kDirectNoChannel);
   CHECK(allZero());
   CHECK(last == 0.0);
-  CHECK(f.frames == 64);   // gate F #8: a refused block's facts say 0 V (the meter never keeps a stale reading)
+  CHECK(f.frames == 64);   // A refused block's facts say 0 V (the meter never keeps a stale reading)
   CHECK(f.sumVolts == 0.0);
   CHECK(f.peakVolts == 0.0);
   CHECK(block(&ring, 1, 48000.0, 64, true) == kDirectOffline);
@@ -1291,7 +1291,7 @@ TEST_CASE("M7: direct capture: a refused direct block is literal 0 V, never the 
         DirectReason::BlockTooLarge);
 }
 
-TEST_CASE("M7: direct capture: a first read the writer laps holds nothing: literal 0 V, not the trim's offset")
+TEST_CASE("direct capture: a first read the writer laps holds nothing: literal 0 V, not the trim's offset")
 {
   using rackbridge::bridge::CaptureReader;
   using rackbridge::bridge::CaptureRing;
@@ -1313,12 +1313,12 @@ TEST_CASE("M7: direct capture: a first read the writer laps holds nothing: liter
   CHECK(reader.counters.laps.load() == 1);
   CHECK(std::all_of(l.begin(), l.end(), [](double v) { return v == 0.0; }));   // not (10 x 0 + 0.5) / 10
   CHECK(last == 0.0);
-  CHECK(f.frames == 64);   // 0 V metered (gate F #8), never the offset
+  CHECK(f.frames == 64);   // 0 V metered, never the offset
   CHECK(f.sumVolts == 0.0);
   ring.end(1024);
 }
 
-TEST_CASE("M7: direct capture: a torn selection read replays what was last emitted, 0 after a refusal, 0 when offline")
+TEST_CASE("direct capture: a torn selection read replays what was last emitted, 0 after a refusal, 0 when offline")
 {
   using rackbridge::bridge::CaptureReader;
   using rackbridge::bridge::CaptureRing;
@@ -1354,9 +1354,9 @@ TEST_CASE("M7: direct capture: a torn selection read replays what was last emitt
   CHECK(std::all_of(l.begin(), l.end(), [](double v) { return v == 0.0; }));
 }
 
-TEST_CASE("M7: every zero-output block publishes meter facts; a torn read meters what it holds (gate F #8)")
+TEST_CASE("every zero-output block publishes meter facts; a torn read meters what it holds")
 {
-  // Codex's sequence: 5 V plays, then the capture is refused (lost device, revoked permission, the stall bound): the
+  // Sequence: 5 V plays, then the capture is refused (lost device, revoked permission, the stall bound): the
   // block's facts must say 0 V, so the editor's volts (sum / frames) never stays at 5 V under a "0 V" reason line.
   using rackbridge::bridge::CaptureReader;
   using rackbridge::bridge::CaptureRing;
@@ -1407,7 +1407,7 @@ TEST_CASE("M7: every zero-output block publishes meter facts; a torn read meters
   CHECK(f.sumVolts == 0.0);
 }
 
-TEST_CASE("M7: direct capture: the held reference through direct, host and back, while another instance keeps the device")
+TEST_CASE("direct capture: the held reference through direct, host and back, while another instance keeps the device")
 {
   struct FakeRing {};
   std::map<std::string, int> refs;
@@ -1446,7 +1446,7 @@ TEST_CASE("M7: direct capture: the held reference through direct, host and back,
   CHECK(mine.uid == "ES8-UID");
   CHECK(refs["ES8-UID"] == 2);
 }
-// ---- Task 19a fixes: the hub's HAL calls happen only after a real-time block asked (19a-R1) ----
+// ---- The hub's HAL calls happen only after a real-time block asked (19a-R1) ----
 namespace {
 using rackbridge::bridge::CaptureHal;
 using rackbridge::bridge::CaptureHub;
@@ -1505,7 +1505,7 @@ struct CountingHal final : CaptureHal {
 };
 }  // namespace
 
-TEST_CASE("M7: direct capture: construction, state loads, idle ticks and a render without idle open nothing (19a-R1)")
+TEST_CASE("direct capture: construction, state loads, idle ticks and a render without idle open nothing")
 {
   using std::chrono::milliseconds;
   auto* hal = new CountingHal;
@@ -1607,7 +1607,7 @@ TEST_CASE("M7: direct capture: construction, state loads, idle ticks and a rende
   CHECK(hal->starts == 2);
   hub.release(held.uid);
 }
-TEST_CASE("M7: direct capture: while Live's microphone access is being asked for, literal 0 V, never the trim's offset (19a-R2)")
+TEST_CASE("direct capture: while Live's microphone access is being asked for, literal 0 V, never the trim's offset")
 {
   using std::chrono::milliseconds;
   auto* hal = new CountingHal;
@@ -1638,7 +1638,7 @@ TEST_CASE("M7: direct capture: while Live's microphone access is being asked for
     CHECK(std::all_of(l.begin(), l.end(), [](double v) { return v == 0.0; }));
   }
   CHECK(last == 0.0);
-  CHECK(f.frames == 50 * 128);   // metered as 0 V (gate F #8)
+  CHECK(f.frames == 50 * 128);   // metered as 0 V
   CHECK(f.sumVolts == 0.0);
   CHECK(f.peakVolts == 0.0);
   const rackbridge::bridge::CaptureDeviceStatus st = hub.status("ES8-UID");
@@ -1653,7 +1653,7 @@ TEST_CASE("M7: direct capture: while Live's microphone access is being asked for
   hub.release(held.uid);
 }
 
-// ---- M7 Task 19a (design §9.3): the capture ring and the drift controller ----
+// ---- The capture ring and the drift controller ----
 namespace {
 using rackbridge::bridge::CaptureReader;
 using rackbridge::bridge::CaptureRing;
@@ -1729,7 +1729,7 @@ void playDrift(DriftDevice& dev, CaptureReader& reader, uint32_t block, uint64_t
 }
 }  // namespace
 
-TEST_CASE("M7: direct capture: the drift controller keeps the fill bounded at +-200 and +-1000 ppm")
+TEST_CASE("direct capture: the drift controller keeps the fill bounded at +-200 and +-1000 ppm")
 {
   struct Case { double ppm; uint32_t block, buffer, jitter; };
   for (const Case c : {Case{200, 256, 128, 32}, Case{-200, 256, 128, 32}, Case{1000, 256, 128, 32}, Case{-1000, 256, 128, 32},
@@ -1769,7 +1769,7 @@ TEST_CASE("M7: direct capture: the drift controller keeps the fill bounded at +-
   }
 }
 
-TEST_CASE("M7: direct capture: the ring holds the 4096/4096 worst case: the writer never reaches frames a reader copies")
+TEST_CASE("direct capture: the ring holds the 4096/4096 worst case: the writer never reaches frames a reader copies")
 {
   // 19a-R4: at H = D = 4096 the fill at a block start reaches target + band + D (+ jitter), and a copy coinciding with
   // the proc's next cycle reads as a lap unless fill + D fits the ring. The structural rule, then ten minutes at +-200
@@ -1794,7 +1794,7 @@ TEST_CASE("M7: direct capture: the ring holds the 4096/4096 worst case: the writ
   }
 }
 
-TEST_CASE("M7: direct capture: delivery jitter up to a device buffer makes no back-and-forth corrections")
+TEST_CASE("direct capture: delivery jitter up to a device buffer makes no back-and-forth corrections")
 {
   // 19a-R5: the fill a reader samples moves in steps of one device buffer and the delivery jitter spreads it further;
   // smoothed over 8M frames that spread reached the band and the controller corrected both ways (+50 ppm at 256/256
@@ -1825,7 +1825,7 @@ TEST_CASE("M7: direct capture: delivery jitter up to a device buffer makes no ba
   }
 }
 
-TEST_CASE("M7: direct capture: at most one correction per block; past that the reader resyncs, counted")
+TEST_CASE("direct capture: at most one correction per block; past that the reader resyncs, counted")
 {
   // 3000 ppm at 2048-frame blocks needs six corrections per block: the controller makes one, the fill climbs past
   // 2 x target and the reader jumps back to the target (an overrun), never silently.
@@ -1841,7 +1841,7 @@ TEST_CASE("M7: direct capture: at most one correction per block; past that the r
   CHECK(run.jumps == reader.counters.overruns.load());
 }
 
-TEST_CASE("M7: direct capture: an underrun holds the last value, primes to the target and loses no frame")
+TEST_CASE("direct capture: an underrun holds the last value, primes to the target and loses no frame")
 {
   CaptureRing ring;
   ring.open(4, 48000.0, 128);
@@ -1878,7 +1878,7 @@ TEST_CASE("M7: direct capture: an underrun holds the last value, primes to the t
   CHECK(reader.counters.overruns.load() == 0);
 }
 
-TEST_CASE("M7: direct capture: a device that stops delivering holds at most 250 ms, then plays literal 0 V; it resumes cleanly")
+TEST_CASE("direct capture: a device that stops delivering holds at most 250 ms, then plays literal 0 V; it resumes cleanly")
 {
   // 19a-R3: the proc stops being called (hog mode taken, a USB stream that stops, HAL I/O stopped) while the ring stays
   // Running. The last value holds for an underrun's usual length only: past the hold bound (250 ms of the stream's rate,
@@ -1944,9 +1944,9 @@ TEST_CASE("M7: direct capture: a device that stops delivering holds at most 250 
     CHECK(block() == 0);
 }
 
-TEST_CASE("M7: direct capture: another channel of the same ring never plays the previous channel's held sample (gate F #2)")
+TEST_CASE("direct capture: another channel of the same ring never plays the previous channel's held sample")
 {
-  // Codex's sequence: channel 1 plays, its stream stops delivering until the reader is in underrun priming (holding
+  // Sequence: channel 1 plays, its stream stops delivering until the reader is in underrun priming (holding
   // channel 1's last sample), then the recall selects channel 2 of the same ring and stream. The held sample is channel
   // 1's: it must not come out through channel 2's trim. DriftDevice's channel 2 values are >= 2^21, channel 1's < 2^20.
   CaptureRing ring;
@@ -1988,7 +1988,7 @@ TEST_CASE("M7: direct capture: another channel of the same ring never plays the 
   CHECK(l[0] >= ch2);
 }
 
-TEST_CASE("M7: direct capture: a reader that stalls is overrun and resyncs; one the writer laps mid-copy too")
+TEST_CASE("direct capture: a reader that stalls is overrun and resyncs; one the writer laps mid-copy too")
 {
   CaptureRing ring(1024);
   ring.open(4, 48000.0, 16);
@@ -2013,7 +2013,7 @@ TEST_CASE("M7: direct capture: a reader that stalls is overrun and resyncs; one 
   ring.end(1024);
 }
 
-TEST_CASE("M7: direct capture: a reader joining late starts at the target; two readers keep their own positions")
+TEST_CASE("direct capture: a reader joining late starts at the target; two readers keep their own positions")
 {
   CaptureRing ring;
   ring.open(4, 48000.0, 128);
@@ -2053,7 +2053,7 @@ TEST_CASE("M7: direct capture: a reader joining late starts at the target; two r
   CHECK(first.position() != late.position());   // each its own target behind the same writer
 }
 
-TEST_CASE("M7: direct capture: a reopened ring (a new epoch) makes every reader rejoin; a fresh one primes")
+TEST_CASE("direct capture: a reopened ring (a new epoch) makes every reader rejoin; a fresh one primes")
 {
   CaptureRing ring;
   CaptureReader reader;
@@ -2075,7 +2075,7 @@ TEST_CASE("M7: direct capture: a reopened ring (a new epoch) makes every reader 
   CHECK(out[0] == 0.f);
 }
 
-TEST_CASE("M7: direct capture: a writer thread and two reader threads: no torn block (TSan build too)")
+TEST_CASE("direct capture: a writer thread and two reader threads: no torn block (TSan build too)")
 {
   CaptureRing ring(4096);
   ring.open(4, 48000.0, 128);
@@ -2147,7 +2147,7 @@ void writeNegative(CaptureRing& ring, uint32_t frames) {
 }
 }  // namespace
 
-TEST_CASE("M7: direct capture: a reopen between any two loads of a read never plays a mixed or stale block")
+TEST_CASE("direct capture: a reopen between any two loads of a read never plays a mixed or stale block")
 {
   int callsInARead = 0;
   {
@@ -2193,7 +2193,7 @@ TEST_CASE("M7: direct capture: a reopen between any two loads of a read never pl
   }
 }
 
-TEST_CASE("M7: direct capture: a new ring at a freed ring's address is a new stream (direct, host, direct)")
+TEST_CASE("direct capture: a new ring at a freed ring's address is a new stream (direct, host, direct)")
 {
   alignas(CaptureRing) unsigned char storage[sizeof(CaptureRing)];
   for (const bool hostBlockBetween : {true, false}) {
@@ -2244,7 +2244,7 @@ Phases phases(const std::vector<float>& v) {
 }
 }  // namespace
 
-TEST_CASE("M7: direct capture: gates of at least 2 samples survive every skip and repeat; a 1-sample pulse may not")
+TEST_CASE("direct capture: gates of at least 2 samples survive every skip and repeat; a 1-sample pulse may not")
 {
   for (const double ppm : {3000.0, -3000.0}) {
     CAPTURE(ppm);
@@ -2304,7 +2304,7 @@ TEST_CASE("M7: direct capture: gates of at least 2 samples survive every skip an
   }
 }
 
-TEST_CASE("M7: direct capture: a reopen to another rate between any two steps of a direct block is literal 0 V or the old stream")
+TEST_CASE("direct capture: a reopen to another rate between any two steps of a direct block is literal 0 V or the old stream")
 {
   // directBlock admits the block against the stream its one read used: a reopen at 96 kHz landing anywhere (before the
   // read, between its loads, after its copy) never plays the new stream at 48 kHz and never plays the trim's offset.
@@ -2345,7 +2345,7 @@ TEST_CASE("M7: direct capture: a reopen to another rate between any two steps of
   }
 }
 
-TEST_CASE("M7: direct capture: one controller decision per host block: 4096-frame blocks at 0 ppm make no correction")
+TEST_CASE("direct capture: one controller decision per host block: 4096-frame blocks at 0 ppm make no correction")
 {
   CaptureRing ring;
   ring.open(4, 48000.0, 128);
@@ -2377,7 +2377,7 @@ TEST_CASE("M7: direct capture: one controller decision per host block: 4096-fram
   }
 }
 
-TEST_CASE("M7: direct capture: the render pins never let main free a ring a block still reads (ASan, TSan)")
+TEST_CASE("direct capture: the render pins never let main free a ring a block still reads (ASan, TSan)")
 {
   struct Box { std::atomic<uint64_t> value{0}; };
   std::atomic<Box*> published{new Box};
@@ -2412,7 +2412,7 @@ TEST_CASE("M7: direct capture: the render pins never let main free a ring a bloc
   CHECK(reads.load() > 0);
 }
 
-TEST_CASE("M7: direct capture: an AC-coupled input never reaches the hub (Decision 56)")
+TEST_CASE("direct capture: an AC-coupled input never reaches the hub")
 {
   Studio s = directStudio();
   StudioModule es3;   // the fixture's ES-6 needs a clock on its device (studioError): an ES-3 on the Clarett's outs 11-18
@@ -2423,7 +2423,7 @@ TEST_CASE("M7: direct capture: an AC-coupled input never reaches the hub (Decisi
   es3.outs = {11, 12, 13, 14, 15, 16, 17, 18};
   s.modules.push_back(es3);
   for (StudioModule& m : s.modules)
-    if (m.id == "es6") m.host = "es3";   // Phase H (config v4): an ES-6 records the module whose header it is on
+    if (m.id == "es6") m.host = "es3";   // (config v4): an ES-6 records the module whose header it is on
   s.devices.push_back({"dev3", "MOTU-UID", "UltraLite-mk5"});
   StudioModule g;
   g.id = "generic";
@@ -2483,7 +2483,7 @@ TEST_CASE("M7: direct capture: an AC-coupled input never reaches the hub (Decisi
   CHECK(processingSource(sourceOf(s, StudioTable(s), "generic.in1", kPresent)) == 2);
 }
 
-TEST_CASE("M7: direct capture: a recalled chunk naming an AC-coupled input on a foreign device keeps it and publishes source 2")
+TEST_CASE("direct capture: a recalled chunk naming an AC-coupled input on a foreign device keeps it and publishes source 2")
 {
   StudioConfig c = studioConfig();   // Live on the Clarett; the MOTU (generic, 5 V) on its own device
   c.studio.modules[2].inDc = false;  // its inputs AC-coupled

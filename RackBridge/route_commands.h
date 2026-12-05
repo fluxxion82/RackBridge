@@ -1,14 +1,14 @@
 #pragma once
 
-// M4's plug-in side, its pure parts (design §3, §4, §7, §8): the route commands' payloads and their rules against the
+// The plug-in side, its pure parts: the route commands' payloads and their rules against the
 // instance state, the route bank main publishes (built from the settings the render thread holds), the inputs'
 // enable decision (the microphone included), the process-wide list of which instances read which input, the clip
-// lights' hold, and the input trim run's refusals and stored record. M5 (its design §4, §5, §7, §8): the generator
+// lights' hold, and the input trim run's refusals and stored record. The generator
 // sources and the Voice aux destination in the route commands, setModulator, and the generators, gates and Aux ports
 // in the bank. RackBridge.mm (main thread; the readers list
 // from any instance's main) calls them from HandleCommand, OnIdle, PushRoutes and BuildSnapshot;
 // tests/route_commands_test.cpp tests them with plain clang++ (tests/run_route_commands.sh, part of check.sh --plugin):
-// the commands arrive through OnMessage, which no automated host reaches (M2 errata, Task 16).
+// the commands arrive through OnMessage, which no automated host reaches (errata).
 // Header-only; no iPlug2, Foundation or AVFoundation; from the bridge only the header-only RoleSettings.
 
 #include <algorithm>
@@ -40,7 +40,7 @@ namespace rackbridge::plugin::routes {
 
 // ---- texts and codes -----------------------------------------------------------------------------------------
 
-inline constexpr const char* kMicNotice = "Inputs need microphone access";   // design §9: denied; Retry asks again
+inline constexpr const char* kMicNotice = "Inputs need microphone access";   // Denied; Retry asks again
 
 // trim.error codes the plug-in adds to the trimmer's own (trimRefusalName: clipping, unstable, noSignal, checkFailed,
 // inputLost, sinkFailed, cancelled). The editor maps each to its text.
@@ -53,9 +53,9 @@ inline constexpr const char* kSaveFailed = "saveFailed";         // Bridge::save
 // optional (only what changes).
 struct RouteFields
 {
-  std::optional<int> source;          // a RouteSource 1..8: ES-8 input 1..4, LFO 1..2 (5, 6), Env 1..2 (7, 8); M7: or a name
-  std::string input;                  // M7: the input port a string `source` names ("" for a wire number: 1..4 are es8.in1..4)
-  std::optional<RouteDest> dest;      // "pitch", "fine", "aux" (M5), "cvLevel", "mixer"
+  std::optional<int> source;          // a RouteSource 1..8: ES-8 input 1..4, LFO 1..2 (5, 6), Env 1..2 (7, 8); or a name
+  std::string input;                  // The input port a string `source` names ("" for a wire number: 1..4 are es8.in1..4)
+  std::optional<RouteDest> dest;      // "pitch", "fine", "aux", "cvLevel", "mixer"
   std::optional<int> index;           // voice 0..4 (0 = all), CV slot 1..8, ES-8 out 1..8
   std::optional<PitchMode> mode;      // "calibrated", "raw"
   std::optional<bool> quantize, on;
@@ -70,14 +70,14 @@ inline bool readFields(const nlohmann::json& j, const char* cmd, RouteFields& f,
   const std::string p = std::string(cmd) + ": ";
   if (j.contains("source"))
   {
-    // M7: the editor's wire numbers keep their v0.1 meaning (1..4: ES-8 in 1..4, the migrated module's inputs); a
+    // The editor's wire numbers keep their v0.1 meaning (1..4: ES-8 in 1..4, the migrated module's inputs); a
     // string names a generator ("lfo1") or any input port ("es9.in11"), resolved when the bank is built.
     if (j["source"].is_string())
     {
       const std::string name = j["source"].get<std::string>();
       if (const int g = routeSourceFromName(name); g > kEs8Inputs)
         f.source = g;
-      else if ((isInputPortName(name) && !PortName::from(name).empty()) || g != 0)   // review fix (Opus Tasks 4-5 #1):
+      else if ((isInputPortName(name) && !PortName::from(name).empty()) || g != 0)   // Fix:
       {                                                                              // a name too long to keep names no port
         f.source = int(RouteSource::In1);
         f.input = name;
@@ -193,7 +193,7 @@ inline std::optional<uint16_t> parseRemoveRoute(const nlohmann::json& j, std::st
 }
 
 namespace detail {
-// M7 Task 17a: a string naming an output (input) port that a PortName can hold.
+// A string naming an output (input) port that a PortName can hold.
 inline std::optional<std::string> outputPortName(const nlohmann::json& v)
 {
   if (!v.is_string() || !isOutputPortName(v.get<std::string>()) || PortName::from(v.get<std::string>()).empty())
@@ -213,10 +213,10 @@ struct MixerOutputArgs
 {
   int slot{1};        // 1..8
   std::string port;   // the slot's port; "" empties it
-  bool numeric{false};   // v0.1's {out, on} form (T17a-3: mixerOutputRefusal)
+  bool numeric{false};   // v0.1's {out, on} form (mixerOutputRefusal)
 };
 
-// setMixerOutput {slot: 1-8, port: name or null} (M7 Task 17a, Decision 38); v0.1's {out: 1-8, on: boolean} is still
+// setMixerOutput {slot: 1-8, port: name or null}; v0.1's {out: 1-8, on: boolean} is still
 // accepted: slot n, es8.out<n> on, empty off.
 inline std::optional<MixerOutputArgs> parseMixerOutput(const nlohmann::json& j, std::string& error)
 {
@@ -247,7 +247,7 @@ struct TestLevelArgs
   std::optional<double> volts;   // nullopt: disarm; finite, not yet clamped (testLevelVolts)
 };
 
-// testLevel {port: name, volts: number or null} (M7 Task 17a, Decision 38); {out: 1-8} is es8.out<n>.
+// testLevel {port: name, volts: number or null}; {out: 1-8} is es8.out<n>.
 inline std::optional<TestLevelArgs> parseTestLevel(const nlohmann::json& j, std::string& error)
 {
   TestLevelArgs a;
@@ -289,7 +289,7 @@ inline std::optional<TestLevelArgs> parseTestLevel(const nlohmann::json& j, std:
   return a;
 }
 
-// Decision 56 (Task 17a): a test level clamps to +-min(10, the port's volts at full scale); a port without volts (a Cv12
+// A test level clamps to +-min(10, the port's volts at full scale); a port without volts (a Cv12
 // or gate port: 0) keeps the nominal +-10 V. The level sent stays nominal (volts x kFsPerVolt: the port's gain makes it
 // volts at the jack).
 inline double testLevelVolts(double volts, double portVoltsFs)
@@ -298,7 +298,7 @@ inline double testLevelVolts(double volts, double portVoltsFs)
   return std::clamp(volts, -top, top);
 }
 
-// T17a-1: testLevel's arming on the instance's resolver: a port of this instance's device that carries a level (never a
+// testLevel's arming on the instance's resolver: a port of this instance's device that carries a level (never a
 // gate: the renderer drops a SetCv on one, and the page would show it armed), clamped by testLevelVolts to its volts at
 // full scale, an ESX-8CV output (Cv12) to its range (cv12RangeVolts: +-5.33 V calibrated, +-9.3 V wide). `studio` is the
 // one the resolver's table was built from (its modules by index).
@@ -327,10 +327,10 @@ struct OutputTrimArgs
   double scale{1.0}, offset{0.0};   // finite; setStudioOutputTrim clamps them
 };
 
-// setOutputTrim {port: name, scale, offset} (M7 Task 17a, Decision 38; Task 18: the numeric {out: 1-8} form went).
+// setOutputTrim {port: name, scale, offset}.
 inline std::optional<OutputTrimArgs> parseSetOutputTrim(const nlohmann::json& j, std::string& error)
 {
-  // M7 Task 18: v0.1's numeric form ({out: n}) went with setDevice and setEs5 (Decision 39): the port by name only.
+  // v0.1's numeric form ({out: n}) went with setDevice and setEs5: the port by name only.
   OutputTrimArgs a;
   const std::optional<std::string> port = j.contains("port") ? detail::outputPortName(j["port"]) : std::nullopt;
   if (!port)
@@ -367,11 +367,11 @@ inline std::optional<bool> parseSetInputs(const nlohmann::json& j, std::string& 
 
 struct TrimArgs
 {
-  std::string inputPort;       // the input port to trim (M7 Task 17a: by name)
+  std::string inputPort;       // the input port to trim (by name)
   std::string referencePort;   // the trimmed output patched into it
 };
 
-// startInputTrim {inputPort: name, referencePort: name} (M7 Task 17a, Decision 38). v0.1's {input: 1-4, reference: 1-8}
+// startInputTrim {inputPort: name, referencePort: name}. v0.1's {input: 1-4, reference: 1-8}
 // is still accepted: the instance's device's input n (`ports`; es8.in<n> on the migrated studio, and when the device has
 // no input n) and es8.out<n>.
 inline std::optional<TrimArgs> parseStartTrim(const nlohmann::json& j, std::string& error, const StudioPortResolver& ports)
@@ -404,7 +404,7 @@ inline std::optional<TrimArgs> parseStartTrim(const nlohmann::json& j, std::stri
 
 // ---- the routes against the instance state (main, under mStateMutex) -----------------------------------------
 
-// The id a new route gets: one past the largest id of any role's routes and of `reserved` (M6: the routes still fading
+// The id a new route gets: one past the largest id of any role's routes and of `reserved` (the routes still fading
 // out, FadingRoutes::ids, whose ids must not come back while the renderer fades them), or, when that is 65535, the
 // smallest unused.
 inline uint16_t nextRouteId(const InstanceState& s, const std::vector<uint16_t>& reserved = {})
@@ -428,7 +428,7 @@ inline void apply(Route& r, const RouteFields& f)
 {
   if (f.source)
   {
-    // M7: an input route keeps its input's name (the wire's ES-8 in n is es8.in<n>); a generator route names none.
+    // An input route keeps its input's name (the wire's ES-8 in n is es8.in<n>); a generator route names none.
     const bool input = isInputSource(uint8_t(*f.source));
     r.source = input ? uint8_t(RouteSource::In1) : uint8_t(*f.source);
     r.input = !input ? PortName{} : PortName::from(f.input.empty() ? "es8.in" + std::to_string(*f.source) : f.input);
@@ -451,7 +451,7 @@ inline std::string routeNoun(RouteDest d)
 }
 
 // "" when `r` (normalised in place) may stand in the role's list in place of the route with id `replacing` (0: a new
-// route; `previousSource` is that route's source before the edit), else why not. M5: a Voice's destinations are all
+// route; `previousSource` is that route's source before the edit), else why not. A Voice's destinations are all
 // per voice (pitch, fine, aux), so a Gate envelope's per-voice copies always have a voice to give (part 1 decision 12);
 // outside a Voice a Gate envelope reads 0 V, and only a hand-edited state can hold one (setModulator refuses it), so a
 // new route reading it, or an edit that moves a route onto it, is refused. A route already reading it stays (it reads
@@ -470,7 +470,7 @@ inline std::string admit(const InstanceState& s, Route& r, uint16_t replacing, i
   const std::vector<Route>& list = roleRoutes(s);
   if (r.dest == RouteDest::Mixer)
   {
-    if (s.mixer.outputPorts[size_t(r.index - 1)].empty())   // M7: index is the slot (the editor's ES-8 out n is slot n)
+    if (s.mixer.outputPorts[size_t(r.index - 1)].empty())   // Index is the slot (the editor's ES-8 out n is slot n)
       return "ES-8 out " + std::to_string(r.index) + " is not one of the Mixer's outputs";
     const auto n = std::count_if(list.begin(), list.end(),
                                  [&](const Route& o) { return o.id != replacing && o.index == r.index; });
@@ -489,12 +489,12 @@ inline std::string admit(const InstanceState& s, Route& r, uint16_t replacing, i
 }  // namespace detail
 
 // addRoute on the active role's list. "" and `id` set on success; else the refusal (the caller prefixes
-// "addRoute: "), and nothing changed. `reserved`: ids not to hand out (M6: FadingRoutes::ids).
+// "addRoute: "), and nothing changed. `reserved`: ids not to hand out (FadingRoutes::ids).
 inline std::string addRoute(InstanceState& s, const RouteFields& f, uint16_t& id, const std::vector<uint16_t>& reserved = {})
 {
-  Route r;   // the defaults: offset 0, no slew, Calibrated, not quantized (M6: off and at amount 0, below)
-  r.on = false;   // M6 (owner decision 5): born off: it reads no input and moves nothing until the editor switches it on
-  r.amount = 0.f;   // M6 (fable round 1 #6): and at depth 0, so switching it on moves nothing until the depth is raised
+  Route r;   // the defaults: offset 0, no slew, Calibrated, not quantized (off and at amount 0, below)
+  r.on = false;   // Born off: it reads no input and moves nothing until the editor switches it on
+  r.amount = 0.f;   // And at depth 0, so switching it on moves nothing until the depth is raised
   detail::apply(r, f);
   r.id = nextRouteId(s, reserved);
   if (std::string why = detail::admit(s, r, 0); !why.empty())
@@ -534,14 +534,14 @@ inline std::string removeRoute(InstanceState& s, uint16_t id)
   return {};
 }
 
-// M6 (owner decision 5, review B4): a removed route fades out before it leaves the rack. removeRoute takes it out of the
+// A removed route fades out before it leaves the rack. removeRoute takes it out of the
 // state at once (the snapshot, the saved state and the eight-route count never see it again); PushRoutes keeps it in
 // the bank, switched off, so the renderer fades it over 10 ms on the same route key (id, source, destination, index,
-// mode), and drops it once the io thread has rendered the first bank that carried it for a whole fade (Codex gate 2 #2:
+// mode), and drops it once the io thread has rendered the first bank that carried it for a whole fade (#2:
 // counted in rendered frames by the io core, Bridge::routeFadeSettled, never in wall-clock time from the push, so a late
-// io thread or a bank following at once cannot cut it). Codex plan round 1 #7: its id is not handed
+// io thread or a bank following at once cannot cut it). Its id is not handed
 // out again meanwhile (addRoute's `reserved`), and it keeps its place in the bank when the role's count is full again:
-// a route the last bank did not carry on the same key (a new one, born off, an undone removal, or, Codex plan round 2
+// a route the last bank did not carry on the same key (a new one, born off, an undone removal, or, 
 // #3, one moved onto another output or source) waits for the fade instead. A state load or a role change drops them
 // (clear). Main only.
 struct FadingRoutes
@@ -554,7 +554,7 @@ struct FadingRoutes
   }
   // A route removed from the state (removeRoute, a restore): it fades only when the last pushed bank (`published`:
   // bankRoutes) carried it; one no bank carried (deferred, or added and removed between banks) has nothing to fade and
-  // would only take an audible route's place (Codex plan round 3 #2). Matched by id (review 6-12 #2): what fades is the
+  // would only take an audible route's place. Matched by id: what fades is the
   // version that bank carried, which the renderer plays, so a route edited (another key) and removed before the next
   // bank still fades rather than stepping out.
   void retire(const Route& r, const std::vector<Route>& published)
@@ -563,7 +563,7 @@ struct FadingRoutes
     if (it != published.end())
       add(*it);
   }
-  // M7: an input route's source is its input's name (the state keeps "an input" and the name; a bank the resolved index).
+  // An input route's source is its input's name (the state keeps "an input" and the name; a bank the resolved index).
   static bool sameKey(const Route& a, const Route& b)
   {
     const bool sameSource = isInputSource(a.source) && isInputSource(b.source) ? routeInputName(a) == routeInputName(b)
@@ -573,7 +573,7 @@ struct FadingRoutes
   // The routes the next bank carries, within the role's count (Voice, CV: eight in all; Mixer: four per output): the
   // state's routes the last bank carried on the same route key (`published`: its routes, bankRoutes; the renderer's key
   // is id, source, destination, index and mode), then the fading routes, then the state's other routes, each only while
-  // there is room (Codex plan round 3 #2: the selection itself keeps the count, so the bank's normalisation never drops
+  // there is room (the selection itself keeps the count, so the bank's normalisation never drops
   // a route), in the state's order; one there is no room for waits for the next bank (`expire` asks for it once a fade
   // is done). The fading routes go last in the list.
   std::vector<Route> withFading(const std::vector<Route>& routes, Role role, const std::vector<Route>& published = {}) const
@@ -652,17 +652,17 @@ private:
   std::vector<Entry> entries;
 };
 
-// M6 (owner decision 9, review C1): the saved instance state as SerializeState writes it (the label-follows flag rides
+// The saved instance state as SerializeState writes it (the label-follows flag rides
 // in it). The plug-in compares it before and after each editor command and tells the host the state changed
 // (RackBridge::MarkStateDirty) when it moved, so the host asks to save a set changed only in the editor. Every path that
-// edits the state counts, whatever the command (Codex plan round 1 #5: saveCalibration's "Save and use" assigns the
+// edits the state counts, whatever the command (saveCalibration's "Save and use" assigns the
 // voice's table with no setTable); a refused or unchanged edit does not, nor the studio config (device, trims, ES-5,
 // inputs), the calibration library, test levels and the Trigger button, which are not the set's state.
 inline std::string savedState(const InstanceState& s, bool labelFollowsTrack)
 {
   return toJson(s) + (labelFollowsTrack ? "\nlabelFollowsTrack" : "");
 }
-// Codex plan round 2 #6: the saved state with the state-load count, read in one mStateMutex scope.
+// The saved state with the state-load count, read in one mStateMutex scope.
 struct SavedStamp
 {
   std::string state;
@@ -676,7 +676,7 @@ inline bool commandMovedState(const SavedStamp& before, const SavedStamp& after,
   return after.state != (after.recalls == before.recalls ? before.state : lastLoad);
 }
 
-// M6 (owner decision 8): the Trigger button of an envelope. {index: 1-2, on: bool}.
+// The Trigger button of an envelope. {index: 1-2, on: bool}.
 struct TriggerArgs
 {
   int index{1};
@@ -697,7 +697,7 @@ inline std::optional<TriggerArgs> parseTriggerEnvelope(const nlohmann::json& j, 
   }
   return TriggerArgs{*index, j["on"].get<bool>()};
 }
-// Codex plan round 1 #4: the Trigger buttons main holds (bit n: envelope n+1) and the state-load count they were pressed
+// The Trigger buttons main holds (bit n: envelope n+1) and the state-load count they were pressed
 // under (RackBridge mRoutesRecalls, read in the press's mStateMutex scope). A state load lets them go: the recall's bank
 // releases them in the renderer (resetState), and a press still owed to the control ring (a refused push OnIdle
 // retries) must not hold the loaded state's envelopes after that bank. A release is always taken. Main only.
@@ -742,7 +742,7 @@ inline std::string triggerEnvelope(const InstanceState& s, const TriggerArgs& a,
 
 // setMixerOutput, whatever the active role (the state keeps every role's settings): a port puts it in Mixer slot `slot`
 // (1..8; the next ports pass claims it as "mix<slot>"), another port replaces it (the slot's routes stay: they name the
-// slot), "" empties the slot and removes the routes onto it. Returns how many routes it removed. M7 Task 17a: any port.
+// slot), "" empties the slot and removes the routes onto it. Returns how many routes it removed. Any port.
 inline int setMixerSlot(InstanceState& s, int slot, const std::string& port)
 {
   s.mixer.outputPorts[size_t(slot - 1)] = port;
@@ -754,7 +754,7 @@ inline int setMixerSlot(InstanceState& s, int slot, const std::string& port)
                        s.mixer.routes.end());
   return int(before - s.mixer.routes.size());
 }
-// T17a-3: v0.1's numeric form means ES-8 out n in slot n: it acts only while slot n is empty or holds es8.out<n> (in a
+// v0.1's numeric form means ES-8 out n in slot n: it acts only while slot n is empty or holds es8.out<n> (in a
 // state edited by name slot n may hold another port, whose routes "off" would drop). "" when setMixerSlot may go ahead.
 inline std::string mixerOutputRefusal(const InstanceState& s, const MixerOutputArgs& a)
 {
@@ -765,21 +765,21 @@ inline std::string mixerOutputRefusal(const InstanceState& s, const MixerOutputA
     return {};
   return "setMixerOutput: slot " + std::to_string(a.slot) + " holds " + held;
 }
-// v0.1's form (the tests, Decision 38's numeric wire): ES-8 out n in slot n, on or off.
+// v0.1's form (the tests, the numeric wire): ES-8 out n in slot n, on or off.
 inline int setMixerOutput(InstanceState& s, int out, bool on)
 {
   return setMixerSlot(s, out, on ? detail::es8Out(out) : std::string());
 }
 
-// The inputs the active role's routes that are on read: bit i = device-local input i. Design §4: the first one asks for
-// the inputs; the readers list shows it. M5 (design §5): a route that reads an Input envelope reads that envelope's input
-// (config.h inputsReadBy), so it turns the inputs on through the same latch and permission flow. M7: resolved by `ports`.
+// The inputs the active role's routes that are on read: bit i = device-local input i. The first one asks for
+// the inputs; the readers list shows it. A route that reads an Input envelope reads that envelope's input
+// (config.h inputsReadBy), so it turns the inputs on through the same latch and permission flow. Resolved by `ports`.
 inline uint32_t inputsRead(const InstanceState& s, const PortResolver& ports)
 {
   return inputsReadBy(roleRoutes(s), roleMod(s), ports);
 }
 
-// ---- the modulators (M5 design §4, §5, §8; main, under mStateMutex) ------------------------------------------
+// ---- the modulators (main, under mStateMutex) ------------------------------------------
 
 // setModulator's LFO fields, each optional (only what changes); the numbers already clamped to their ranges (in double:
 // a finite 1e300 lands on the bound, never on the float's inf and from there on the default).
@@ -801,8 +801,8 @@ struct EnvFields
   std::optional<double> attackMs, decayMs, releaseMs;   // kEnvMinMs..kEnvMaxMs
   std::optional<double> sustain;                         // percent 0..100
   std::optional<double> curve;                           // -1..+1
-  std::optional<int> input;                              // ES-8 in 1..4 (Decision 38's numeric form: es8.in<n>)
-  std::optional<std::string> inputPort;                  // M7 Task 17a: any input port by name
+  std::optional<int> input;                              // ES-8 in 1..4 (the numeric form: es8.in<n>)
+  std::optional<std::string> inputPort;                  // Any input port by name
   std::optional<double> thresholdV;                      // +-kEnvMaxThresholdV
   std::optional<DivisionBase> division;
   std::optional<DivisionKind> divisionKind;
@@ -960,9 +960,9 @@ inline std::optional<ModulatorArgs> parseSetModulator(const nlohmann::json& j, s
   return ok ? std::optional<ModulatorArgs>(a) : std::nullopt;
 }
 
-// setModulator on the active role's generators (design §8: an edit never resets a phase or a stage; the bank that
+// setModulator on the active role's generators (an edit never resets a phase or a stage; the bank that
 // carries it keeps the generator's state). "" on success, else the refusal (the caller prefixes "setModulator: "), and
-// nothing changed. Design §5: the Gate trigger is offered in a Voice only.
+// nothing changed. The Gate trigger is offered in a Voice only.
 inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
 {
   ModSettings* m = mutableRoleMod(s);
@@ -999,9 +999,9 @@ inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
     if (f.input)
     {
       e.input = uint8_t(*f.input);
-      e.inputPort = PortName::from("es8.in" + std::to_string(*f.input));   // M7: the wire's ES-8 in n, by name
+      e.inputPort = PortName::from("es8.in" + std::to_string(*f.input));   // The wire's ES-8 in n, by name
     }
-    if (f.inputPort)   // M7 Task 17a: by name; `input` is the ES-8 number for es8.in1..4, else 0 (the bank resolves the name)
+    if (f.inputPort)   // By name; `input` is the ES-8 number for es8.in1..4, else 0 (the bank resolves the name)
     {
       std::string module, word;
       int jack = 0;
@@ -1018,9 +1018,9 @@ inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
   return {};
 }
 
-// Review fix batch B (Codex #3): the stored trim of the instances' device's input `index` (0-based, device-local, the
-// meters' order): by the port that input carries in the table, as Bridge::applyInputTrimsLocked applies it (design §9.1:
-// trims by input port name). nullptr: no device, no such input, no trim. On the migrated studio input i is es8.in<i+1>.
+// The stored trim of the instances' device's input `index` (0-based, device-local, the
+// meters' order): by the port that input carries in the table, as Bridge::applyInputTrimsLocked applies it:
+// trims by input port name. nullptr: no device, no such input, no trim. On the migrated studio input i is es8.in<i+1>.
 inline const InputTrim* deviceInputTrim(const StudioConfig& c, const std::string& deviceUid, const StudioPortResolver& ports, int index)
 {
   if (deviceUid.empty() || index < 0)
@@ -1032,7 +1032,7 @@ inline const InputTrim* deviceInputTrim(const StudioConfig& c, const std::string
   return in ? findInputTrim(c, deviceUid, in->name) : nullptr;
 }
 
-// Phase D fixes (T15-3, Task 15's review): the trim the device input `index` is read with: its stored trim only while it
+// Fixes: the trim the device input `index` is read with: its stored trim only while it
 // fits the port's volts (inputTrimFits; the io core's appliedInputTrim, Bridge::applyInputTrimsLocked), else nullptr (the
 // input reads untrimmed with its own volts). The snapshot shows this one, so the Device page never shows a trim that is
 // not applied (generic ports only: an ES-8's stored trims always fit).
@@ -1048,16 +1048,16 @@ inline const InputTrim* appliedDeviceInputTrim(const StudioConfig& c, const std:
 // ---- the route bank (main, PushRoutes) ------------------------------------------------------------------------
 
 // The bank for the settings the render thread holds (`settings`: the RoleSettings last pushed, of the lease in force:
-// its ports, tables and the calibrating voice), the active role's routes and generators (M5: `mod`, read with the
-// routes) and the Mixer's claimed outputs (M7: per slot, the port the instance holds as "mix<slot>", -1 none).
+// its ports, tables and the calibrating voice), the active role's routes and generators (`mod`, read with the
+// routes) and the Mixer's claimed outputs (per slot, the port the instance holds as "mix<slot>", -1 none).
 // normaliseBank() last; `dropped` is its count (a Mixer route on a slot whose claim failed, a route past a count). A
-// route of a voice or slot with no port stays in the bank and adds nothing. M5: each active voice's gate port (a port
+// route of a voice or slot with no port stays in the bank and adds nothing. Each active voice's gate port (a port
 // ordinal: the renderer reads that port's gate for the voice's envelopes) and Aux port (an ES-8 out index), both as held.
-// M7 (design §6.3, §9.1): every input name resolves through `ports` to its device-local index (the route's source, the
+// Every input name resolves through `ports` to its device-local index (the route's source, the
 // envelope's input); a route whose input does not resolve stays in the state and is left out of the bank (inactive,
-// not counted in `dropped`), an envelope's unresolved input reads low (input 0). Review fix (Opus Tasks 4-5 #4): a
-// Mixer slot whose output name does not resolve (kUnresolvedMixerSlot in `mixerClaims`: kept, not claimed, shown red,
-// Decision 13) is unresolved too: its routes are left out and not counted in `dropped`; only a slot whose claim failed
+// not counted in `dropped`), an envelope's unresolved input reads low (input 0). A
+// Mixer slot whose output name does not resolve (kUnresolvedMixerSlot in `mixerClaims`: kept, not claimed, shown red)
+// Is unresolved too: its routes are left out and not counted in `dropped`; only a slot whose claim failed
 // on a port that resolves (held by another instance) drops them.
 inline constexpr int16_t kUnresolvedMixerSlot = -2;
 inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vector<Route>& routes, const ModSettings& mod,
@@ -1074,7 +1074,7 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
     const int i = ports.input(envInputName(e));
     e.input = uint8_t(i >= 0 && i < kRouteInputs ? i + 1 : 0);
   }
-  // M7: a level port's ordinal (a gate never carries a pitch, a CV or an Aux level), -1 none.
+  // A level port's ordinal (a gate never carries a pitch, a CV or an Aux level), -1 none.
   const auto levelPort = [&ports](const std::optional<PortId>& p) {
     return p && ports.carriesLevels(*p) ? int16_t(portOrdinal(*p)) : int16_t(-1);
   };
@@ -1132,7 +1132,7 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
 }
 
 // Two banks the renderer would treat alike: every field but resetState (a recall's flag rides the next publication
-// whatever it holds). Field by field: the struct has padding. M5: the voices' gate and Aux ports and the generators
+// whatever it holds). Field by field: the struct has padding. The voices' gate and Aux ports and the generators
 // (sameModSettings), so a setModulator edit republishes the bank.
 inline bool sameBank(const RouteBank& a, const RouteBank& b)
 {
@@ -1159,7 +1159,7 @@ inline bool sameBank(const RouteBank& a, const RouteBank& b)
   return true;
 }
 
-// M6 (Codex gate 2 #1, review 6-12 #1): PushRoutes' compare. True: publish `bank` (it differs from the bank last
+// PushRoutes' compare. True: publish `bank` (it differs from the bank last
 // published, `published`, nullptr for none, or serves a recall), then FadingRoutes::published(its sequence) on Pushed.
 // False: it is the published bank (sequence `publishedSeq`), fading routes included, as when the removed route was
 // already off and last in the list; the routes retired since then wait on that bank, or they would never expire.
@@ -1171,7 +1171,7 @@ inline bool bankOwed(FadingRoutes& fading, const RouteBank& bank, const RouteBan
   return false;
 }
 
-// M6: a bank's routes (FadingRoutes::withFading's `published`: what the last pushed bank carried, on which keys).
+// A bank's routes (FadingRoutes::withFading's `published`: what the last pushed bank carried, on which keys).
 inline std::vector<Route> bankRoutes(const RouteBank& bank)
 {
   std::vector<Route> v;
@@ -1193,13 +1193,13 @@ inline std::vector<uint16_t> clippedIds(const RouteBank& bank, uint32_t bits)
 // ---- a bank's recall (PushRoutes) ----------------------------------------------------------------------------
 
 // What PushRoutes builds a bank from: the routes, the wants they are validated with and the state-load count, read in
-// ONE mStateMutex scope (Codex round 1 #5). A state load replaces the state and counts itself under that mutex, so the
+// ONE mStateMutex scope. A state load replaces the state and counts itself under that mutex, so the
 // count read here is exactly the load these routes came from: the bank built from them serves that count and no other
 // (a load counted after the scope stays owed, and its own routes go out with resetState in the next bank).
 struct RouteCapture
 {
   std::vector<Route> routes;
-  ModSettings mod;   // M5: the role's generators, from the same state as the routes
+  ModSettings mod;   // The role's generators, from the same state as the routes
   uint32_t recalls{0};
 };
 template <class Mutex, class Read>
@@ -1211,7 +1211,7 @@ inline RouteCapture captureRoutes(Mutex& stateMutex, const std::atomic<uint32_t>
   read(c);   // the routes and the wants, from the state the count belongs to
   return c;
 }
-// M6 (Codex plan round 1 #2): what BuildSnapshot reads of the instance state (`read`) and the state-load count (the
+// What BuildSnapshot reads of the instance state (`read`) and the state-load count (the
 // snapshot's "stateLoads": the editor ends its undo history and its drafts at a change), in ONE mStateMutex scope, as
 // captureRoutes: the count returned is exactly the load the state `read` saw came from.
 template <class Mutex, class Read>
@@ -1221,7 +1221,7 @@ inline uint32_t readWithRecalls(Mutex& stateMutex, const std::atomic<uint32_t>& 
   read();
   return recalls.load(std::memory_order_acquire);
 }
-// M6 (Codex plan round 2 #1): an editor edit made against a state the instance no longer has (a state load whose
+// An editor edit made against a state the instance no longer has (a state load whose
 // snapshot had not reached the editor when it sent the edit, or an undo sent then) is refused, so it never edits the
 // loaded state: the payload's "expectRole" and "expectStateLoads" (EditStamp; a command without them is not checked)
 // against the role and the load count, read under mStateMutex in the scope that then edits. "" when it may go.
@@ -1238,14 +1238,14 @@ inline std::string staleEdit(const nlohmann::json& j, Role role, uint32_t recall
     return kStaleEdit;
   return {};
 }
-// M6 (fable round 1 #3, round 3): the editor's undo and redo restore the active role's modulation state as a whole: the
+// The editor's undo and redo restore the active role's modulation state as a whole: the
 // four generators (each as setModulator takes it, every field) and the routes (each with its id and every field), as the
 // editor's history captured them from a snapshot.
 struct RestoreArgs
 {
   std::vector<ModulatorArgs> generators;
   std::vector<std::pair<uint16_t, RouteFields>> routes;
-  uint32_t serial{0};   // Codex plan round 3 #1: the editor's correlation id, which the snapshot gives back (restoreSerial)
+  uint32_t serial{0};   // The editor's correlation id, which the snapshot gives back (restoreSerial)
 };
 // restoreModulation {serial?, generators: [{kind, index, fields} ...], routes: [{id, source, dest, index, fields} ...]}.
 inline std::optional<RestoreArgs> parseRestoreModulation(const nlohmann::json& j, std::string& error)
@@ -1307,7 +1307,7 @@ inline std::optional<RestoreArgs> parseRestoreModulation(const nlohmann::json& j
 // or a replaced route's id). A route admit() refuses (its Mixer output released, the count full) is left out and named
 // in `note`; the rest still apply. `removed`: the state's routes whose ids are no longer in the list (the caller retires
 // them: only one a bank carried fades). "" on success (`note` may still name routes left out), else the refusal, and
-// nothing changed. Codex plan round 3 #5: what the state already holds, as the loader allows it, is kept: a Gate envelope
+// nothing changed. What the state already holds, as the loader allows it, is kept: a Gate envelope
 // outside a Voice that is Gate now stays (its trigger is not reapplied), and a route the state has under the same id and
 // source passes as an edit of it (admit's `replacing`); a Gate or a route reading one that the restore brings in is still
 // refused.
@@ -1374,7 +1374,7 @@ struct InputsFacts
   bool noDevice{false};           // RACKBRIDGE_NO_DEVICE: auval and the smoke test never reach AVCaptureDevice
   bool hardwareRequested{false};  // this instance rendered in real time (OnIdle asked for the hardware): never at load
   bool allowed{true};             // StudioConfig::inputsAllowed, the Device page's switch
-  uint32_t wanted{0};             // inputsRead(): the routes that are on read these inputs (M7: device-local)
+  uint32_t wanted{0};             // inputsRead(): the routes that are on read these inputs (device-local)
   bool latchOn{false};            // BridgeStatus::inputsEnabled
   bool asking{false};             // this instance's requestAccessForMediaType: is pending
   bool denied{false};             // the permission was refused; until Retry
@@ -1382,7 +1382,7 @@ struct InputsFacts
 };
 
 // Enable: Bridge::setInputsEnabled(true) (authorised); Ask: requestAccessForMediaType:, Enable on the answer, Deny on a
-// refusal; Deny: the notice and Retry (design §9). None while nothing is owed. The microphone status is read only
+// refusal; Deny: the notice and Retry. None while nothing is owed. The microphone status is read only
 // when everything else asks for the inputs, so an instance without routes never touches AVCaptureDevice.
 inline InputsStep inputsStep(const InputsFacts& f)
 {
@@ -1403,7 +1403,7 @@ inline bool inputsNeedMic(const InputsFacts& f)
   return !(f.noDevice || !f.hardwareRequested || !f.allowed || f.wanted == 0 || f.latchOn || f.asking || f.denied);
 }
 
-// requestInputs (Retry, Turn on; Codex round 1 #8): requested is not active. With the latch on, the device running
+// requestInputs (Retry, Turn on): requested is not active. With the latch on, the device running
 // and no input read (a failed plan or stream-usage write started the client output-only: status().inputError), the
 // press restarts once (Bridge::retryInputs); otherwise it asks for the inputs as before (ServiceInputs). Nothing
 // retries by itself: one press, at most one restart.
@@ -1413,13 +1413,13 @@ inline InputsRequest inputsRequest(bool latchOn, bool running, bool inputsOn)
   return latchOn && running && !inputsOn ? InputsRequest::Restart : InputsRequest::Ask;
 }
 
-// ---- which instances read which input (design §8: the Inputs section's readers) -------------------------------
+// ---- which instances read which input -------------------------------
 
 // Process-wide (one per plug-in image, like the bridge): every instance's main thread sets its own entry (its label and
 // the inputs its routes read) and erases it in its destructor, which the AUv2 may run off main (the host's disposal
 // thread); any instance lists them. A small mutex, never taken on the render or io thread, so any of those may block on
 // it briefly.
-// Gate F #9: kept by input port name (every device-local input, es9.in11 as much as es8.in1), so an instance on any
+// Kept by input port name (every device-local input, es9.in11 as much as es8.in1), so an instance on any
 // device lists its readers by the port the snapshot names.
 class InputReaders
 {
@@ -1468,7 +1468,7 @@ inline InputReaders& sharedInputReaders()
   return *readers;
 }
 
-// ---- clip lights (design §8, decision 13) ---------------------------------------------------------------------
+// ---- clip lights (decision 13) ---------------------------------------------------------------------
 
 // The io core publishes clip counts (inputs, outputs) that restart at every device start; a light is on while a count
 // moved within the last kHoldSeconds. Route clips arrive as ids (clippedIds). Main thread, one per instance.
@@ -1476,7 +1476,7 @@ struct ClipHold
 {
   static constexpr double kHoldSeconds = 1.0;
   uint32_t generation{0};
-  // M7 (schema 7): per device-local input and per output ordinal (InputsSnapshot's own indices), so the snapshot names
+  // Schema 7: per device-local input and per output ordinal (InputsSnapshot's own indices), so the snapshot names
   // every input and level output of the instance's device.
   std::array<uint32_t, kMaxDeviceInputs> inputCounts{};
   std::array<uint32_t, kMaxPorts> outputCounts{};
@@ -1523,7 +1523,7 @@ struct ClipHold
   }
 };
 
-// ---- the input trim run (design §7) --------------------------------------------------------------------------
+// ---- the input trim run --------------------------------------------------------------------------
 
 // What startInputTrim checks, gathered by the plug-in on main.
 struct TrimFacts
@@ -1532,7 +1532,7 @@ struct TrimFacts
   uint32_t instanceId{0};
   bool bridgeRunning{false};
   bool inputsOn{false};              // BridgeStatus::inputsOn: the running client reads the ES-8 inputs
-  // M7 Task 17a: the ports by name (trimPortFacts fills these from the studio table and the output trims).
+  // The ports by name (trimPortFacts fills these from the studio table and the output trims).
   std::string inputLabel;            // the input port's label ("ES-8 in 1", "MOTU in 3"), for the texts
   bool inputMapped{true};            // the input port is available on the instance's device (StudioPortResolver::input)
   bool inputAc{false};               // its reservation is kAcCoupledReason (a generic interface's AC-coupled input)
@@ -1540,10 +1540,10 @@ struct TrimFacts
   std::string referenceLabel;        // the reference output's label, for the texts
   bool referenceIsEs5Data{false};    // its reservation is "ES-5 data" (an ES-5's data output)
   bool referenceUntrimmed{false};    // no outputTrims entry: never measured with the DMM
-  std::string referenceWhy;          // T17a-2: "" when the reference resolves on the instance's device and carries a level,
+  std::string referenceWhy;          // "" when the reference resolves on the instance's device and carries a level,
                                      // else the refusal ("<label>: <the resolver's reason>", "<label> cannot carry a level")
   bool active{true};                 // activated and not suspended (no bypass, no offline render in force)
-  bool panelOpen{false};             // this instance's calibration panel is open (M3)
+  bool panelOpen{false};             // this instance's calibration panel is open
   bool trimming{false};              // this instance runs a trim already
   std::optional<cal::Hold> holder;   // Bridge::status().calibration: any run in this process
   bool settled{true};                // no ports pass pending, the generation handled (openRefusal's rule)
@@ -1561,17 +1561,17 @@ inline std::string trimRefusal(const TrimFacts& f)
     return "bridge stopped";
   if (!f.inputsOn)
     return "the inputs are off";
-  if (f.inputAc)   // Decision 56: an AC-coupled input is unavailable everywhere, the trim included
+  if (f.inputAc)   // An AC-coupled input is unavailable everywhere, the trim included
     return f.inputLabel + " is AC-coupled: it cannot carry CV";
   if (!f.inputMapped)
     return "the input has no device channel";
   if (!f.inputDelivered)
     return f.inputLabel + ": the input trim measures inputs 1-4 only";
-  if (!f.referenceWhy.empty())   // T17a-2: before the hold is taken, whatever trim entry the name has
+  if (!f.referenceWhy.empty())   // Before the hold is taken, whatever trim entry the name has
     return f.referenceWhy;
   if (f.referenceIsEs5Data)
     return f.referenceLabel + " carries the ES-5's data";
-  // Design §7: the reference is a DMM-trimmed output; its accuracy is the trim's limit (fable review, v7). An untrimmed
+  // The reference is a DMM-trimmed output; its accuracy is the trim's limit. An untrimmed
   // one would pass its own checks (measured through the same output) and store its error in every route.
   if (f.referenceUntrimmed)
     return f.referenceLabel + " has no DMM trim (docs/output-trim.md)";
@@ -1588,7 +1588,7 @@ inline std::string trimRefusal(const TrimFacts& f)
   return {};
 }
 
-// M7 Task 17a: the facts about the two ports, by name, on the instance's studio (`ports`) and the output trims in force
+// The facts about the two ports, by name, on the instance's studio (`ports`) and the output trims in force
 // (StudioConfig::outputTrims). A name the studio does not have reads as itself in the texts.
 inline void trimPortFacts(TrimFacts& f, const StudioPortResolver& ports, const OutputTrims& trims, const std::string& inputPort,
                           const std::string& referencePort)
@@ -1610,7 +1610,7 @@ inline void trimPortFacts(TrimFacts& f, const StudioPortResolver& ports, const O
   f.referenceWhy = !ref ? f.referenceLabel + ": " + refWhy : !ports.carriesLevels(*ref) ? f.referenceLabel + " cannot carry a level" : "";
 }
 
-// The tokens a trim run takes at its start and its result's commit compares (M3's save protocol, Codex round 1 #3):
+// The tokens a trim run takes at its start and its result's commit compares (the save protocol):
 // mCalEpoch (read inside mStateMutex with the state), the bridge generation and the output client's invalidation token
 // (Bridge::clientInvalidations, read before the facts). The commit, under mStateMutex, reads them again.
 struct TrimTokens
@@ -1632,7 +1632,7 @@ inline const char* trimCommitStale(const TrimTokens& taken, const TrimTokens& no
   return nullptr;
 }
 
-// The plug-in's side of the input hold (design §7 step 6; Codex rounds 1 and 2, #7, #1, #3). The hold belongs to the
+// The plug-in's side of the input hold. The hold belongs to the
 // run (Bridge::holdInput: instance, run token, generation, input) and its release is the bridge's (releaseInputWhenClear:
 // the measurement hold stays taken until it completes; nothing releases on a timeout). Entry: the run starts only once
 // the io thread acknowledged the hold's fade (every route reading the input at zero) and the reference is claimed.
@@ -1657,7 +1657,7 @@ inline TrimHoldStep trimHoldStep(const TrimHoldFacts& f)
   return TrimHoldStep::SourceGone;
 }
 
-// The run's hold identity on the plug-in side (Codex round 3 #1): the run token is fixed at the take and kept apart
+// The run's hold identity on the plug-in side: the run token is fixed at the take and kept apart
 // from the panel's callback session, which EndTrim advances before it releases anything. Every bridge call about the
 // hold carries that token; a repeated end (Cancel then close, close twice) calls nothing again. B is Bridge, or a test
 // fake: uint32_t holdInput(id, run, input), void releaseInputWhenClear(id, run), void inputSourceGone(id, run).
@@ -1715,8 +1715,8 @@ private:
   bool releasing_{false};
 };
 
-// The record Bridge::saveInputTrim stores (design §7 step 5): the fit, the device, the reference output with the trim
-// it had when the run measured (M7 Task 17a: by name, from the output trims; absent = identity), the check residuals and
+// The record Bridge::saveInputTrim stores: the fit, the device, the reference output with the trim
+// it had when the run measured (by name, from the output trims; absent = identity), the check residuals and
 // the date. `input` is the device's input n (1-based): saveInputTrim stores it by the port that input carries.
 inline InputTrim makeInputTrim(const std::string& deviceUid, int input, const InputTrimFit& fit, const std::string& referencePort,
                                const OutputTrims& trims, const std::array<double, 2>& checkMv, const std::tm& local)

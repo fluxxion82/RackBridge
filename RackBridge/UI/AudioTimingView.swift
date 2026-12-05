@@ -41,7 +41,7 @@ struct AudioTimingView: View {
               Text(StatusText.trim(state.trimShown))
                 .monospacedDigit()
                 .padding(.horizontal, 3)
-                // M6 (review B3): a trim not yet applied is tinted, as a typed draft; orange is for warnings.
+                // A trim not yet applied is tinted, as a typed draft; orange is for warnings.
                 .background(RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(state.trimDraft == nil ? 0 : 0.18)))
                 .fixedSize()
               Stepper("Timing trim", value: Binding(get: { state.trimShown }, set: { state.trimDraft = TrimMs.clamped($0) }),
@@ -82,7 +82,7 @@ struct AudioTimingView: View {
         }
       }
       .formStyle(.grouped)
-      .modifier(JumpRequests(proxy: proxy))   // phase E: a Show pressed on this page
+      .modifier(JumpRequests(proxy: proxy))   // A Show pressed on this page
       .onAppear { if let f = focus { RowJump.focus(state, proxy, row: f.row, reduceMotion: reduceMotion) } }
     }
   }
@@ -133,7 +133,7 @@ private struct InterfaceSetupRow: View {
   }
 }
 
-/// Review of 0.2.1, finding 1: an interface's timing trim field (phase D: on Audio and timing, Part of the setup). Its typed text is the page's (`HardwarePage.trimEntry`),
+/// Review of 0.2.1, finding 1: an interface's timing trim field (on Audio and timing, Part of the setup). Its typed text is the page's (`HardwarePage.trimEntry`),
 /// so a Revert, a completed Apply, another editor's studio or a replaced interface cancels it, and it is committed
 /// only for the interface it was typed for: Return or the field losing the keyboard commits (a text that is not a
 /// number is dropped), Escape drops it (the editor's key monitor hands Escape to a focused field of ours), Apply

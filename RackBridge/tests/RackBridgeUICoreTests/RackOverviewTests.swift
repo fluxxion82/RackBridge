@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase C (design §2.2, §4.2): the rack overview from a snapshot. Fixtures: topology A (two
+/// The rack overview from a snapshot. Fixtures: topology A (two
 /// interfaces, holders of this and another instance, the ES-5's data jack, an AC-coupled input), one interface with
 /// inputs read and a test level, a 16- and a 32-output module, a long chain with modules the setup's text does not list,
 /// a refused setup, an empty one.

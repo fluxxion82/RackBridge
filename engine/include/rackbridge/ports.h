@@ -1,5 +1,5 @@
 #pragma once
-// M7 (design §6.1): an output port is an ordinal into the current StudioTable (studio_table.h): module order, then
+// An output port is an ordinal into the current StudioTable (studio_table.h): module order, then
 // jack order, valid for one studio epoch only. Persisted state and editor commands carry names; main resolves them
 // (PortResolver, config.h) and everything after that (claims, leases, commands, the renderer) carries the ordinal.
 // What a port carries (its kind) and where it is (device, channel, ES-5 header and bit) come from the table.
@@ -10,7 +10,7 @@
 
 namespace rackbridge {
 
-// Design §4.4's kinds: Level (any signal, ±10 V), Gate (an ES-5 header bit: 0 or 5 V only; the design's "GateBit"),
+// The kinds: Level (any signal, ±10 V), Gate (an ES-5 header bit: 0 or 5 V only),
 // Cv12 (an ESX-8CV DAC).
 using PortKind = JackKind;
 

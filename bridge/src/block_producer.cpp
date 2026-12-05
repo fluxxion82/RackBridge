@@ -28,7 +28,7 @@ BlockOutput BlockProducer::process(const BlockInput& in) noexcept RB_NONBLOCKING
   // before or after Live's render call in the same cycle): a new identity is a new cycle. A failed read keeps the
   // stored identity and counts as the same cycle. A successful read of an invalid snapshot (stopped, not cycled
   // yet) is no cycle at all: stamp 0 and forget the identity and the count.
-  if (in.foreign) {   // M7: the caller places the block on Live's timeline (FrameLock); no cycle identity here
+  if (in.foreign) {   // The caller places the block on Live's timeline (FrameLock); no cycle identity here
     offset_ = 0;
     haveCycle_ = false;
   } else if (in.cycleReadOk && !in.cycleValid) {
@@ -70,7 +70,7 @@ BlockOutput BlockProducer::process(const BlockInput& in) noexcept RB_NONBLOCKING
     t.ppq = in.ppq;
     t.tempo = in.tempo;
     t.running = (in.playing && in.active) ? 1 : 0;
-    if (in.playing && !in.active) t.flags = kTransportHold;   // M5: a deactivation's stop, Live plays on: the generators keep their hold
+    if (in.playing && !in.active) t.flags = kTransportHold;   // A deactivation's stop, Live plays on: the generators keep their hold
   }
 
   // Generation-0 blocks advance too: an epoch opening between two halves of a cycle keeps the second right. No

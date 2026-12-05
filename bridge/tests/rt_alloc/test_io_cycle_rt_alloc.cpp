@@ -1,5 +1,5 @@
 // Allocation check for the IOProc core (runIoCycle), the bridge's io core (IoCore::render), the render thread's
-// BlockAssembler and (M7 Task 19a) direct capture's proc body (captureCycle) and reader (CaptureReader::read), as a process of its own: like the engine's
+// BlockAssembler and direct capture's proc body (captureCycle) and reader (CaptureReader::read), as a process of its own: like the engine's
 // engine/tests/rt_alloc/test_rt_alloc.cpp, this translation unit replaces the global operator new / delete with
 // counting versions and measures the calls made inside the counted region. Only the operator new family is
 // counted; nothing in the region uses doctest's assertion macros (they may allocate).
@@ -126,7 +126,7 @@ TEST_CASE("rt alloc (bridge): IoCore::render allocates nothing on any path") {
     huge.dueSample = std::numeric_limits<int64_t>::max();          // saturates with the trim, dropped
     pushes += r.io->renderRing(o).push(huge);
     if (b % 25 == 0) for (int i = 0; i < 300; ++i) pushes += r.io->renderRing(o).push(setCv(o, 4, 0.2f));   // pending list overflows
-    // M7 Task 15c: DueHost commands (a foreign engine's), cut in the cycles without timestamps and at the sample breaks
+    // DueHost commands (a foreign engine's), cut in the cycles without timestamps and at the sample breaks
     // below, classified (undecided, decided, eligible, over the bound) and published in the cut record.
     for (int i = 0; i < 2; ++i) {
       Command due = setCv(o, 7, 0.3f);
@@ -270,7 +270,7 @@ TEST_CASE("rt alloc (bridge): BlockAssembler::process allocates nothing on any p
   CHECK(a->midiOverflow() == 8);
 }
 
-TEST_CASE("rt alloc (bridge): the duplex IOProc core (M4) allocates nothing on any input path") {
+TEST_CASE("rt alloc (bridge): the duplex IOProc core allocates nothing on any input path") {
   Client c(20, 4096);
   c.st.plan = planInputs({20}, {true}, {{12, 13, 14, 15}});   // built before the counted region (it allocates)
   HalBuffers out({{20, 512}});
@@ -299,7 +299,7 @@ TEST_CASE("rt alloc (bridge): the duplex IOProc core (M4) allocates nothing on a
   CHECK(nonFinite > 0);
 }
 
-TEST_CASE("rt alloc (bridge): IoCore::render with inputs and route banks (M4) allocates nothing") {
+TEST_CASE("rt alloc (bridge): IoCore::render with inputs and route banks allocates nothing") {
   using namespace iocorefix;
   Rig r;
   const uint32_t a = r.io->allocate(), b = r.io->allocate();
@@ -353,7 +353,7 @@ TEST_CASE("rt alloc (bridge): IoCore::render with inputs and route banks (M4) al
   CHECK(meterReads > 0);
 }
 
-TEST_CASE("rt alloc (bridge): direct capture's proc body and a reader allocate nothing on any path (M7 Task 19a)") {
+TEST_CASE("rt alloc (bridge): direct capture's proc body and a reader allocate nothing on any path") {
   // Built first: the ring (its only allocation), the layout, a one-stream buffer list of 4 channels x 256 frames.
   CaptureRing ring(4096);
   const std::optional<CaptureLayout> layout = captureLayout({4});

@@ -1,5 +1,5 @@
 #pragma once
-// The calibration run (design §4.2): a state machine the worker advances one unit at a time, over three abstract
+// The calibration run: a state machine the worker advances one unit at a time, over three abstract
 // edges so the tests drive it with fakes: LevelSink (main pushes the pitch level), SampleSource (the capture ring)
 // and Clock.
 //
@@ -38,7 +38,7 @@
 //    first must land within 3 semitones of the scout's prediction (its reading at the reference voltage, or log2 f
 //    interpolated between the two scout steps around it); a later one more than 50 cents from the first aborts
 //    (Drifting). A reference that fails twice (silent, unsteady, or the first off its prediction) aborts
-//    DriftReference (design §13): without it there is no baseline, or the drift after the last good one is unbounded.
+//    DriftReference: without it there is no baseline, or the drift after the last good one is unbounded.
 //  - Result: CalibrationBuilder over the accepted points, references and failed steps; warnings drift (over 10
 //    cents), clipping (a window clipped), fewNotes (under 24 notes), overruns (any in the sweep). Fewer than two
 //    points: abort TooFewNotes.
@@ -55,7 +55,7 @@
 #include <string>
 #include <utility>
 #include <vector>
-#include "rackbridge/bridge/calibration_worker.h"   // WorkerTask (M4)
+#include "rackbridge/bridge/calibration_worker.h"   // WorkerTask
 #include "rackbridge/calibration_builder.h"
 #include "rackbridge/pitch_measure.h"
 
@@ -139,7 +139,7 @@ struct CalibrationRequest {
   double a4{kDefaultA4};
   double lo{-4.0};
   double hi{7.5};
-  double portVolts{10.0};   // M7 Task 17a (Decision 56): the pitch port's volts at full scale (RackBridge.mm sets it)
+  double portVolts{10.0};   // The pitch port's volts at full scale (RackBridge.mm sets it)
 };
 // a4 within 415..466 Hz; lo and hi finite, clamped to ±min(9 V, 90 % of portVolts) (9 V on a 10 V port, as before), at
 // least 2 V apart after the clamp (three scout steps, the fewest a run can track from); portVolts finite and at least

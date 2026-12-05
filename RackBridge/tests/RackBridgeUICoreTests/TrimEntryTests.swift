@@ -26,7 +26,7 @@ final class TrimEntryTests: XCTestCase {
     p.typeTrim("dev1", "-0.45", s)
     XCTAssertEqual(p.trimText("dev1", s), "-0.45")
     XCTAssertEqual(p.trimText("dev2", s), "0.00 ms", "another interface's field shows its own value")
-    XCTAssertEqual(p.deviceTrim("dev1", s), -0.45, "the prospective trim (confirmation review b), still typed text")
+    XCTAssertEqual(p.deviceTrim("dev1", s), -0.45, "the prospective trim, still typed text")
     XCTAssertNotNil(p.trimEntry)
     XCTAssertTrue(p.commitTrim(s))
     XCTAssertEqual(p.deviceTrim("dev1", s), -0.45)
@@ -120,7 +120,7 @@ final class TrimEntryTests: XCTestCase {
     XCTAssertEqual(p.deviceTrim("dev1", s), -0.45)
   }
 
-  /// Confirmation review (a): a name-only record replaced by another name-only one (both UIDs empty) drops the text:
+  /// a name-only record replaced by another name-only one (both UIDs empty) drops the text:
   /// the same UID-or-name rule that decides `replaced(id)`.
   func testANameOnlyReplacementDropsTheText() throws {
     var s = try snapshot()
@@ -139,7 +139,7 @@ final class TrimEntryTests: XCTestCase {
     XCTAssertEqual(p.deviceTrim("dev1", s), 0, "the replacement inherits no pending trim")
   }
 
-  /// Confirmation review (b): a valid typed value for the matching interface is the prospective trim: the page is
+  /// a valid typed value for the matching interface is the prospective trim: the page is
   /// changed, a check is due and Apply can follow it; an invalid text or the current value is no change.
   func testAValidTypedValueCountsAsAChange() throws {
     var s = try snapshot()
@@ -162,7 +162,7 @@ final class TrimEntryTests: XCTestCase {
     XCTAssertEqual(p.deviceTrim("dev1", s), TrimMs.limit, "clamped")
   }
 
-  /// Confirmation review (c): ↑ / ↓ step from the typed value when it parses, from the committed one otherwise.
+  /// ↑ / ↓ step from the typed value when it parses, from the committed one otherwise.
   func testArrowStepsFromTheTypedValue() throws {
     let s = try snapshot()
     var p = page(s)

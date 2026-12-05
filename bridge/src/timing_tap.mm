@@ -13,8 +13,8 @@ bool TimingTap::start(AudioDeviceID dev, std::string& error) {
   };
   const uint32_t gen = nextGeneration_;
   const bool ok = client_.start(dev, [this, gen](const CycleInfo& c, const InputBlock&, float* const*, int) {
-    publisher_.publish(c, gen);   // M7 v9: filtered stamps, from the filter's ready on (live_anchor.h)
-    publisher_.returned(hostNanosNow());   // M7 Task 12a: the next cycle's start is compared with it (earlyStarts)
+    publisher_.publish(c, gen);   // Filtered stamps, from the filter's ready on (live_anchor.h)
+    publisher_.returned(hostNanosNow());   // the next cycle's start is compared with it (earlyStarts)
   }, error);
   if (!ok) {
     client_.stop();

@@ -24,7 +24,7 @@ final class OutputTrimFitTests: XCTestCase {
     XCTAssertNil(OutputTrimFit.fit(vPlus: .infinity, vMinus: -5))
   }
 
-  /// Task 17b (Codex item 77): each port tests at T = min(5, voltsFs / 2); the fit is made at T.
+  /// Each port tests at T = min(5, voltsFs / 2); the fit is made at T.
   func testPerPortLevels() throws {
     XCTAssertEqual(OutputTrimFit.testVolts(voltsFs: 10), 5)
     XCTAssertEqual(OutputTrimFit.testVolts(voltsFs: 8.5), 4.25)
@@ -52,7 +52,7 @@ final class OutputTrimFitTests: XCTestCase {
     XCTAssertEqual(OutputTrimFit.rangeText(4.25), "±4.25 V")
   }
 
-  /// Task 17b (Codex item 83): a pending fit applies only at its level, the row's T and the readings' level.
+  /// A pending fit applies only at its level, the row's T and the readings' level.
   func testAFitAppliesOnlyAtItsLevel() {
     XCTAssertTrue(OutputTrimFit.applicable(fitLevel: 5, testVolts: 5, readingLevel: 5))
     XCTAssertFalse(OutputTrimFit.applicable(fitLevel: 5, testVolts: 4.25, readingLevel: 5), "the port's volts changed to 8.5")
@@ -80,7 +80,7 @@ final class OutputTrimFitTests: XCTestCase {
     XCTAssertNil(OutputTrimFit.reading(""))
   }
 
-  /// Task 17b: the Calibrate page's trim rows: every level and Cv12 output of the instance's device, by module, each at
+  /// The Calibrate page's trim rows: every level and Cv12 output of the instance's device, by module, each at
   /// its own test level; gates and other devices' ports left out; a reserved port listed with its reason.
   func testTrimRowsByModule() throws {
     var s = try Fixture.snapshot(Fixture.studioA)

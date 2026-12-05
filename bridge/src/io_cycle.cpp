@@ -29,8 +29,8 @@ InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::
   for (int i = 0; i < InputBlock::kInputs; ++i) {
     const int ch = channels[size_t(i)];
     if (ch < 0) continue;
-    const std::string name = "input " + std::to_string(i + 1);   // M7 Task 17a: the device-local input, any module's
-    // Phase D fixes (T15-1): an input the device cannot carry is left out (its first reason kept); the rest stay on.
+    const std::string name = "input " + std::to_string(i + 1);   // the device-local input, any module's
+    // An input the device cannot carry is left out (its first reason kept); the rest stay on.
     const auto skip = [&p](std::string why) { if (p.skipped.empty()) p.skipped = std::move(why); };
     const std::optional<InputChannelLocation> loc = locateInputChannel(channelsPerStream, uint32_t(ch) + 1);
     if (!loc) { skip(name + ": device input " + std::to_string(ch + 1) + " does not exist"); continue; }
@@ -69,7 +69,7 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
     cycle.outputHostNanos = toNanos(inOutputTime->mHostTime);
     cycle.cycleStartNanos = toNanos(inNow->mHostTime);
     cycle.timestampValid = true;
-    cycle.rateScalar = rateScalar;   // M7: the tap publishes it; the io core converts host time with it
+    cycle.rateScalar = rateScalar;   // The tap publishes it; the io core converts host time with it
     snap.valid = true;
     snap.generation = generation;
     snap.sampleTime = cycle.outputSample;
@@ -117,13 +117,13 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
     return r;
   }
 
-  // 2b. Inputs (M4), independently of the output.
+  // 2b. Inputs, independently of the output.
   InputBlock& in = r.input;
   in.on = st.plan.on && st.inScratch != nullptr;
   in.mapped = in.on ? st.plan.mapped : 0u;
   const bool inputTime = inInputTime && has(inInputTime->mFlags, kAudioTimeStampSampleTimeValid) && std::isfinite(inInputTime->mSampleTime);
   // A list of one buffer is "the enabled stream alone" (resolveTap's last shape) only when the plan enables exactly one
-  // stream: with two or more on it is ambiguous which stream it carries, so no input is read from it (batch B, Codex B).
+  // stream: with two or more on it is ambiguous which stream it carries, so no input is read from it (batch B).
   const bool ambiguous = inInputData && inInputData->mNumberBuffers == 1 && st.plan.totalStreams != 1 &&
                          __builtin_popcountll(st.plan.streamMask) != 1;
   if (in.on && inInputData && inputTime && !ambiguous) {

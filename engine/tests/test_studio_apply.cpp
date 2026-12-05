@@ -5,7 +5,7 @@
 using namespace rackbridge;
 using json = nlohmann::json;
 
-// M7 Task 18 (Step 2, Codex item 87): the Hardware page's Apply (setStudio) through the pure studioApplied.
+// The Hardware page's Apply (setStudio) through the pure studioApplied.
 namespace {
 
 // Topology A as the page's draft sends it ("Same as ES-8": no liveDevice), and the config it replaces.
@@ -67,7 +67,7 @@ TEST_CASE("studioApplied: a draft without liveDevice is module es8's device; the
   CHECK(next->studioAsRead == "");   // carry-forward (395c2c2): else setConfig's studioEditRefusal keeps the refusal
   CHECK(studioEditRefusal(*next) == "");
   CHECK(next->studio.modules.size() == 3);
-  CHECK(next->deviceName == "ES-8");   // the in-memory v2 view follows (Decision 39)
+  CHECK(next->deviceName == "ES-8");   // the in-memory v2 view follows
   // An explicit empty record is refused by studioError, as before.
   json j = json::parse(kDraft);
   j["liveDevice"] = json{{"uid", ""}, {"name", ""}, {"channel", 1}};
@@ -117,7 +117,7 @@ TEST_CASE("studioApplied: deviceTrimMs absent kept, present replacing and clampe
   CHECK(parsed->at("dev1") == doctest::Approx(-0.3));
 }
 
-// Hardware page 0.2.1 (step 5c): the page's timing trim moves in 0.01 ms steps; the plug-in keeps the value it is sent
+// Hardware page 0.2.1: the page's timing trim moves in 0.01 ms steps; the plug-in keeps the value it is sent
 // (parsed as a double, only clamped to its bounds) and writes it without rounding: -0.45 survives Apply and the save.
 TEST_CASE("studioApplied: a device trim of -0.45 ms survives the command, the apply and the saved file") {
   std::string err;
@@ -134,7 +134,7 @@ TEST_CASE("studioApplied: a device trim of -0.45 ms survives the command, the ap
   CHECK(back->deviceTrimMs.at("dev1") == -0.45);
 }
 
-TEST_CASE("studioApplied: deviceBufferFrames like deviceTrimMs (Task 15b): dropped devices' entries go, present replaces") {
+TEST_CASE("studioApplied: deviceBufferFrames like deviceTrimMs: dropped devices' entries go, present replaces") {
   std::string err;
   const StudioConfig c = current();
   auto next = apply(c, kDraft, err);
@@ -168,7 +168,7 @@ TEST_CASE("studioApplied: the device ids' mark: a draft that lost it keeps the f
   CHECK(freeDeviceId(next->studio) == "dev3");
 }
 
-TEST_CASE("studioApplied: outputTrims (Codex item 87) absent keeps the map minus dropped ports, present replaces it") {
+TEST_CASE("studioApplied: outputTrims absent keeps the map minus dropped ports, present replaces it") {
   std::string err;
   const StudioConfig c = current();
   auto next = apply(c, kDraft, err);

@@ -1,5 +1,5 @@
 #!/bin/bash
-# The hardware test host rb_hil (docs/plans/2026-10-28-hil-rig.md, Phase A).
+# The hardware test host rb_hil.
 #   RackBridge/tests/hil/run_rb_hil.sh build             compile and run hil_case_test (ASan, UBSan), build rb_hil, and
 #                                                         check its Live refusal against a stand-in process
 #   RackBridge/tests/hil/run_rb_hil.sh selftest BUNDLE   build, then rb_hil --self-test with RACKBRIDGE_NO_DEVICE=1 and a
@@ -49,7 +49,7 @@ selftest() {
   build
   SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/rackbridge-hil.XXXXXX")"
   mkdir -p "$SCRATCH/config" "$SCRATCH/lock" "$SCRATCH/tmp"
-  # A missing config.json is an empty setup (Phase G), which has no es8.out1 / es5.gate1: start from the studio the old
+  # A missing config.json is an empty setup, which has no es8.out1 / es5.gate1: start from the studio the old
   # built-in default was (Clarett, an ES-8 on ADAT, the ES-5 on it), so the case's ports exist without a device.
   cp ../scripts/hil/fixtures/config-v2-default.v3.expected.json "$SCRATCH/config/config.json"
   RACKBRIDGE_NO_DEVICE=1 RACKBRIDGE_CONFIG_DIR="$SCRATCH/config" RACKBRIDGE_LOCK_DIR="$SCRATCH/lock" TMPDIR="$SCRATCH/tmp" \

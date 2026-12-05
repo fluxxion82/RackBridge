@@ -1,6 +1,6 @@
 import Foundation
 
-/// The header's notices within their height (instance-and-rack phase E; `NoticeStack` lays them out with it). 0.2.1's rule
+/// The header's notices within their height (`NoticeStack` lays them out with it). 0.2.1's rule
 /// stays: the list never takes more than its height, and a text cut short keeps its whole text in its tooltip. New: a
 /// cut never hides a button (Show, Restart audio).
 enum NoticeFit {

@@ -1,5 +1,5 @@
 /// Text typed into the editor's fields and not applied yet (a `ParamSlider` readout's draft), each with its own apply
-/// (Codex review, M4 fixes). A field registers its apply when it appears and unregisters when it disappears; the
+///. A field registers its apply when it appears and unregisters when it disappears; the
 /// apply does nothing without a draft. `flush()` applies them all: the plug-in calls it on main right before it drops
 /// the editor's delegate (RackBridge::CloseEditor -> RackBridgeViewController.flushPendingEdits), because on VST3
 /// `removed()` closes the editor before the views disappear, so a field's own `onDisappear` apply would send into a

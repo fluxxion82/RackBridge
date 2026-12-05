@@ -1,5 +1,5 @@
 #pragma once
-// M7: v0.1's fixed studio shape (eight ES-8 outputs, an ES-5 on out 7, four inputs), kept for the tests written against
+// v0.1's fixed studio shape (eight ES-8 outputs, an ES-5 on out 7, four inputs), kept for the tests written against
 // it and for v0.1's config keys; the renderer takes a DeviceOutputTable (v01OutputTable() builds the same one).
 #include <array>
 #include "rackbridge/device_output_table.h"
@@ -14,7 +14,7 @@ struct HardwareMap {
   std::array<float, 8> es8OutScale{{1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f}};
   std::array<float, 8> es8OutOffset{{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}};
   bool es5Enabled{true};         // ES-5 data on es8OutChannel[6] (ES-8 out 7); out 8 is always CV
-  // M4: which device input channel (0-based) carries each ES-8 input (-1 = not mapped). The ES-8's ADAT return on the
+  // Which device input channel (0-based) carries each ES-8 input (-1 = not mapped). The ES-8's ADAT return on the
   // Clarett: ES-8 in 1..4 = device inputs 13..16 (ADAT 1..4).
   std::array<int, 4> es8InChannel{{-1, -1, -1, -1}};
   int es5Channel() const { return es8OutChannel[6]; }

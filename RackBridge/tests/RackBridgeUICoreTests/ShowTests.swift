@@ -1,8 +1,8 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase E: a notice's Show. Where it leads, named by its path; on the page it points to it scrolls
-/// instead of going (design §4.2); it is enabled exactly where pressing it does something (`EditorCore.canShow`): never
+/// A notice's Show. Where it leads, named by its path; on the page it points to it scrolls
+/// instead of going; it is enabled exactly where pressing it does something (`EditorCore.canShow`): never
 /// while the editor takes no input, never from a calibration page or a jack straight into a calibration page.
 final class ShowTests: XCTestCase {
   private let t0 = Date(timeIntervalSinceReferenceDate: 20_000)
@@ -75,7 +75,7 @@ final class ShowTests: XCTestCase {
     XCTAssertFalse(EditorCore().canShow(.audio(focus: .playing)), "no snapshot")
   }
 
-  /// The rule between calibration places: no notice leads to one (design §4.2), and a Show that did would be disabled
+  /// The rule between calibration places: no notice leads to one, and a Show that did would be disabled
   /// from a calibration page or a jack, as `go` refuses it there. From a calibration page a Show to a rack place goes,
   /// closing the panel first.
   func testShowNeverLeadsStraightIntoACalibrationPage() {

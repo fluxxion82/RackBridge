@@ -1,6 +1,6 @@
 #pragma once
 
-// RackBridge Input's pure parts (M4 design §6; M7 design §9.2, Decisions 41, 52, 56): where config.json is, the input
+// RackBridge Input's pure parts (Decisions 41, 52, 56): where config.json is, the input
 // port the effect reads (the state chunk, the "Input" parameter, the picker) and the device its trims belong to, the trim
 // a port gets at its own volts, the processing snapshot the render thread reads through a seqlock, one block of audio to
 // volts / 10 with the facts that say whether the signal fits the trim, and the editor's texts. RackBridgeInput.cpp
@@ -48,7 +48,7 @@ inline std::string configPath(const char* configDirEnv, const char* home)
   return {};
 }
 
-// Phase G review round 3: config.json's whole text from `in`, opened on the file stat found `size` bytes long; nullopt
+// Review round 3: config.json's whole text from `in`, opened on the file stat found `size` bytes long; nullopt
 // when it cannot be read whole: not open, a stream error, or a byte count other than `size` (a read error part way, or
 // the file replaced between the stat and the open). Partial text is never handed on: it can still name "modules" and
 // be taken as a refused studio. LoadConfig retries at the next poll.
@@ -88,7 +88,7 @@ inline std::optional<StudioConfig> readConfigText(const std::string& text)
   return r;
 }
 
-// Gate F #3: why the effect plays nothing from this config ("" when the studio is not refused). The bridge refuses the
+// Why the effect plays nothing from this config ("" when the studio is not refused). The bridge refuses the
 // same studio and stays stopped; the effect never plays from what a refused studio half describes.
 inline std::string studioRefusal(const StudioConfig& c)
 {
@@ -103,7 +103,7 @@ inline StudioTable effectTable(const StudioConfig& c)
   return c.studioRefused.empty() ? StudioTable(c.studio) : StudioTable();
 }
 
-// The trim an input port gets (M7: by port name and the port's volts, Decision 56).
+// The trim an input port gets (by port name and the port's volts).
 struct Pick
 {
   bool trimmed{false};
@@ -115,7 +115,7 @@ struct Pick
   bool otherDevice{false};       // the trim was stored for another device UID than the port's device's
 };
 
-// The port a stored trim belongs to: its inputPort, or es8.in<input> for a trim written by M4-M6 code.
+// The port a stored trim belongs to: its inputPort, or es8.in<input> for a trim written by v0.1 code.
 inline std::string trimPort(const InputTrim& t)
 {
   if (!t.inputPort.empty())
@@ -201,7 +201,7 @@ inline void processBlock(const double* in0, const double* in1, double* const* ou
   f.frames += uint32_t(std::max(frames, 0));
 }
 
-// Design §6: "warns when the signal does not fit the chosen trim (a stereo pair, gain upstream)". "" when it fits.
+// "warns when the signal does not fit the chosen trim (a stereo pair, gain upstream)". "" when it fits.
 inline std::string warningText(const BlockFacts& f)
 {
   if (f.channelsDiffer)
@@ -246,7 +246,7 @@ inline std::string voltsText(double v)
   return buf;
 }
 
-// ---- M7 (design §9.2): the state chunk ----
+// ---- The state chunk ----
 // Framed like RackBridge's own: magic "RBIn" (4 bytes), u8 version 1, i32 JSON length (0-4096, little-endian as
 // iPlug2's IByteChunk writes it), the JSON {"inputPort": "es9.in11"} (a port name or null), then iPlug2's parameters
 // (each a double). The whole chunk is parsed and validated before anything is committed. A chunk without the magic is a
@@ -332,7 +332,7 @@ inline int inputParamOf(const std::optional<std::string>& port)
 }
 inline std::string portOfInputParam(int value) { return "es8.in" + std::to_string(std::clamp(value, 0, 3) + 1); }
 
-// ---- M7 Task 19 (Decision 52): the processing snapshot, its seqlock, the render path's choice ----
+// ---- The processing snapshot, its seqlock, the render path's choice ----
 // Writers (the picker, the config poll, OnIdle's reconciliation, SerializeState/UnserializeState) run on any non-render
 // thread, serialised by the plug-in's mStateMutex; the render thread reads one POD snapshot of the selected port plus the
 // four es8.in1..4 snapshots through the cell, never a lock, a string or a table. Automation (OnParamChange, possibly on
@@ -474,7 +474,7 @@ inline void playBlock(const InputProcessing& p, const double* in0, const double*
   processBlock(in0, in1, outs, nOuts, frames, double(p.gain), double(p.offset), f);
 }
 
-// ---- M7 Task 19: the port the effect reads ----
+// ---- The port the effect reads ----
 // The port a state names (the chunk's inputPort), else the "Input" parameter's es8 input (a v0.1 state, a new instance).
 inline std::string effectivePort(const std::optional<std::string>& inputPort, int paramValue)
 {
@@ -493,7 +493,7 @@ inline std::optional<std::string> foldRequest(const std::optional<std::string>& 
 // The editor's pick (RackBridgeInput::PickPort, under the state mutex): the state's port after it, the parameter value
 // an es8 port moves to (-1: another module's port leaves the parameter), and whether the saved state moved: what
 // SerializeState writes (the header of the folded port, then the parameter) before and after. When it moved the host is
-// told (MarkStateDirty), for any port (gate F #1: a pick of es9.in11 changes only the chunk, which hosts see through
+// told (MarkStateDirty), for any port (a pick of es9.in11 changes only the chunk, which hosts see through
 // no parameter). `requested` is automation's request not folded yet (-1 none), `param` the parameter's value (0-3).
 struct PickStep
 {
@@ -540,8 +540,8 @@ struct PortView {
 };
 
 // Main or any writer (allocates): the port's view. A port the studio does not have, or an AC-coupled one, is not valid
-// (silence) and says why; the name is kept (Decision 13). With a refused studio (effectTable: no ports) every port says
-// the refusal (gate F #3). An input that is not mapped stays valid: Live hands the track
+// (silence) and says why; the name is kept. With a refused studio (effectTable: no ports) every port says
+// the refusal. An input that is not mapped stays valid: Live hands the track
 // its audio whatever the studio maps (the effect never reads a device channel itself; channel is then -1).
 inline PortView portView(const StudioConfig& c, const StudioTable& t, const std::vector<NamedDevice>& present,
                          const std::string& port)
@@ -585,7 +585,7 @@ inline Publication publication(const StudioConfig& c, const StudioTable& t, cons
   return p;
 }
 
-// ---- M7 Task 19: the picker and the editor's texts ----
+// ---- The picker and the editor's texts ----
 // "±10 V", "±8.5 V".
 inline std::string rangeText(double voltsFs) { return "±" + voltsNumber(voltsFs) + " V"; }
 
@@ -646,7 +646,7 @@ inline std::string pickerText(const PortView& v)
 inline constexpr const char* kFromPickerText = "Input: from the picker";   // the parameter while the port is not es8's
 
 
-// ---- M7 Task 19a (design §9.3): direct capture of a port that is not on Live's device ----
+// ---- Direct capture of a port that is not on Live's device ----
 // The source rule, the main-thread plan for the hub reference, why a direct port plays 0 V, one direct block on the
 // render thread, and the editor's texts. The ring and the drift controller are the bridge's
 // (rackbridge/bridge/capture_ring.h, header-only and free of CoreAudio); the hub that opens devices is
@@ -655,8 +655,8 @@ enum class InputSource : uint8_t { Host, Direct, Unresolved };
 
 struct SourceChoice {
   InputSource source{InputSource::Host};
-  bool known{false};        // the port is one of the studio's inputs (else Task 19's rule: not valid, silence)
-  bool acCoupled{false};    // Decision 56: a generic interface's AC-coupled input (TableInput::dc false): never captured
+  bool known{false};        // the port is one of the studio's inputs (else the rule: not valid, silence)
+  bool acCoupled{false};    // A generic interface's AC-coupled input (TableInput::dc false): never captured
   std::string deviceUid;    // the port's device, resolved ("" when its record has no UID and its name places no device)
   std::string deviceName;   // "ES-8"
   std::string label;        // "ES-8 in 3"
@@ -700,7 +700,7 @@ inline std::string resolveDeviceUid(const std::vector<NamedDevice>& present, con
 // the two names places no device (or several), so the rule cannot tell: 0 V, decided again at the next config poll.
 // Equal record names count as one device only while neither side resolved (both unplaced, neither with a UID: v0.1's
 // single-device studio); once one side's identity is known, the other's failed resolution is never overridden by the
-// names (gate F #6: a known Clarett and Live's ambiguous "Clarett" with two connected is Unresolved, not host audio).
+// names (a known Clarett and Live's ambiguous "Clarett" with two connected is Unresolved, not host audio).
 // A liveDevice with neither UID nor name is unset: host audio (v0.1's model).
 inline SourceChoice sourceOf(const Studio& s, const StudioTable& t, const std::string& port, const std::vector<NamedDevice>& present)
 {
@@ -814,7 +814,7 @@ inline DirectPlan planDirect(const SourceChoice& c, const std::string& held, boo
   return p;
 }
 
-// The published snapshot's `source`, which every writer uses (Decision 56, Step 5b): 0 host audio, 1 a direct choice
+// The published snapshot's `source`, which every writer uses: 0 host audio, 1 a direct choice
 // planDirect wants, 2 every other (0 V): unresolved, not mapped, past the capture's channels, and an AC-coupled port
 // whatever its device.
 inline uint8_t processingSource(const SourceChoice& c)
@@ -855,7 +855,7 @@ DirectStep reconcileDirect(DirectHeld<Ring>& held, const SourceChoice& c, bool o
   return step;
 }
 
-// The writers' "Snapshots" rule (RackBridgeInput.cpp, every writer under mStateMutex): Task 19's publication of `port`
+// The writers' "Snapshots" rule (RackBridgeInput.cpp, every writer under mStateMutex): the publication of `port`
 // with the direct fields of each snapshot: `source` (processingSource), the capture channel (0-based; -1 when not
 // mapped) and the ring the instance holds when the snapshot's port is on the held device (else nullptr: "opening", or
 // host audio). `current` is the effective port's choice (the plug-in keeps it as mSource); the four es8.in1..4
@@ -978,11 +978,11 @@ inline std::string directReasonText(DirectReason r, const SourceChoice& c, const
 // one it played once the stream delivers again) and a reason bit is returned; else the samples go through the port's trim as for
 // host audio (`facts` accumulates). `lastOut` is the last value this instance emitted (0 after a refusal): a torn
 // selection read falls back to it (tornBlock). `scratch` holds kMaxReadBlock doubles (the instance's). A refused
-// block's frames are metered at 0 V in `facts` (gate F #8). No lock, no allocation, no HAL call.
+// block's frames are metered at 0 V in `facts`. No lock, no allocation, no HAL call.
 inline constexpr uint32_t kDirectOffline = 1, kDirectNotRunning = 2, kDirectRate = 4, kDirectTorn = 8, kDirectNoChannel = 16,
                           kDirectReopened = 32, kDirectBlockTooLarge = 64, kDirectPriming = 128, kDirectStalled = 256;
 
-// Literal 0.0 on every output, metered (gate F #8): the block's facts count its frames at 0 V, so the editor's volts
+// Literal 0.0 on every output, metered: the block's facts count its frames at 0 V, so the editor's volts
 // (sum / frames) and peak follow what was emitted, never a reading from before the refusal.
 inline void zeroOutputs(double* const* outs, int nOuts, int frames, double& lastOut, BlockFacts& facts) noexcept
 {
@@ -1043,7 +1043,7 @@ inline uint32_t directBlock(bridge::CaptureReader& reader, const Ring* ring, int
 
 // A block whose selection snapshot could not be read (a torn seqlock read) while the last good one was direct: the
 // last value this instance emitted (0 after a refusal), or literal 0 when the block is offline (and the reader rejoins,
-// as after any offline block). Touches no ring, no scratch. `facts` meters what was emitted (gate F #8): the held
+// as after any offline block). Touches no ring, no scratch. `facts` meters what was emitted: the held
 // value in volts (out x 10) for every frame.
 inline uint32_t tornBlock(bridge::CaptureReader& reader, bool offline, double* const* outs, int nOuts, int frames,
                           double& lastOut, BlockFacts& facts) noexcept
@@ -1065,7 +1065,7 @@ inline uint32_t tornBlock(bridge::CaptureReader& reader, bool offline, double* c
   return kDirectTorn;
 }
 
-// What the editor shows as the port's latency (design §9.3, not reported to the host): the device's input latency
+// What the editor shows as the port's latency (not reported to the host): the device's input latency
 // plus the reader's target fill, in ms. 0 when the rate is unknown.
 inline double directLatencyMs(double inputLatencySeconds, uint32_t targetFrames, double rate)
 {
@@ -1084,7 +1084,7 @@ inline std::string sourceText(const SourceChoice& c, double latencyMs)
 }
 
 // The drift controller's counts while a direct port plays, skips and repeats apart (their difference over the frames
-// played is the clocks' offset, the checklist's I-D2): "CV only: 12 skips, 0 repeats, 0 underruns, 0 resyncs". A
+// played is the clocks' offset): "CV only: 12 skips, 0 repeats, 0 underruns, 0 resyncs". A
 // correction moves an edge by one sample: fine for a CV and for gates of at least 2 samples, not for audio, and the
 // line says so.
 inline std::string driftText(uint32_t skips, uint32_t repeats, uint32_t underruns, uint32_t resyncs)
@@ -1203,10 +1203,10 @@ struct TextBox
 inline constexpr float kEditorTextWidth = 340.f;
 inline constexpr TextBox kStatusBox{13.f, 9.f, 2}, kSourceBox{13.f, 9.f, 2}, kWarningBox{13.f, 9.f, 2}, kDirectBox{11.f, 8.f, 3};
 
-// The orange warning for a bounce (the checklist's I-D4 quotes it); RackBridgeInput.cpp shows it, the tests fit it.
+// The orange warning for a bounce; RackBridgeInput.cpp shows it, the tests fit it.
 inline constexpr const char* kBounceWarning = "A bounce renders 0 V here: direct capture is real time only";
 
-// The clocks' offset the checklist reads (I-D2): 1e6 x (skips - repeats) / frames played, from two readings of the
+// The clocks' offset: 1e6 x (skips - repeats) / frames played, from two readings of the
 // counters taken `frames` apart (after a warm-up); positive: the capture device runs fast.
 inline double driftPpm(uint32_t skips0, uint32_t repeats0, uint32_t skips1, uint32_t repeats1, double frames)
 {
@@ -1214,7 +1214,7 @@ inline double driftPpm(uint32_t skips0, uint32_t repeats0, uint32_t skips1, uint
                       : 0.0;
 }
 
-// Render blocks that may touch a snapshot's ring (Decision 55). Render enter()s before it reads the selection and
+// Render blocks that may touch a snapshot's ring. Render enter()s before it reads the selection and
 // leave()s after its last ring access; main, after publishing a selection without the old ring, calls drained() before
 // it gives the hub reference back. Both sides fence seq_cst, so either main sees the block inside (and waits), or the
 // block reads main's new publication; leave() releases, so a block's ring reads happen before main's release.

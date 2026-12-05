@@ -19,8 +19,8 @@ final class EditorCoreTests: XCTestCase {
     s.instance.labelFollowsTrack = follows
     s.instance.clock.clockPort = clockPort
     s.config.trimMs = trimMs
-    s.useMigratedStudio()   // Task 17b: the test level and the trims go by the studio's ports
-    // A generic interface's 8.5 V output on the instance's device (Decision 56): its test level clamps at ±8.5 V.
+    s.useMigratedStudio()   // The test level and the trims go by the studio's ports
+    // A generic interface's 8.5 V output on the instance's device: its test level clamps at ±8.5 V.
     s.studio.ports.append(StudioPort(name: "generic.out1", label: "MOTU out 1", kind: "level", module: "generic", device: "dev1",
                                      channel: 21, voltsFs: 8.5))
     s.bridge.state = .running
@@ -292,7 +292,7 @@ final class EditorCoreTests: XCTestCase {
     XCTAssertEqual(c.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(port: "es8.out1", scale: 1.02, offset: 0)))
   }
 
-  /// Task 17b: the plug-in clamps a test level to the port's ±voltsFs (10 V on Expert Sleepers outputs, 8.5 V here).
+  /// The plug-in clamps a test level to the port's ±voltsFs (10 V on Expert Sleepers outputs, 8.5 V here).
   func testTestLevelIsClampedToThePortsVoltsAndNonFiniteIsRefused() {
     var c = ready()
     XCTAssertEqual(c.setTestLevel(port: "es8.out3", volts: 20, now: t0), [.send(.testLevel(port: "es8.out3", volts: 10))],
@@ -325,7 +325,7 @@ final class EditorCoreTests: XCTestCase {
     XCTAssertEqual(d.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(port: "generic.out1", scale: 1.1, offset: 0)), "clamped to the bounds")
   }
 
-  /// Task 17b (Codex item 89): the envelope input by name: an input port of the instance's device in `studio.ports`,
+  /// The envelope input by name: an input port of the instance's device in `studio.ports`,
   /// available; else nothing is sent. Copied only when it differs from the snapshot's `EnvSettings.inputPort`.
   func testTheEnvelopeInputByName() throws {
     var s = try Snapshot.decode(payload(role: "cv"))
@@ -352,7 +352,7 @@ final class EditorCoreTests: XCTestCase {
     XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es8.in1"), now: t0).isEmpty, "the snapshot's already")
   }
 
-  /// T16-2: ⌘Z restores an envelope's input by name and never as v0.1's number: an unresolved input (input 0) stays.
+  /// ⌘Z restores an envelope's input by name and never as v0.1's number: an unresolved input (input 0) stays.
   func testUndoNeverRebindsAnUnresolvedEnvelopeInput() throws {
     var s = try Snapshot.decode(payload(role: "cv"))
     s.instance.cv.mod.env[0].trigger = "input"

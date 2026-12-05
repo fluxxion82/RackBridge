@@ -14,7 +14,7 @@ bool hasDevice(const Studio& s, const std::string& id) {
   return std::any_of(s.devices.begin(), s.devices.end(), [&](const StudioDevice& d) { return d.id == id; });
 }
 
-// A level or Cv12 output of the studio (an output trim's port, design §10).
+// A level or Cv12 output of the studio (an output trim's port).
 bool trimmable(const StudioTable& t, const std::string& name) {
   const TableOutput* o = t.output(t.outputOrdinal(name));
   return o && o->kind != JackKind::Gate;
@@ -101,7 +101,7 @@ std::optional<StudioConfig> studioApplied(const StudioConfig& current, const std
   next.version = std::max(next.version, 3);
   next.studioRefused.clear();
   next.studioAsRead.clear();
-  const LegacyKeys k = v2View(s, next.outputTrims);   // the in-memory v2 view (Decision 39), as the reader sets it
+  const LegacyKeys k = v2View(s, next.outputTrims);   // the in-memory v2 view, as the reader sets it
   next.deviceName = k.deviceName;
   next.es8OutDeviceChannels = k.outs;
   next.es8InDeviceChannels = k.ins;

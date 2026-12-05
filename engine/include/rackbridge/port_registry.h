@@ -24,13 +24,13 @@ struct PortStatus {
   std::optional<std::string> reserved;
 };
 
-// Main-thread object (the bridge guards it with a mutex). Never touched by the audio thread. M7: sized by the studio
+// Main-thread object (the bridge guards it with a mutex). Never touched by the audio thread. Sized by the studio
 // table (ordinals 0..size()-1); a port outside that range is Invalid.
 class PortRegistry {
 public:
   explicit PortRegistry(int ports = 0)
       : owners_(size_t(ports < 0 ? 0 : ports > kMaxPorts ? kMaxPorts : ports)), reserved_(owners_.size()) {}
-  // M7 (design §6.2): a new studio epoch: `ports` ordinals exist, nobody holds or reserves any (the bridge re-takes the
+  // A new studio epoch: `ports` ordinals exist, nobody holds or reserves any (the bridge re-takes the
   // old claims by name, in instance order). Counts as a change.
   void reset(int ports);
   int size() const { return int(owners_.size()); }

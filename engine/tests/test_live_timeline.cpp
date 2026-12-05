@@ -1,4 +1,4 @@
-// M7 phase D (design §8.3): FrameLock, liveSampleToHost, hostToDeviceSample.
+// FrameLock, liveSampleToHost, hostToDeviceSample.
 #include "doctest/doctest.h"
 #include "rackbridge/live_timeline.h"
 #include <array>
@@ -124,7 +124,7 @@ TEST_CASE("frame lock: a cycle Live did not call us in is a dropout: unlocked, t
   REQUIRE(c7[0].locked);
   CHECK(c7[0].liveSample == 5000 + 7 * 256);
   CHECK(r.lock.locks() == 2);
-  CHECK(r.lock.losses() == 1);           // review round 2: the loss stays counted after the relock
+  CHECK(r.lock.losses() == 1);           // The loss stays counted after the relock
 }
 
 TEST_CASE("frame lock: a device overload (sample time skips ahead) does not add up: unlocked until re-locked") {
@@ -303,7 +303,7 @@ TEST_CASE("conversions: hostToDeviceSample is signed, treats bad scalars as 1 an
   CHECK(nanosPerFrame(-1.0, 1.0) == 0.0);
 }
 
-TEST_CASE("frame lock (review round 1): a record published between a block's host time and its anchor read is no dropout") {
+TEST_CASE("frame lock: a record published between a block's host time and its anchor read is no dropout") {
   // Live's blocks of cycle k at k.start + 0.2 ms and + 3 ms (128 frames each). The second block takes its host time, then
   // the tap publishes record k+1 (starting after that host time) before the block reads the anchor: the window record
   // k+1 closes is cycle k's, and it must count this very block.
@@ -337,7 +337,7 @@ TEST_CASE("frame lock (review round 1): a record published between a block's hos
   }
 }
 
-TEST_CASE("frame lock (review round 1): a failed read keeps the lock and hands back the last accepted record") {
+TEST_CASE("frame lock: a failed read keeps the lock and hands back the last accepted record") {
   Run r;
   for (int64_t k = 0; k < 4; ++k) r.cycle(k, {256}, true);
   REQUIRE(r.lock.locked());
@@ -387,7 +387,7 @@ TEST_CASE("stampAtHost: a timed command becomes DueHost at Live's sample plus Δ
   CHECK(silence.timeBase == TimeBase::Cycle);
 }
 
-// ---- Task 15a (v8, review F10, Decision 33; Codex items 85, 92, 94): the most blocks a single Live cycle held ----
+// ---- The most blocks a single Live cycle held ----
 
 namespace {
 
@@ -403,7 +403,7 @@ enum class Order { TapBefore, TapAfter, ReadsMissed, RecordBetween };
 // One Live cycle in the given order. TapBefore/TapAfter: the tap's record of cycle k before or after the cycle's blocks
 // read it. ReadsMissed (tap before): the blocks of every odd cycle read the previous record (the write was in flight),
 // so one window spans two cycles. RecordBetween (tap before): in every third cycle the next record lands between the
-// last block's host-time read and its anchor read (review round 1's case).
+// last block's host-time read and its anchor read (a regression case).
 struct SplitRun {
   LiveSim live;
   FrameLock lock;
@@ -433,7 +433,7 @@ struct SplitRun {
 
 }  // namespace
 
-TEST_CASE("frame lock (Task 15a): the most blocks per Live cycle, per cycle, in every publication order") {
+TEST_CASE("frame lock: the most blocks per Live cycle, per cycle, in every publication order") {
   for (Order order : {Order::TapBefore, Order::TapAfter, Order::ReadsMissed, Order::RecordBetween}) {
     for (bool threeAndOne : {false, true}) {
       CAPTURE(int(order));
@@ -449,7 +449,7 @@ TEST_CASE("frame lock (Task 15a): the most blocks per Live cycle, per cycle, in 
   }
 }
 
-TEST_CASE("frame lock (Task 15a): a new timeline resets the carried cycle; nothing of the old timeline is added") {
+TEST_CASE("frame lock: a new timeline resets the carried cycle; nothing of the old timeline is added") {
   for (Order order : {Order::TapBefore, Order::TapAfter}) {
     CAPTURE(int(order));
     SplitRun r;
@@ -465,7 +465,7 @@ TEST_CASE("frame lock (Task 15a): a new timeline resets the carried cycle; nothi
   }
 }
 
-TEST_CASE("frame lock (Task 15a, Codex item 94): no record, then a restart at the same sample origin, keeps the maximum") {
+TEST_CASE("frame lock: no record, then a restart at the same sample origin, keeps the maximum") {
   SplitRun r;
   for (int64_t k = 0; k < 6; ++k) r.cycle(k, {128, 128}, Order::TapBefore);   // cycle 4 confirmed: Live sample 6024
   REQUIRE(r.lock.locked());
@@ -483,7 +483,7 @@ TEST_CASE("frame lock (Task 15a, Codex item 94): no record, then a restart at th
   CHECK(r.lock.maxBlocksPerCycle() == 2);
 }
 
-TEST_CASE("frame lock (Task 15a): an unjudged (overflowed) window changes nothing; reset keeps the maximum") {
+TEST_CASE("frame lock: an unjudged (overflowed) window changes nothing; reset keeps the maximum") {
   Run r;
   r.live.B = 4096;
   for (int64_t k = 0; k < 3; ++k) r.cycle(k, {2048, 2048}, true);
@@ -499,11 +499,11 @@ TEST_CASE("frame lock (Task 15a): an unjudged (overflowed) window changes nothin
   CHECK(r.lock.maxBlocksPerCycle() == 2);
 }
 
-// ---- Task 15c (S12-A, Step 12s's 10:57:00; review fix, Codex round 1 on v9.14): one long stall is one loss ----
+// ---- One long stall is one loss ----
 
 namespace {
 
-// Live 64 frames at 48 kHz, the tap publishing after Live's blocks (Step 12s's order): the stale limit is
+// Live 64 frames at 48 kHz, the tap publishing after Live's blocks (the recorded order): the stale limit is
 // 4 x 1.333 ms + 2.5 ms = 7.833 ms after the newest record's start. Each block's losses are tallied by the reason the
 // lock reports when its count moves (the bridge's TimelineRecord tallies the same way).
 struct StallRun {
@@ -524,7 +524,7 @@ struct StallRun {
 
 }  // namespace
 
-TEST_CASE("frame lock (Task 15c, S12-A): a stall inside one Live cycle is one loss, not a loss, a relock and a loss") {
+TEST_CASE("frame lock (S12-A): a stall inside one Live cycle is one loss, not a loss, a relock and a loss") {
   StallRun s;
   REQUIRE(s.r.lock.locked());
   const uint32_t locks0 = s.r.lock.locks(), losses0 = s.r.lock.losses();
@@ -558,7 +558,7 @@ TEST_CASE("frame lock (Task 15c, S12-A): a stall inside one Live cycle is one lo
   CHECK(s.r.lock.losses() == s.sum());       // losses = the sum of the reasons
 }
 
-TEST_CASE("frame lock (Task 15c, S12-A): a block just inside the new record's stale limit relocks on [K-1, K) as before") {
+TEST_CASE("frame lock (S12-A): a block just inside the new record's stale limit relocks on [K-1, K) as before") {
   StallRun s;
   REQUIRE(s.r.lock.locked());
   const uint32_t locks0 = s.r.lock.locks(), losses0 = s.r.lock.losses();
@@ -575,10 +575,10 @@ TEST_CASE("frame lock (Task 15c, S12-A): a block just inside the new record's st
   CHECK(s.r.lock.losses() == s.sum());
 }
 
-TEST_CASE("frame lock (Task 15c, Codex round 1 on v9.14): while locked, a mismatch read late stays a mismatch") {
+TEST_CASE("frame lock: while locked, a mismatch read late stays a mismatch") {
   // The history-overflow case's 384-frame offset mismatch at 4096-frame cycles (stale limit 4 x 85.33 + 2.5 = 343.8 ms),
   // its closing record read 344 ms after its start: confirmation runs first while locked, so the loss is the Mismatch it
-  // finds (Gate D always fails it), never a Stale (which a corroborated break may excuse); the stale check that follows
+  // finds, never a Stale (which a corroborated break may excuse); the stale check that follows
   // finds the lock already lost and counts nothing.
   Run r;
   r.live.B = 4096;

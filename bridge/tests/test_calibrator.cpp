@@ -1,4 +1,4 @@
-// The calibration run end to end with fakes (design §9): a fake clock that moves only when the calibrator waits, a
+// The calibration run end to end with fakes: a fake clock that moves only when the calibrator waits, a
 // sink that records every level, and a source that renders the simulated oscillator for the commanded voltage after
 // a programmable delay.
 #include "doctest/doctest.h"
@@ -457,7 +457,7 @@ TEST_CASE("calibrator: an unstable scout step is measured once more after the pa
 TEST_CASE("calibrator: the references bound the drift to the end; one that fails (driftReference) or jumps aborts the run") {
   {
     // Silent from 21.6 s: the last fine step is done, the final reference (about 21.8 s) hears nothing twice: the
-    // drift after the reference before it is unbounded (design §13, driftReference).
+    // drift after the reference before it is unbounded (driftReference).
     auto rig = std::make_unique<Rig>();
     rig->source.silentAfter = 21.6;
     CHECK(rig->run(range(-1.0, 3.0)) == CalPhase::Aborted);
@@ -488,7 +488,7 @@ TEST_CASE("calibrator: the references bound the drift to the end; one that fails
 }
 
 TEST_CASE("calibrator: an input lost or changed in rate after the final reference publishes no result") {
-  // Phase B Codex review: finish() follows the final reference without reading a window; the input it was measured
+  // finish() follows the final reference without reading a window; the input it was measured
   // on must still be there, or the run is not trusted. The same run once to the end gives the tick count.
   int ticks = 0;
   {
@@ -516,7 +516,7 @@ TEST_CASE("calibrator: an input lost or changed in rate after the final referenc
   }
 }
 
-TEST_CASE("calibrator (M7 Task 17a): the sweep range stays within 90 % of the port's volts at full scale") {
+TEST_CASE("calibrator: the sweep range stays within 90 % of the port's volts at full scale") {
   std::string err;
   CalibrationRequest r = range(-4.0, 7.5);   // a 10 V port: as before
   CHECK(r.portVolts == 10.0);

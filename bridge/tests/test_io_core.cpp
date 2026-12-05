@@ -875,7 +875,7 @@ TEST_CASE("io core: an older ClockConfig anchored into the next cycle never over
   }
 }
 
-// ---- M2: several clock entries, leases, suspension silencing (Task 7) ----
+// ---- Several clock entries, leases, suspension silencing ----
 
 TEST_CASE("io core: a suspended slot is silenced every cycle: its gates go low, its CVs hold, its deadlines drop; a gate pushed after the lift lands") {
   Rig r;
@@ -909,8 +909,8 @@ TEST_CASE("io core: a suspended slot is silenced every cycle: its gates go low, 
 }
 
 TEST_CASE("io core: a calibration level popped while the slot is suspended is discarded; other control commands drain as before") {
-  // M3: the calibrator's levels ride the control ring flagged kSetCvCalibration. A suspension holds CV levels, so a
-  // level queued before an export or a deactivation must not land behind it; the M2 test level still does.
+  // The calibrator's levels ride the control ring flagged kSetCvCalibration. A suspension holds CV levels, so a
+  // level queued before an export or a deactivation must not land behind it; the test level still does.
   Rig r;
   const uint32_t id = r.io->allocate();
   Command level = setCv(id, 1, 0.3f);
@@ -948,7 +948,7 @@ TEST_CASE("io core: a calibration level popped while the slot is suspended is di
 }
 
 TEST_CASE("io core: a calibration level stamped before a suspension lifted before the drain is discarded") {
-  // M3 (Codex round 3): a suspension shorter than an io cycle (an export's or a deactivation's, lifted by the next
+  // A suspension shorter than an io cycle (an export's or a deactivation's, lifted by the next
   // real-time block before this thread drains) leaves no flag to see, but the count moved since main stamped the level.
   Rig r;
   const uint32_t id = r.io->allocate();
@@ -978,7 +978,7 @@ TEST_CASE("io core: a calibration level stamped before a suspension lifted befor
 }
 
 TEST_CASE("io core: a calibration level stamped after the suspension counted and popped while suspended is discarded") {
-  // The flag's half of the discard (task 8 review M1): the stamp matches the count, so only the suspension flag
+  // The flag's half of the discard: the stamp matches the count, so only the suspension flag
   // keeps the level off the port; once lifted, a level stamped again lands.
   Rig r;
   const uint32_t id = r.io->allocate();
@@ -1007,7 +1007,7 @@ TEST_CASE("io core: a calibration level stamped after the suspension counted and
 }
 
 TEST_CASE("io core: a calibration level queued, then invalidated, then drained is discarded; one stamped after the invalidation lands") {
-  // M3 (Codex Phase B interleave, item 1): Cancel joins the worker and stops the capture but leaves the generation,
+  // Cancel joins the worker and stops the capture but leaves the generation,
   // the revision and the suspension count as they were, so a level already on the control ring would still land.
   // The abort first invalidates the slot's calibration levels; the io thread drops one whose stamp is stale.
   Rig r;
@@ -1272,7 +1272,7 @@ TEST_CASE("io core: reclaim clears the published lease and clock revisions of a 
   CHECK(r.io->clockRevision(a) == 0);
 }
 
-TEST_CASE("io core (v9): a DueHost command converts with the filtered device timeline; Cycle stamps keep the raw cycle") {
+TEST_CASE("io core: a DueHost command converts with the filtered device timeline; Cycle stamps keep the raw cycle") {
   // The rig's device: 512-frame cycles at 48 kHz, its output host time on a straight line. After 2 s the HAL stamps a late
   // anchor period: 16 cycles (8192 frames) whose outputHostNanos are 2 ms late. Raw stamps would put a command due on the
   // line 96 frames early; the filtered timeline keeps it within 3 frames.
@@ -1306,7 +1306,7 @@ TEST_CASE("io core (v9): a DueHost command converts with the filtered device tim
   CHECK(c.unanchored == 0);
 }
 
-TEST_CASE("io core (v9.2): the timeline filter's ready flag: false from prepare(), true after 1 s of valid cycles") {
+TEST_CASE("io core: the timeline filter's ready flag: false from prepare(), true after 1 s of valid cycles") {
   Rig r;   // 512-frame cycles at 48 kHz: 1 s is 94 cycles (93.75)
   CHECK_FALSE(r.io->timelineReadyFlag().load());
   for (int k = 0; k < 50; ++k) r.run();
@@ -1317,7 +1317,7 @@ TEST_CASE("io core (v9.2): the timeline filter's ready flag: false from prepare(
   CHECK(r.io->timelineReadyFlag().load());
   r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
   CHECK_FALSE(r.io->timelineReadyFlag().load());
-  // Phase D fixes B (Codex fixD #6): a synthesised cycle that closes the start's fast-down window before ready restarts
+  // A synthesised cycle that closes the start's fast-down window before ready restarts
   // the warm-up: 93 valid cycles, then one without stamps (the window's 1 s is past): 94 valid cycles more to ready.
   for (int k = 0; k < 93; ++k) r.run();
   r.run(false);
@@ -1327,12 +1327,12 @@ TEST_CASE("io core (v9.2): the timeline filter's ready flag: false from prepare(
   CHECK(r.io->timelineReadyFlag().load());
 }
 
-TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a late period keeps the line: no re-anchor, conversions on it") {
-  // Codex's sequence: 48 kHz / 256-frame cycles, after warm-up a +2 ms late anchor period of 32 cycles whose 11th cycle
+TEST_CASE("a cycle without timestamps inside a late period keeps the line: no re-anchor, conversions on it") {
+  // Sequence: 48 kHz / 256-frame cycles, after warm-up a +2 ms late anchor period of 32 cycles whose 11th cycle
   // has no valid timestamps. Before the fix the filter re-anchored on the late stamp after the gap: a gate-on due at N + 80
   // converted after it and its gate-off due at N + 128 landed 96 frames early. Now the line runs on through the gap:
   // conversions after it are on the line (within 3 frames), the filter never re-anchors, and nothing is cut (nothing of
-  // the instance was pending at the gap; phase D fixes D: a command pending across it would be cut).
+  // the instance was pending at the gap; a command pending across it would be cut).
   Rig r;
   const uint32_t id = r.io->allocate();
   constexpr int kF = 256;
@@ -1372,7 +1372,7 @@ TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a
 }
 
 namespace {
-// Phase D fixes (G2): a DueHost gate command for out 2 at the host time of device sample `sample` on the rig's line.
+// A DueHost gate command for out 2 at the host time of device sample `sample` on the rig's line.
 struct DueRig : Rig {
   CycleInfo ref{};
   uint32_t id{0};
@@ -1384,7 +1384,7 @@ struct DueRig : Rig {
   uint64_t hostOf(int64_t s) const {
     return ref.outputHostNanos + uint64_t(std::llround(double(s - ref.outputSample) * double(kCycleNanos) / kFrames));
   }
-  Command gate(bool on, int64_t s) const {   // stamped now: the instance's current cut generation (phase D fixes E)
+  Command gate(bool on, int64_t s) const {   // stamped now: the instance's current cut generation
     Command c = cmd(id, CommandType::SetGate);
     c.port = out(2);
     c.value = on ? 1.f : 0.f;
@@ -1397,8 +1397,8 @@ struct DueRig : Rig {
 }  // namespace
 
 
-TEST_CASE("phase D fixes D: a cycle without timestamps cuts an instance with DueHost commands drained or pending: nothing of it survives") {
-  // T12-2 and Codex's v9.7 counter-example: an on pending for two buffers on, its off drained in a cycle without a valid
+TEST_CASE("a cycle without timestamps cuts an instance with DueHost commands drained or pending: nothing of it survives") {
+  // An on pending for two buffers on, its off drained in a cycle without a valid
   // anchor. The cut discards both: the gate (high from an earlier note) goes low and never rises again; counted.
   for (const bool drained : {true, false}) {
     CAPTURE(drained);
@@ -1423,7 +1423,7 @@ TEST_CASE("phase D fixes D: a cycle without timestamps cuts an instance with Due
   }
 }
 
-TEST_CASE("phase D fixes D, E (Codex fixD3 #2, fixD4 #3): a filter re-anchor would invert a gate pair; it cuts the instance instead") {
+TEST_CASE("a filter re-anchor would invert a gate pair; it cuts the instance instead") {
   // 48 kHz / 256: a persistent +2 ms host step at cycle 400 (the loop's first); about 1 s later the filter's step rule
   // re-anchors (cycle K). An on converted on the old line two cycles before (its deadline H = that cycle's output host
   // time + 16 ms) and its off drained in cycle K on the new line, due at H + 208333 ns. A model of the two conversions
@@ -1480,13 +1480,13 @@ TEST_CASE("phase D fixes D, E (Codex fixD3 #2, fixD4 #3): a filter re-anchor wou
     r.io->render(c, r.ptrs.data(), kChans);
     CHECK(r.allZero(1));
   }
-  CHECK(offDue < onDue);   // the model: mixed lines invert the pair (Codex: 154971 then 154890)
+  CHECK(offDue < onDue);   // the model: mixed lines invert the pair
   MESSAGE("on converted at " << onDue << " (old line), off at " << offDue << " (new line): " << (onDue - offDue) << " frames earlier");
   CHECK(r.io->cuts(id) == 1);
   CHECK(r.io->counters().unanchored == 1);   // the off, drained in the anomaly
 }
 
-TEST_CASE("phase D fixes D: a sample-time break restarts the line: an instance with commands pending from the old line is cut") {
+TEST_CASE("a sample-time break restarts the line: an instance with commands pending from the old line is cut") {
   Rig r;
   const uint32_t id = r.io->allocate();
   constexpr int kF = 256;
@@ -1504,7 +1504,7 @@ TEST_CASE("phase D fixes D: a sample-time break restarts the line: an instance w
   CHECK(r.io->cuts(id) == 1);
 }
 
-TEST_CASE("phase D fixes D: a line restart with nothing pending cuts nothing; a cycle without timestamps and nothing pending neither") {
+TEST_CASE("a line restart with nothing pending cuts nothing; a cycle without timestamps and nothing pending neither") {
   DueRig r;
   r.run(false);
   r.run();
@@ -1517,7 +1517,7 @@ TEST_CASE("phase D fixes D: a line restart with nothing pending cuts nothing; a 
   CHECK(r.at(1, kFrames - 1) == 0.5f);   // a sounding gate is not an outstanding command: kept (the producer owns it)
 }
 
-TEST_CASE("phase D fixes D (the discard invariant; Codex fixD3 #1): a CV port turned gate is low after its queued low is discarded, whatever discards it") {
+TEST_CASE("a CV port turned gate is low after its queued low is discarded, whatever discards it") {
   // The instance drove out 2 as a CV at 5 V; its settings made out 2 a gate and its low is queued (due two buffers on).
   // Before it renders, the instance's commands are discarded: a Silence (a short bypass's lift), a cut, a timeline hold,
   // a freeze (a render-offline suspension). Each leaves out 2 low, not at 5 V.
@@ -1543,7 +1543,7 @@ TEST_CASE("phase D fixes D (the discard invariant; Codex fixD3 #1): a CV port tu
   }
 }
 
-TEST_CASE("phase D fixes D: at a cut the instance's clock runs on from its last anchor until the liveness window, as through a timeline hold") {
+TEST_CASE("at a cut the instance's clock runs on from its last anchor until the liveness window, as through a timeline hold") {
   // The clock (outs 1-3) runs from Transports applied each cycle; a cut (a cycle without timestamps with a DueHost command
   // drained) drops nothing of the clock but its pending Transports: the pulses go on, the run line stays high; with no
   // Transport for 0.25 s (the renderer's liveness window) the clock stops, as it does through a long hold; the next
@@ -1575,8 +1575,8 @@ TEST_CASE("phase D fixes D: at a cut the instance's clock runs on from its last 
   CHECK(r.at(1, kFrames - 1) == 0.f);     // stopped by the liveness window
 }
 
-TEST_CASE("phase D fixes E (Codex fixD4 #2): every discard lowers the ports the instance's current role makes gates, by the lease's identity") {
-  // Codex's sequence: out 2 holds 5 V as a CV; a revision-2 grant makes it a voice gate and its low is pending; a
+TEST_CASE("every discard lowers the ports the instance's current role makes gates, by the lease's identity") {
+  // Sequence: out 2 holds 5 V as a CV; a revision-2 grant makes it a voice gate and its low is pending; a
   // revision-3 grant keeps it a gate but drops that pending low (another revision); the instance is then cut (a DueHost
   // command pending across a cycle without timestamps). Neither a gate command nor the port's remembered kind names out 2
   // as a gate: only the grant's identity (SetGatePorts) does. Likewise a Silence, a timeline hold and a freeze.
@@ -1621,7 +1621,7 @@ TEST_CASE("phase D fixes E (Codex fixD4 #2): every discard lowers the ports the 
   }
 }
 
-TEST_CASE("phase D fixes E (Codex fixD4 #1): a command stamped before a cut and pushed after it is dropped by the cut generation") {
+TEST_CASE("a command stamped before a cut and pushed after it is dropped by the cut generation") {
   // The interleaving, deterministically: the render thread reads the cut generation at its block's start and stamps a
   // gate-on, then pauses before pushing it; the io thread drains the block's earlier command in a cycle without
   // timestamps and cuts the instance (cuts moves); the render thread resumes and pushes the old gate-on; the next valid
@@ -1643,7 +1643,7 @@ TEST_CASE("phase D fixes E (Codex fixD4 #1): a command stamped before a cut and 
   CHECK(r.at(1, kFrames - 1) == 0.5f);
 }
 
-TEST_CASE("phase D fixes F (Codex fixD5 #2): through the io core, a cut, Silence or suspension of B leaves A's port while their leases overlap") {
+TEST_CASE("through the io core, a cut, Silence or suspension of B leaves A's port while their leases overlap") {
   // A holds out 2 at 5 V (revision 3). B's grant making out 2 its gate drains first (B's slot comes first), A's shrink only
   // in a later cycle: the leases overlap. B is cut (a cycle without timestamps with a DueHost command drained), silenced
   // or suspended: out 2 keeps A's 5 V; after A's shrink drains out 2 is 0 (B's owed low).
@@ -1697,7 +1697,7 @@ TEST_CASE("phase D fixes F (Codex fixD5 #2): through the io core, a cut, Silence
   }
 }
 
-// ---- M7 Task 15c (S12-B; Codex rounds 1 and 2 on v9.14): every cut classified on the io thread, at the cut ----
+// ---- Every cut classified on the io thread, at the cut ----
 
 namespace {
 
@@ -1756,8 +1756,8 @@ struct CutRig : Rig {
 
 }  // namespace
 
-TEST_CASE("io core (Task 15c): a sample-time break with commands pending on two instances: one event, two eligible cuts, 6 + 6 discards") {
-  // Step 12s's 10:59:47 shape: the ES-8 broke (its samples left the line), Live untouched; both instances had commands
+TEST_CASE("io core: a sample-time break with commands pending on two instances: one event, two eligible cuts, 6 + 6 discards") {
+  // The shape of a recorded break: the ES-8 broke (its samples left the line), Live untouched; both instances had commands
   // pending from the old line and six more drained in the break's cycle.
   CutRig r;
   const uint32_t a = r.io->allocate(), b = r.io->allocate();
@@ -1779,7 +1779,7 @@ TEST_CASE("io core (Task 15c): a sample-time break with commands pending on two 
   CHECK(r.io->counters().unanchored == 12);
 }
 
-TEST_CASE("io core (Task 15c): a stretch without timestamps is undecided (a gauge), then decided by the next valid cycle") {
+TEST_CASE("io core: a stretch without timestamps is undecided (a gauge), then decided by the next valid cycle") {
   for (const bool breaks : {true, false}) {
     CAPTURE(breaks);
     CutRig r;
@@ -1812,7 +1812,7 @@ TEST_CASE("io core (Task 15c): a stretch without timestamps is undecided (a gaug
   }
 }
 
-TEST_CASE("io core (Task 15c): a stretch without timestamps longer than 0.25 s times out: InvalidTimeout, the gauges 0 when it fires") {
+TEST_CASE("io core: a stretch without timestamps longer than 0.25 s times out: InvalidTimeout, the gauges 0 when it fires") {
   CutRig r;
   const uint32_t a = r.io->allocate();
   r.push(a, 2, 2, r.sample + 8 * kFrames);
@@ -1836,7 +1836,7 @@ TEST_CASE("io core (Task 15c): a stretch without timestamps longer than 0.25 s t
   CHECK(rec.eligibleCuts == 0);
 }
 
-TEST_CASE("io core (Task 15c): a fast-down and a step re-anchor on continuous samples are ContinuousReanchor (failing)") {
+TEST_CASE("io core: a fast-down and a step re-anchor on continuous samples are ContinuousReanchor (failing)") {
   // A command due 40 ms ahead is pushed every cycle, so the instance always has one pending from the line before.
   const auto pushAhead = [](Rig& r, uint32_t id) {
     Command c = cmd(id, CommandType::SetGate);
@@ -1885,7 +1885,7 @@ TEST_CASE("io core (Task 15c): a fast-down and a step re-anchor on continuous sa
   }
 }
 
-TEST_CASE("io core (Task 15c): a full pending list is PendingFull; a command the line cannot place is Unplaceable (both failing)") {
+TEST_CASE("io core: a full pending list is PendingFull; a command the line cannot place is Unplaceable (both failing)") {
   SUBCASE("pending full") {
     CutRig r;
     const uint32_t a = r.io->allocate();
@@ -1925,7 +1925,7 @@ TEST_CASE("io core (Task 15c): a full pending list is PendingFull; a command the
   }
 }
 
-TEST_CASE("io core (Task 15c, Codex round 2 on v9.14): the three-plus-one: four cuts for one event, the instance's second is OverBound") {
+TEST_CASE("io core: the three-plus-one: four cuts for one event, the instance's second is OverBound") {
   // Three instances with commands pending; a cycle without timestamps cuts all three (undecided); A's producers push
   // again and a second cycle without timestamps cuts A again; the stretch ends in a break: one event, at most one
   // eligible cut per instance: A's second cut is OverBound (failing) and fails the run.
@@ -1957,7 +1957,7 @@ TEST_CASE("io core (Task 15c, Codex round 2 on v9.14): the three-plus-one: four 
   CHECK(rec.undecidedCuts == 0);
 }
 
-TEST_CASE("io core (Task 15c): a Cycle-timebase command with no cycle to map onto is unanchoredOther: dropped, no cut") {
+TEST_CASE("io core: a Cycle-timebase command with no cycle to map onto is unanchoredOther: dropped, no cut") {
   CutRig r;
   const uint32_t a = r.io->allocate();
   Command old = setCv(a, 2, 0.5f);
@@ -1971,7 +1971,7 @@ TEST_CASE("io core (Task 15c): a Cycle-timebase command with no cycle to map ont
   CHECK(r.io->cuts(a) == 0);
 }
 
-TEST_CASE("io core (Task 15c): prepare() zeroes the record, its gauges included") {
+TEST_CASE("io core: prepare() zeroes the record, its gauges included") {
   CutRig r;
   const uint32_t a = r.io->allocate();
   r.push(a, 2, 3, r.sample + 8 * kFrames);
@@ -1981,8 +1981,8 @@ TEST_CASE("io core (Task 15c): prepare() zeroes the record, its gauges included"
   CHECK(recordOf(*r.io) == CutRecord{});
 }
 
-TEST_CASE("cut record (Task 15c): an interrupted publication is never read half-done; a cut and its discards share an interval") {
-  // The two records the io core publishes around Step 12s's break (from the io core itself), then the same pair through a
+TEST_CASE("cut record: an interrupted publication is never read half-done; a cut and its discards share an interval") {
+  // The two records the io core publishes around a recorded break (from the io core itself), then the same pair through a
   // publication paused between its halves while main reads twice: main keeps the last whole record both times, so across
   // its two snapshots the two cuts and their twelve discards arrive in the same interval.
   CutRig r;
@@ -2023,7 +2023,7 @@ TEST_CASE("cut record (Task 15c): an interrupted publication is never read half-
   CHECK(snapshot2.events - snapshot1.events == 1);
 }
 
-TEST_CASE("io core (Task 15c fixes, Codex review of 43aee1c #3): undecided cuts belong to instances, not slots") {
+TEST_CASE("io core: undecided cuts belong to instances, not slots") {
   // A and B cut without timestamps (undecided); A detaches before the stretch ends (its slot retired, a zombie): both were
   // live during the event's span, so both cuts are eligible, one per instance.
   {
@@ -2084,7 +2084,7 @@ TEST_CASE("io core (Task 15c fixes, Codex review of 43aee1c #3): undecided cuts 
   }
 }
 
-TEST_CASE("io core (Task 15c fixes, Codex confirmation of 4870de7 #1): a bookkeeping overflow is reported, never merged into another instance") {
+TEST_CASE("io core: a bookkeeping overflow is reported, never merged into another instance") {
   // A keeper instance stays; one slot is cut and handed to a new instance every 64-frame cycle without timestamps, 34
   // distinct instances inside 0.25 s: the table tracks 32, the rest are counted untracked (never folded into an older
   // instance's entry, never a false OverBound); at the break every tracked instance's one cut is eligible.

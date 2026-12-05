@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase E (design §4.2): the notice table. Each notice's predicate and its one action; the rack's
+/// The notice table. Each notice's predicate and its one action; the rack's
 /// problem (`RackProblem`: refused, lost, offline, stopped) at most once, in that precedence; the other notices listed
 /// beside it as before, whatever the bridge's state.
 final class NoticesTests: XCTestCase {
@@ -74,7 +74,7 @@ final class NoticesTests: XCTestCase {
                    "Reconnect the device, then press Restart audio.")
   }
 
-  /// offline: the instance's interface record has status offline (design §2.4: the first use and an unplugged cable).
+  /// offline: the instance's interface record has status offline.
   /// Show: Edit setup at the Audio interface. Another interface of the setup offline is not this notice.
   func testOffline() throws {
     let s = playing(offline)
@@ -158,14 +158,14 @@ final class NoticesTests: XCTestCase {
     XCTAssertEqual(RackProblem(s), .noInterface)
     let n = try XCTUnwrap(notice(s, "noInterface"))
     XCTAssertEqual(n.text, "No audio interface is chosen yet, so nothing plays. Choose the one RackBridge plays on.")
-    XCTAssertEqual(n.level, .warning, "Phase G: a new install's setup starts empty")
+    XCTAssertEqual(n.level, .warning, "a new install's setup starts empty")
     XCTAssertEqual(n.action, .show(.setup(focus: .audioInterface)))
     XCTAssertEqual(ids(s), ["noInterface"], "not also stopped")
     XCTAssertEqual(RackProblem(playing { stopped(&$0); $0.instanceDevice = "dev2" }), .noInterface, "no record of its own")
     XCTAssertNil(RackProblem(playing { $0.studio.devices = [] }), "playing: no problem, whatever the records say")
   }
 
-  /// Design §2.1 and review round 1: the rack header has no status line, so there the refused and the stopped notices say
+  /// And the rack header has no status line, so there the refused and the stopped notices say
   /// why; the instance level keeps the short text beside its status line, which says it.
   func testTheRackLevelSaysWhy() throws {
     let refusedSnap = playing(refused)
@@ -250,7 +250,7 @@ final class NoticesTests: XCTestCase {
     XCTAssertEqual(ids(playing { refused(&$0); $0.studio.devices = [] }), ["refused"])
   }
 
-  /// The other notices keep their place and their action around the problem, whatever the state (design §2.1).
+  /// The other notices keep their place and their action around the problem, whatever the state.
   func testTheOtherNoticesStayBesideTheProblem() throws {
     let s = playing { s in
       offline(&s)

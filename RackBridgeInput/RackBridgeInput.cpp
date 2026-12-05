@@ -42,7 +42,7 @@ std::string cfString(CFStringRef s)
 
 // The devices CoreAudio lists (any with an output or an input stream: a studio device read only for its inputs may have
 // no output), each with its UID and name: what a studio or Live record's name is placed in (the name rule; the bridge's
-// resolveStudioDevice, and Task 19a's source rule). Property reads only: nothing is opened here. Main only.
+// resolveStudioDevice, and the source rule). Property reads only: nothing is opened here. Main only.
 std::vector<NamedDevice> presentDevices()
 {
   std::vector<NamedDevice> out;
@@ -111,7 +111,7 @@ private:
   double mVolts{0.0}, mPeak{0.0};
 };
 
-// A text box that shows the whole of a text (design §9.2's status lines are as long as a port, a trim date, a reference
+// A text box that shows the whole of a text (the status lines are as long as a port, a trim date, a reference
 // and a device name): rackbridge::input::fitText wraps it to at most `maxLines` lines at `size`, shrinking to `minSize`
 // when that is not enough, measured with the graphics' own font. The lines are centred as a block. Main only (Draw).
 class FitText final : public IControl
@@ -165,7 +165,7 @@ private:
   rackbridge::input::FittedText mFit;
 };
 
-// M7 (design §9.2): the port picker. A line naming the port; a click opens a menu of the studio's inputs grouped by
+// The port picker. A line naming the port; a click opens a menu of the studio's inputs grouped by
 // module, an AC-coupled one greyed (not selectable). Main only (the editor); the rows come from the config poll.
 class PortPicker final : public IControl
 {
@@ -283,7 +283,7 @@ RackBridgeInput::~RackBridgeInput()
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (mIdleTicks.load() != 0 && std::chrono::steady_clock::now() < deadline)
     std::this_thread::yield();
-  // Task 19a: the hub references go back only once no render block can read their rings: a publication without any
+  // The hub references go back only once no render block can read their rings: a publication without any
   // ring first, then the pins drained within what is left of the same deadline; else they are leaked (the device stays
   // open for the process: never free a ring a block might still read). The AUv2's off-main disposal may run this:
   // release() is serialised by the hub's mutex and its listener guard keeps late notifications away.
@@ -308,10 +308,10 @@ void RackBridgeInput::ProcessBlock(sample** inputs, sample** outputs, int nFrame
 {
   const int nIn = NInChansConnected();
   const int nOut = NOutChansConnected();
-  // Decision 52: one seqlocked read (a torn one keeps the last good copy), automation's request applied while the port
+  // One seqlocked read (a torn one keeps the last good copy), automation's request applied while the port
   // is an es8 input, then the chosen snapshot's gain and offset, or silence when it is not valid. No lock, no string.
-  // Task 19a (Decision 55): the pins first (a ring the snapshot names stays allocated until leave()), then the snapshot's
-  // source decides: host audio (Task 19's path), a refused direct port (literal 0 V), or one host block read from the
+  // The pins first (a ring the snapshot names stays allocated until leave()), then the snapshot's
+  // source decides: host audio, a refused direct port (literal 0 V), or one host block read from the
   // capture ring. A torn read never falls back to a remembered ring (it may be released): tornBlock.
   mRenderPins.enter();
   const bool fresh = mView.update(mCell);
@@ -368,7 +368,7 @@ void RackBridgeInput::OnReset()
 void RackBridgeInput::PublishLocked()
 {
   const std::string port = rackbridge::input::effectivePort(mInputPort, GetParam(kParamInput)->Int());
-  // Task 19a: the source rule on main's cached device list (no HAL call off main), then the reference's whole
+  // The source rule on main's cached device list (no HAL call off main), then the reference's whole
   // transition: on main the new reference is acquired before anything is published (moving between two ports of one
   // device never closes it); off main nothing changes and main reconciles at its next tick. An unplaced name needs no
   // tick of its own: the config poll re-reads the device list and comes back here every second. 19a-R1: nothing is
@@ -410,7 +410,7 @@ bool RackBridgeInput::SerializeState(IByteChunk& chunk) const
 
 int RackBridgeInput::UnserializeState(const IByteChunk& chunk, int startPos)
 {
-  // The whole chunk is validated before anything is committed (Decision 41): the header and its JSON, then every
+  // The whole chunk is validated before anything is committed: the header and its JSON, then every
   // parameter finite. A refusal changes nothing.
   rackbridge::input::ChunkState st;
   std::string error;
@@ -460,7 +460,7 @@ void RackBridgeInput::PickPort(const std::string& port)
     EndInformHostOfParamChangeFromUI(kParamInput);
     SendParameterValueFromDelegate(kParamInput, normalized, true);
   }
-  // Gate F #1: the saved port moved (any port: es9.in11 changes only the chunk, which no parameter edit reports).
+  // The saved port moved (any port: es9.in11 changes only the chunk, which no parameter edit reports).
   if (step.stateMoved)
     MarkStateDirty();
 }
@@ -494,7 +494,7 @@ void RackBridgeInput::LoadConfig(bool force)
     if (mConfigStamp != -1)
       changed = true;
     if (changed)
-      read = rackbridge::firstRunConfig();   // gone or never there (Phase G): no trims, no input port, every input raw
+      read = rackbridge::firstRunConfig();   // gone or never there: no trims, no input port, every input raw
     mConfigStamp = -1;
   }
   else
@@ -503,18 +503,18 @@ void RackBridgeInput::LoadConfig(bool force)
     if (force || stamp != mConfigStamp)
     {
       std::ifstream file(mConfigPath, std::ios::binary);
-      // Gate F #3: a refused studio (a fault part way, or a v3 file that does not parse) is taken as refused, never as
+      // A refused studio (a fault part way, or a v3 file that does not parse) is taken as refused, never as
       // the part read. Nothing: a file that cannot be read whole (readWholeText) or another unreadable text (the bridge
       // replaces it).
       if (std::optional<std::string> text = rackbridge::input::readWholeText(file, (long long) st.st_size))
         read = rackbridge::input::readConfigText(*text);
-      // Phase G review: the stamp advances only with a config taken, so a failed read is retried at every poll (read
+      // Review: the stamp advances only with a config taken, so a failed read is retried at every poll (read
       // permission restored changes neither the bytes nor the modification time).
       if (read)
         mConfigStamp = stamp;
     }
   }
-  // The devices at every poll, whether or not the file changed (M4 review: an interface swapped for another with the
+  // The devices at every poll, whether or not the file changed (an interface swapped for another with the
   // same name, or one that appears later, picks that device's trims).
   std::vector<NamedDevice> present = mNoDevice ? std::vector<NamedDevice>{} : presentDevices();
   std::lock_guard<std::mutex> lock(mStateMutex);
@@ -539,7 +539,7 @@ void RackBridgeInput::OnIdle()
     return;
   const auto now = std::chrono::steady_clock::now();
   // The reconciliation: automation's request folded into the port (an es8 port follows it, another module's ignores it).
-  // The request is read under the lock (Task 19 review #2): an AU SetState on the host's state thread clears it with the
+  // The request is read under the lock: an AU SetState on the host's state thread clears it with the
   // recall, so an older request read before the lock could otherwise be folded over the recalled port.
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
@@ -550,7 +550,7 @@ void RackBridgeInput::OnIdle()
       mRequestedEs8.compare_exchange_strong(req, int8_t(-1), std::memory_order_acq_rel);   // a newer request stays
     }
   }
-  // Task 19a: a reference an off-main writer (AU's SetState) left for main; references whose drain timed out. 19a-R1:
+  // A reference an off-main writer (AU's SetState) left for main; references whose drain timed out. 19a-R1:
   // render's request for a direct port taken (the first one acquires the device), or none for kDirectUnused (released).
   {
     std::lock_guard<std::mutex> lock(mStateMutex);

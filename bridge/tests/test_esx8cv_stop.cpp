@@ -4,7 +4,7 @@
 #include "rackbridge/studio_table.h"
 using namespace iocorefix;
 
-TEST_CASE("M7: the stop's presentation wait covers the ESX-8CV flush (design §7.3), in buffers shorter than a round") {
+TEST_CASE("the stop's presentation wait covers the ESX-8CV flush, in buffers shorter than a round") {
   Studio s;
   s.devices.push_back({"dev1", "ES8-UID", "ES-8"});
   s.liveDevice = {"CL-UID", "Clarett 8Pre", 1};

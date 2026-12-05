@@ -22,10 +22,10 @@ struct TablesView: View {
         }
         ForEach(s.calibrations, id: \.self) { name in
           let selected = s.calibration.library?.name == name
-          // A plain row (fix F): the name takes what the line leaves, shortened in the middle (a name may be 64 bytes,
+          // A plain row the name takes what the line leaves, shortened in the middle (a name may be 64 bytes,
           // wider than 420 pt); Delete at its size. As a LabeledContent (0.2.1) a long name pushed the row past 420 pt.
           HStack(spacing: 8) {
-            // Selecting shows the table's curve and summary below the list, or "imported" (design §6).
+            // Selecting shows the table's curve and summary below the list, or "imported".
             Button { state.selectCalibration(selected ? nil : name) } label: {
               MenuChoiceLabel(title: name, marked: selected)
                 .lineLimit(1)

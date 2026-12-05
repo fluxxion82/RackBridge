@@ -43,7 +43,7 @@ using Calls = std::vector<std::string>;
 
 }  // namespace
 
-TEST_CASE("Task 15b: requestBufferFrames sets the size once and reads it back once") {
+TEST_CASE("requestBufferFrames sets the size once and reads it back once") {
   FakeHal f;
   CHECK(requestBufferFrames(f.hal(), "ES-8", 128) == "");
   CHECK(f.calls == Calls{"range", "set 128", "get"});
@@ -57,7 +57,7 @@ TEST_CASE("Task 15b: requestBufferFrames sets the size once and reads it back on
   }
 }
 
-TEST_CASE("Task 15b: each of requestBufferFrames' five failures gives its own text and calls nothing after it") {
+TEST_CASE("each of requestBufferFrames' five failures gives its own text and calls nothing after it") {
   {
     FakeHal f;
     f.rangeFails = true;

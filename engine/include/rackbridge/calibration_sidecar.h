@@ -1,5 +1,5 @@
 #pragma once
-// The measurements behind a table (design §3.3): "<name>.json" next to "<name>.txt" in the calibration library,
+// The measurements behind a table: "<name>.json" next to "<name>.txt" in the calibration library,
 // invisible to the library's listing. Written by the bridge's CalibrationLibrary::save, read back by
 // CalibrationLibrary::sidecar for the editor's curve. Pure; allocates; main or worker thread. Not in the
 // -Werror=function-effects list.
@@ -34,9 +34,9 @@ struct CalibrationSidecar {
   int version{kVersion};
   std::string date;                  // local time of the save, "YYYY-MM-DDTHH:MM:SS"
   int outputPort{0};                 // the ES-8 output (1..8) the table was measured on; 0 = unknown or another module's
-  std::string outputPortName;        // M7 (design §5.4): the output port's name ("es3.out2"); read as "es8.out<outputPort>"
+  std::string outputPortName;        // The output port's name ("es3.out2"); read as "es8.out<outputPort>"
                                      // when the key is absent (a v0.1 sidecar). The version stays 1.
-  double voltsFs{10.0};              // M7 Task 17a (Decision 56): the output port's volts at full scale +1.0 when measured;
+  double voltsFs{10.0};              // The output port's volts at full scale +1.0 when measured;
                                      // written always, read as 10 when absent or not a number in 1..20 V. The version stays 1.
   std::string inputDevice;           // the capture device's name, UID and 1-based channel
   std::string inputUid;

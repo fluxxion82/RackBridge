@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The modulators section of the Voice, CV and Mixer pages (M5 design §8; M6 design §6, §7, §9), above the routes. Titled
+/// The modulators section of the Voice, CV and Mixer pages, above the routes. Titled
 /// with the role ("Voice modulators": each role's generators are its own). LFO 1, LFO 2, Env 1 and Env 2 are one line
 /// each (name, a thumbnail with the live dot, the key values, where it is routed); a click opens a row (the open one
 /// closes) with its shape panel, knobs and menus. The section starts collapsed while no route of the role reads a
@@ -38,7 +38,7 @@ struct ModulatorsSectionView: View {
   }
 }
 
-/// M6 (design §8.3): a page whose route rows can ask for their modulator: on `revealSerial` it scrolls to the row that
+/// A page whose route rows can ask for their modulator: on `revealSerial` it scrolls to the row that
 /// opened (each row carries its id: "lfo1" … "env2").
 struct ModulatorScroll<Content: View>: View {
   @EnvironmentObject var state: RackBridgeState
@@ -73,15 +73,15 @@ struct DisclosureHeader: View {
   }
 }
 
-/// A modulator row's one line (design §7): a chevron, the name, a thumbnail of its shape with the live dot, the key values
+/// A modulator row's one line: a chevron, the name, a thumbnail of its shape with the live dot, the key values
 /// and where it is routed. A click opens or closes the row. Laid out without a Spacer (in Live an HStack with a Spacer laid
 /// its children out at their ideal width: HeaderView's NoticeRow): the summary takes what the line leaves and truncates; the routing never does.
-/// Fix E (review 17-18 (a)(iv), (b)3): the line is a plain row, not a Button's label (the layout that worked in Live,
+/// The line is a plain row, not a Button's label (the layout that worked in Live,
 /// commit 3fdce20), and the button that opens and closes the row is a clear overlay of exactly the line's laid-out frame:
 /// the row's body (the panel, the menus, the knobs, the Trigger button, the gaps between them) is outside it, so no press
 /// there reaches the disclosure. VoiceOver sees the line as one button.
 struct ModulatorLineView<Thumbnail: View>: View {
-  /// Fix H5: the layout harness's seam (`textDrawScale`); 1 in the plug-in.
+  /// The layout harness's seam (`textDrawScale`); 1 in the plug-in.
   @Environment(\.textDrawScale) private var drawScale
   let title: String
   let summary: String
@@ -99,9 +99,9 @@ struct ModulatorLineView<Thumbnail: View>: View {
         .frame(width: 10)
       Text(title).frame(width: 44, alignment: .leading)
       thumbnail.frame(width: 40, height: 16)
-      // Fix G (gate F): in Live the collapsed Env line's summary and routing ran into the right edge. The summary asks
-      // for little with no width proposed; the routing is sized first and is never `fixedSize`. Fix H5 (the Live
-      // checklist, Note 3): both are clipped to their frames: Live draws text wider than it lays it out, and at 420 pt the
+      // In Live the collapsed Env line's summary and routing ran into the right edge. The summary asks
+      // for little with no width proposed; the routing is sized first and is never `fixedSize`.
+      // Both are clipped to their frames: Live draws text wider than it lays it out, and at 420 pt the
       // Env summary ran over "not routed".
       Text(summary)
         .font(.caption)
@@ -116,7 +116,7 @@ struct ModulatorLineView<Thumbnail: View>: View {
         .truncationMode(.middle)
         .scaleEffect(x: drawScale, y: 1, anchor: .leading)
         .clipped()
-        .layoutPriority(1)   // where it goes stays whole at 420 pt; the summary gives way (fable round 1 #12)
+        .layoutPriority(1)   // where it goes stays whole at 420 pt; the summary gives way
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(title)
@@ -125,7 +125,7 @@ struct ModulatorLineView<Thumbnail: View>: View {
     .accessibilityAddTraits(.isButton)
     .accessibilityAction { toggle() }
     .overlay {
-      // A button so the click that activates a plug-in window that is not key opens the row (review 1-5 #2).
+      // A button so the click that activates a plug-in window that is not key opens the row.
       Button(action: toggle) { Color.clear.contentShape(Rectangle()) }
         .buttonStyle(.plain)
         .accessibilityHidden(true)
@@ -153,7 +153,7 @@ struct ChoiceMenu: View {
   let title: String
   let choices: [(choice: Choice, enabled: Bool)]
   let selected: String
-  /// Fix E: the menu's own label by choice id, shorter than the item's title (the polarity's range); VoiceOver and the
+  /// The menu's own label by choice id, shorter than the item's title (the polarity's range); VoiceOver and the
   /// items keep the full title.
   var labels: [String: String] = [:]
   let pick: (String) -> Void
@@ -186,7 +186,7 @@ struct ChoiceMenu: View {
   }
 }
 
-/// Fix E: the layout harness's seam. A click there would open a real menu from its offscreen window, which AppKit pops
+/// The layout harness's seam. A click there would open a real menu from its offscreen window, which AppKit pops
 /// up at the edge of the owner's screen; with `menusInert` the modulator rows' menus take no click (it falls to what is
 /// under them). Never set in the plug-in.
 private struct MenusInertKey: EnvironmentKey {
@@ -200,7 +200,7 @@ extension EnvironmentValues {
   }
 }
 
-/// Fix H5: the layout harness's seam. Live draws text about 6 % wider than SwiftUI measures it offscreen (memory note:
+/// The layout harness's seam. Live draws text about 6 % wider than SwiftUI measures it offscreen (memory note:
 /// live-swiftui-layout-debugging); with `textDrawScale` 1.06 the collapsed line's texts are drawn that much wider than
 /// laid out, so a bitmap check sees what Live would paint past their frames. Never set in the plug-in.
 private struct TextDrawScaleKey: EnvironmentKey {
@@ -214,7 +214,7 @@ extension EnvironmentValues {
   }
 }
 
-/// M6 (design §9.1): the one division menu in Live's notation (`1/8`, `1/8.`, `1/8T`), straight, dotted and triplet
+/// The one division menu in Live's notation (`1/8`, `1/8.`, `1/8T`), straight, dotted and triplet
 /// each a group; it sets both saved keys.
 struct DivisionMenu: View {
   @Environment(\.menusInert) private var inert
@@ -244,14 +244,14 @@ struct DivisionMenu: View {
   }
 }
 
-/// The height of a knob row (name, face, readout): a line holding a knob only sometimes keeps it (design §9.2: no jump).
-/// The knob's own height: the name's line, 2, the 36 pt face, 2, the 11 pt readout's line (fix A's readout font). The
-/// LFO row no longer needs it (fix D: its knobs are always laid out, hidden when not shown).
+/// The height of a knob row (name, face, readout): a line holding a knob only sometimes keeps it.
+/// The knob's own height: the name's line, 2, the 36 pt face, 2, the 11 pt readout's line (the readout font). The
+/// LFO row no longer needs it (its knobs are always laid out, hidden when not shown).
 let knobRowHeight: CGFloat = 67
 
 extension View {
-  /// Fix D (review 13-14 #5): laid out whether shown or not, so a line keeps its height and its controls' places whatever
-  /// the fonts (design §9.2: no jump); hidden, it is invisible, disabled and out of VoiceOver's and the mouse's way.
+  /// Laid out whether shown or not, so a line keeps its height and its controls' places whatever
+  /// the fonts; hidden, it is invisible, disabled and out of VoiceOver's and the mouse's way.
   func shown(_ on: Bool) -> some View {
     opacity(on ? 1 : 0)
       .disabled(!on)
@@ -260,7 +260,7 @@ extension View {
   }
 }
 
-/// Fix D (review 13-14 #5): reserves a menu's widest title beside the menu, so the controls after it stay put whatever
+/// Reserves a menu's widest title beside the menu, so the controls after it stay put whatever
 /// the current choice (the same control measures it, so Live's fonts measure it too).
 struct MenuWidthReserve: View {
   let titles: [String]
@@ -274,11 +274,11 @@ struct MenuWidthReserve: View {
   }
 }
 
-/// One LFO (design §7, §9): its line; open, the waveform panel, then shape, polarity and (Square) Width; Free or Sync with
-/// the Rate knob or the division menu in the same place, and Phase; the resets. Fix D (review 13-14 #5): Width, the Rate
+/// One LFO: its line; open, the waveform panel, then shape, polarity and (Square) Width; Free or Sync with
+/// the Rate knob or the division menu in the same place, and Phase; the resets. Fix D: Width, the Rate
 /// knob and the division menu are always laid out (one hidden), and the Shape and division menus reserve their widest
 /// title, so neither line's height nor any control's place moves with the shape, the timing or the division. Fix E
-/// (review 17-18 #1): the polarity menu shows the range alone ("±5 V", "0–10 V") and reserves the wider, so Width stays
+/// The polarity menu shows the range alone ("±5 V", "0–10 V") and reserves the wider, so Width stays
 /// put too, and the Shape line keeps more than 6 % of its width free at 420 pt (Live's wider text; the layout harness
 /// checks every row state at 396 pt).
 struct LfoRowView: View {
@@ -316,7 +316,7 @@ struct LfoRowView: View {
                       help: "Square: the high part of the cycle.") { set(ModulatorFields(width: $0)) }
             .shown(row.widthShown)
         }
-        // Timing: free or synced; the rate knob and the division menu swap in place (design §9.2).
+        // Timing: free or synced; the rate knob and the division menu swap in place.
         HStack(alignment: .center, spacing: 10) {
           Picker("\(row.title) timing", selection: Binding(get: { l.rateMode }, set: { set(ModulatorFields(rateMode: $0)) })) {
             ForEach(ModulatorChoices.rateModes) { Text($0.title).tag($0.id) }
@@ -361,11 +361,11 @@ struct LfoRowView: View {
       }
     }
     .padding(.vertical, 2)
-    .accessibilityElement(children: .contain)   // fix E: the row is no one element whose default action is its line's
+    .accessibilityElement(children: .contain)   // the row is no one element whose default action is its line's
   }
 }
 
-/// One envelope (design §7, §9, §10.1): its line; open, the trigger with its own line of a fixed height (Loop: Reset on
+/// One envelope: its line; open, the trigger with its own line of a fixed height (Loop: Reset on
 /// play; Gate: the Trigger button; Input: the input, the threshold and the Trigger button; Grid: the division), the ADSR
 /// panel, then Attack, Decay, Sustain, Release and Curve (Sustain and Release only for Gate and Input).
 struct EnvRowView: View {
@@ -375,7 +375,7 @@ struct EnvRowView: View {
 
   private func set(_ f: ModulatorFields) { state.setModulator(kind: .env, index: row.index, f, origin: row.origin) }
 
-  /// T17b-1: an input's label as the closed Input menu shows it, measured in the menu's font: at most as wide as
+  /// An input's label as the closed Input menu shows it, measured in the menu's font: at most as wide as
   /// "ES-8 in 12" (`PortTable.fitLabel`).
   static func inputLabel(_ label: String) -> String {
     #if os(macOS)
@@ -395,15 +395,15 @@ struct EnvRowView: View {
         EnvPanelView(index: row.index, settings: e, compact: true)
       }
       if expanded {
-        // Fix G: 4 pt apart: the Input line (trigger, input, "above", threshold, Trigger) at its ideal width was 338 pt,
+        // 4 pt apart: the Input line (trigger, input, "above", threshold, Trigger) at its ideal width was 338 pt,
         // past the 336 pt a 396 pt page leaves a row.
         HStack(spacing: 4) {
           ChoiceMenu("\(row.title) trigger", row.triggers, selected: e.trigger) { set(ModulatorFields(trigger: $0)) }
             .help("Loop: cycles attack and decay. Gate: each voice's gate (Voice only). Input: an input above a threshold. Grid: Live's song position.")
           switch row.extra {
           case .input:
-            // Task 17b: by port (the instance device's inputs; an unresolved one red with its reason, as routes).
-            // T17b-1: the closed label no wider than "ES-8 in 12" (the line was sized for ES-8 labels): a generic
+            // By port (the instance device's inputs; an unresolved one red with its reason, as routes).
+            // The closed label no wider than "ES-8 in 12" (the line was sized for ES-8 labels): a generic
             // interface's label loses its module's middle, keeps its jack ("MOTU…ck1 in 12"); the items, the help and
             // VoiceOver keep the full label.
             ChoiceMenu("\(row.title) input", row.inputs, selected: e.inputName ?? "",
@@ -439,7 +439,7 @@ struct EnvRowView: View {
         .controlSize(.small)
         .frame(height: 24, alignment: .leading)
         EnvPanelView(index: row.index, settings: e).frame(height: 56)
-        // Fix E: 8 pt apart, five 60 pt columns (332 pt) leave the line 6 % free at 420 pt like the text lines (the harness's 396 pt check).
+        // 8 pt apart, five 60 pt columns (332 pt) leave the line 6 % free at 420 pt like the text lines (the harness's 396 pt check).
         HStack(alignment: .top, spacing: 8) {
           KnobControl(title: "Attack", value: e.attackMs, scale: .envTime(default: row.defaults.attackMs), format: .milliseconds) {
             set(ModulatorFields(attackMs: $0))
@@ -457,7 +457,7 @@ struct EnvRowView: View {
             Text(EnvRow.fallCaption)
               .font(.caption)
               .foregroundStyle(.secondary)
-              .frame(width: 110, height: knobRowHeight, alignment: .leading)   // fix G: wraps in the frame, no fixedSize
+              .frame(width: 110, height: knobRowHeight, alignment: .leading)   // wraps in the frame, no fixedSize
           }
           KnobControl(title: "Curve", value: e.curve, scale: .curve, format: .curve, help: "Every stage alike.") {
             set(ModulatorFields(curve: $0))
@@ -473,20 +473,20 @@ struct EnvRowView: View {
       }
     }
     .padding(.vertical, 2)
-    .accessibilityElement(children: .contain)   // fix E: the row is no one element whose default action is its line's
+    .accessibilityElement(children: .contain)   // the row is no one element whose default action is its line's
   }
 }
 
-/// M6 (design §10.1): the Trigger button, momentary. Pressed, the envelope reads high (a Gate envelope's every voice
-/// copy, an Input envelope whatever its input); released, low. Fix D (Codex gate 3 #1, review 13-14 #3): one press for
+/// The Trigger button, momentary. Pressed, the envelope reads high (a Gate envelope's every voice
+/// copy, an Input envelope whatever its input); released, low. Fix D: one press for
 /// the mouse and VoiceOver (`TriggerPress`, kept by `TriggerPressBox`): the mouse holds it until it lets go, inside the
 /// button or not; VoiceOver presses it for half a second (a cancellable timer that releases only its own press).
 /// Disabled or gone while held (the row collapses, the trigger changes, the page changes), it releases. A state load
-/// (`editEpoch`) releases it too (Codex confirmation of fix D #1): the plug-in lets its buttons go at a load, so a press
+/// (`editEpoch`) releases it too: the plug-in lets its buttons go at a load, so a press
 /// kept here would make the next activation (VoiceOver's, or the pointer taking over a pulse) send nothing while the
 /// envelope stays released. The release it sends is harmless where the plug-in let go already, and lets go of a press
 /// made after the load whose snapshot had not arrived yet; a hand still on the button presses again as it moves.
-/// Fix F (gate E: in Live a hold never fired, three builds running, and its mouse-up collapsed the row): the pointer is
+/// (in Live a hold never fired, three builds running, and its mouse-up collapsed the row): the pointer is
 /// AppKit's, not a SwiftUI gesture's. `TriggerMouseArea`, a clear view over the drawn button (the panel dot's pattern),
 /// takes the mouse-down itself (also the click that activates a window not key), so nothing in Live's window can cancel
 /// the press or hand its mouse-up to the row's line.
@@ -523,7 +523,7 @@ struct TriggerButton: View {
   }
 }
 
-/// Fix F: the Trigger button's pointer, an AppKit view over it. `down` runs at the mouse-down and again at each drag
+/// The Trigger button's pointer, an AppKit view over it. `down` runs at the mouse-down and again at each drag
 /// (a hand still on the button after a state load presses again); `up` at the mouse-up wherever it lands, or when the
 /// view leaves its window while held.
 struct TriggerMouseArea: NSViewRepresentable {
@@ -632,7 +632,7 @@ final class TriggerMouseNSView: NSView {
 }
 
 extension View {
-  /// Fix E (review 17-18 (b)3), fix G (gate F): a section's footer text, wrapped in the section's width (two lines at
+  /// A section's footer text, wrapped in the section's width (two lines at
   /// 420 pt). In Live the Routes and Modulators footers were drawn on one line, clipped at both ends, the page laid out
   /// wider than the window.
   func sectionFooter() -> some View {
@@ -642,7 +642,7 @@ extension View {
       .fitsWidth()
   }
 
-  /// Fix G (gate F): a text in a page takes the width its row gives it and never asks for more. It wraps (or, with
+  /// A text in a page takes the width its row gives it and never asks for more. It wraps (or, with
   /// `lines`, truncates after that many lines), and with no width proposed it asks for `ideal` points, not its one-line
   /// width: Live laid lines out at that width and widened the page past the window. No `fixedSize`, no Spacer beside
   /// it. The layout harness requires every page's ideal width to stay within 396 pt.
@@ -695,14 +695,14 @@ extension Array {
   }
 }
 
-/// Fix G: the width a page's text asks for when nothing is proposed (`fitsWidth`): a Form row keeps about 60 pt of
+/// The width a page's text asks for when nothing is proposed (`fitsWidth`): a Form row keeps about 60 pt of
 /// margins and insets, so a line of its own within 240 pt leaves room under 396 pt.
 enum TextWidth {
   static let ideal: CGFloat = 240
 }
 
 /// A field's unit beside it ("Hz", "%"), secondary, dimmed with the field when it is disabled (a Text does not dim on
-/// its own; task 13 review).
+/// its own).
 struct UnitLabel: View {
   let text: String
   @Environment(\.isEnabled) private var enabled
@@ -719,9 +719,9 @@ private func panelPoint(_ p: ShapePoint, _ size: CGSize, _ inset: CGFloat) -> CG
   CGPoint(x: inset + CGFloat(p.x) * (size.width - 2 * inset), y: inset + CGFloat(1 - p.y) * (size.height - 2 * inset))
 }
 
-/// M6 (design §6): an LFO's panel: its wave over one cycle from the reset point (the phase offset), the zero line, and a
+/// An LFO's panel: its wave over one cycle from the reset point (the phase offset), the zero line, and a
 /// cursor at the live phase moving on between snapshots. Random and Smooth random draw the values the last snapshots
-/// showed (steps or a line), the newest at the right. `compact`: the collapsed line's thumbnail. Fix D (review 13-14 #1):
+/// showed (steps or a line), the newest at the right. `compact`: the collapsed line's thumbnail. Fix D:
 /// the drawing and a thumbnail's dot redraw per snapshot only; the open panel's moving cursor is `PanelDot`'s.
 struct LfoPanelView: View {
   @EnvironmentObject var state: RackBridgeState
@@ -784,9 +784,9 @@ struct LfoPanelView: View {
   }
 }
 
-/// M6 (design §6): an envelope's panel: its stages from the settings on a compressed time scale (0.5 ms and 30 s both
+/// An envelope's panel: its stages from the settings on a compressed time scale (0.5 ms and 30 s both
 /// visible), the curve applied, a dot at the live stage and level moving on between snapshots along its stage.
-/// `compact`: the collapsed line's thumbnail. Fix D (review 13-14 #1): as the LFO's, the open panel's dot is `PanelDot`'s.
+/// `compact`: the collapsed line's thumbnail. Fix D: as the LFO's, the open panel's dot is `PanelDot`'s.
 struct EnvPanelView: View {
   @EnvironmentObject var state: RackBridgeState
   let index: Int
@@ -835,7 +835,7 @@ private func panelDot(_ g: GraphicsContext, _ c: CGPoint, compact: Bool) {
   g.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(.primary))
 }
 
-/// Fix D (review 13-14 #1): the open panel's moving dot, an AppKit view over the panel's Canvas. A SwiftUI
+/// The open panel's moving dot, an AppKit view over the panel's Canvas. A SwiftUI
 /// `TimelineView` tick updated the whole page (about 6 % of a core on the dense Voice page, whatever the panel's size);
 /// this view's timer only moves a small dot view (its layer: nothing is redrawn), at 25 Hz, and only while the dot moves
 /// (until `until`: its sample's horizon, `ModulatorMotion.lfoMovesUntil` / `envMovesUntil`) and its window is on screen
@@ -856,7 +856,7 @@ struct PanelDot: NSViewRepresentable {
 }
 
 /// `PanelDot`'s view: transparent, takes no clicks, holds the dot; the layout harness finds it to check where the panels
-/// animate. Fix H7 (the Live checklist, Note 2: the moving dot cost 8–9 % of a core): the dot is a sublayer of this
+/// animate. The dot is a sublayer of this
 /// layer-backed view, never redrawn, its moves without implicit animation and without frame notifications, so a tick
 /// changes one layer's position (offscreen, each tick had redrawn the dot's NSView: `scratchpad/m6/fixh/h7-before.log`).
 final class PanelDotNSView: NSView {
@@ -950,7 +950,7 @@ final class PanelDotNSView: NSView {
   }
 
   /// The window came or went, or was covered or uncovered: the dot goes where it is now before the timer is decided
-  /// (Codex confirmation of fix D #2: uncovered after its horizon, no timer runs and the dot stayed where the cover
+  /// (uncovered after its horizon, no timer runs and the dot stayed where the cover
   /// found it).
   private func shownChanged() {
     tick()

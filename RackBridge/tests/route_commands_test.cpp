@@ -38,7 +38,7 @@ InstanceState voiceState()
   return s;
 }
 
-// M6: a renderer whose ES-8 out N is device channel N - 1 (identity trims), rendering 256-frame cycles; out 1's samples.
+// A renderer whose ES-8 out N is device channel N - 1 (identity trims), rendering 256-frame cycles; out 1's samples.
 struct Out1
 {
   std::unique_ptr<Renderer> r{std::make_unique<Renderer>()};
@@ -90,7 +90,7 @@ TEST_CASE("route commands: payloads") {
       {R"({"source":1,"dest":"pitch","index":1,"mode":"fast"})", "addRoute: \"mode\" must be \"calibrated\" or \"raw\""},
       {R"({"source":1,"dest":"pitch","index":1,"quantize":1})", "addRoute: \"quantize\" must be a boolean"},
       {R"({"source":1,"dest":"pitch","index":1,"slewMs":"5"})", "addRoute: \"slewMs\" must be a finite number"},
-      // Review fix (Opus Tasks 4-5 #1): a port name too long to keep names no port (never ES-8 in 1).
+      // Review fix: a port name too long to keep names no port (never ES-8 in 1).
       {R"({"source":"abcdefghijklmnop.in3","dest":"pitch","index":1})", "addRoute: \"source\" must be an integer 1-8"},
   };
   for (const auto& [text, why] : bad)
@@ -99,7 +99,7 @@ TEST_CASE("route commands: payloads") {
     CHECK_FALSE(parseAddRoute(parse(text), e));
     CHECK(e == why);
   }
-  const auto g = parseAddRoute(parse(R"({"source":8,"dest":"aux","index":2})"), e);   // M5: Env 2 onto voice 2's Aux
+  const auto g = parseAddRoute(parse(R"({"source":8,"dest":"aux","index":2})"), e);   // Env 2 onto voice 2's Aux
   REQUIRE(g);
   CHECK(g->source == 8);
   CHECK(g->dest == RouteDest::VoiceAux);
@@ -114,7 +114,7 @@ TEST_CASE("route commands: payloads") {
   CHECK(e == "editRoute: \"offset\" must be a finite number");
   CHECK(parseRemoveRoute(parse(R"({"id":65535})"), e) == 65535);
   CHECK_FALSE(parseRemoveRoute(parse(R"({"id":"3"})"), e));
-  const auto m = parseMixerOutput(parse(R"({"out":8,"on":true})"), e);   // v0.1's form: slot n, es8.out<n> (Decision 38)
+  const auto m = parseMixerOutput(parse(R"({"out":8,"on":true})"), e);   // v0.1's form: slot n, es8.out<n>
   REQUIRE(m);
   CHECK(m->slot == 8);
   CHECK(m->port == "es8.out8");
@@ -124,7 +124,7 @@ TEST_CASE("route commands: payloads") {
   CHECK(parseSetInputs(parse(R"({"enabled":false})"), e) == false);
   CHECK_FALSE(parseSetInputs(parse(R"({"enabled":"no"})"), e));
   CHECK(e == "setInputs: \"enabled\" must be a boolean");
-  const auto t = parseStartTrim(parse(R"({"input":1,"reference":2})"), e, v01Ports());   // Decision 38: still accepted
+  const auto t = parseStartTrim(parse(R"({"input":1,"reference":2})"), e, v01Ports());   // Still accepted
   REQUIRE(t);
   CHECK(t->inputPort == "es8.in1");
   CHECK(t->referencePort == "es8.out2");
@@ -138,8 +138,8 @@ TEST_CASE("route commands: add, edit and remove against the active role") {
   CHECK(addRoute(s, pitch(1, 1), id) == "");
   CHECK(id == 1);
   REQUIRE(s.voice.routes.size() == 1);
-  CHECK(s.voice.routes[0].amount == 0.f);   // M6 (fable round 1 #6): born at depth 0, so On moves nothing yet
-  CHECK_FALSE(s.voice.routes[0].on);        // M6: born off
+  CHECK(s.voice.routes[0].amount == 0.f);   // Born at depth 0, so On moves nothing yet
+  CHECK_FALSE(s.voice.routes[0].on);        // Born off
   RouteFields f = pitch(2, 0);
   f.quantize = true;
   f.offset = 500;   // clamped to the unit's +-120 semitones
@@ -171,7 +171,7 @@ TEST_CASE("route commands: add, edit and remove against the active role") {
   CHECK_FALSE(s.voice.routes[1].quantize);
   CHECK_FALSE(s.voice.routes[1].on);
   CHECK(s.voice.routes[1].offset == 10.f);   // the raw unit's +-10 V
-  // A finite value beyond float range lands on its field's bound, never on the default (Codex fix E3).
+  // A finite value beyond float range lands on its field's bound, never on the default.
   e.fields = {};
   e.fields.mode = PitchMode::Calibrated;
   e.fields.amount = 1e100;
@@ -224,7 +224,7 @@ TEST_CASE("route commands: the Mixer's outputs and routes") {
   EditArgs e;
   e.id = 1;
   e.fields.index = 5;   // moves to out 5: out 3 keeps three
-  e.fields.on = true;   // M6: born off; switched on with the move
+  e.fields.on = true;   // Born off; switched on with the move
   CHECK(editRoute(s, e) == "");
   f.index = 3;
   CHECK(addRoute(s, f, id) == "");
@@ -310,7 +310,7 @@ TEST_CASE("route commands: the bank from the settings in force") {
   CHECK(dropped == 3);
 }
 
-TEST_CASE("route commands (M5): generator sources, the Voice aux destination and the Gate envelope's role") {
+TEST_CASE("route commands: generator sources, the Voice aux destination and the Gate envelope's role") {
   InstanceState s = voiceState();
   uint16_t id = 0;
   RouteFields f = pitch(int(RouteSource::Lfo1), 0);
@@ -348,7 +348,7 @@ TEST_CASE("route commands (M5): generator sources, the Voice aux destination and
   e.fields = {};
   e.fields.amount = 0.5;
   CHECK(editRoute(s, e) == "");                    // an edit of a route that reads another source is fine
-  // Decision 21: a route already reading the Gate envelope stays (it reads 0 V); it can be switched off, adjusted, or
+  // A route already reading the Gate envelope stays (it reads 0 V); it can be switched off, adjusted, or
   // moved to another source, and an edit that keeps its source is not an edit onto it.
   Route held;
   held.id = 900;
@@ -383,7 +383,7 @@ TEST_CASE("route commands (M5): generator sources, the Voice aux destination and
   CHECK(addRoute(s, f, id) == "");
 }
 
-TEST_CASE("route commands (M5): setModulator's payload, its refusals and its clamps") {
+TEST_CASE("route commands: setModulator's payload, its refusals and its clamps") {
   std::string e;
   const auto l = parseSetModulator(parse(R"({"kind":"lfo","index":2,"shape":"square","rateMode":"sync","division":"1/8",
       "divisionKind":"dotted","rateHz":1e300,"phase":-30,"polarity":"unipolar","width":99,"resetOnNote":true})"), e);
@@ -394,7 +394,7 @@ TEST_CASE("route commands (M5): setModulator's payload, its refusals and its cla
   CHECK(l->lfo.rateMode == LfoRateMode::Sync);
   CHECK(l->lfo.division == DivisionBase::Eighth);
   CHECK(l->lfo.divisionKind == DivisionKind::Dotted);
-  CHECK(l->lfo.rateHz == 100.0);      // clamped in double: 1e300 is the bound, not inf (the M4 fix E rule)
+  CHECK(l->lfo.rateHz == 100.0);      // clamped in double: 1e300 is the bound, not inf
   CHECK(l->lfo.phase == 0.0);
   CHECK(l->lfo.polarity == LfoPolarity::Unipolar);
   CHECK(l->lfo.width == 95.0);
@@ -443,7 +443,7 @@ TEST_CASE("route commands (M5): setModulator's payload, its refusals and its cla
   }
 }
 
-TEST_CASE("route commands (M5): setModulator edits the active role's generator, Gate only in a Voice") {
+TEST_CASE("route commands: setModulator edits the active role's generator, Gate only in a Voice") {
   InstanceState s = voiceState();
   std::string e;
   auto args = [&](const char* text) {
@@ -476,7 +476,7 @@ TEST_CASE("route commands (M5): setModulator edits the active role's generator, 
   CHECK(setModulator(s, args(R"({"kind":"lfo","index":1,"shape":"sine"})")) == "the Clock role has no modulators");
 }
 
-TEST_CASE("route commands (M5): the inputs read include an Input envelope's that a route reads") {
+TEST_CASE("route commands: the inputs read include an Input envelope's that a route reads") {
   InstanceState s;
   s.role = Role::Mixer;
   s.mixer.outputPorts[0] = "es8.out1";
@@ -484,7 +484,7 @@ TEST_CASE("route commands (M5): the inputs read include an Input envelope's that
   CHECK(inputsRead(s, v01Ports()) == 0);                       // Env 2 is a Loop
   s.mixer.mod.env[1].trigger = EnvTrigger::Input;
   s.mixer.mod.env[1].input = 3;
-  CHECK(inputsRead(s, v01Ports()) == 0b0100);                  // design §5: it turns the input path on like an input route
+  CHECK(inputsRead(s, v01Ports()) == 0b0100);                  // It turns the input path on like an input route
   s.mixer.routes[0].on = false;
   CHECK(inputsRead(s, v01Ports()) == 0);
   s.mixer.routes[0].on = true;
@@ -493,7 +493,7 @@ TEST_CASE("route commands (M5): the inputs read include an Input envelope's that
   CHECK(inputsRead(s, v01Ports()) == 0b0100);
 }
 
-TEST_CASE("route commands (M5): the bank carries the generators, each active voice's gate and Aux port") {
+TEST_CASE("route commands: the bank carries the generators, each active voice's gate and Aux port") {
   bridge::RoleSettings st;
   st.generation = 4;
   st.revision = 9;
@@ -542,7 +542,7 @@ TEST_CASE("route commands (M5): the bank carries the generators, each active voi
   CHECK(c.mod.lfo[0].shape == LfoShape::SawDown);
 }
 
-TEST_CASE("route commands (M6): a new route is born off, so it reads no input and moves nothing until switched on") {
+TEST_CASE("route commands: a new route is born off, so it reads no input and moves nothing until switched on") {
   InstanceState s = voiceState();
   uint16_t id = 0;
   REQUIRE(addRoute(s, pitch(1, 0), id) == "");   // ES-8 in 1 onto every voice's pitch: the old default
@@ -561,7 +561,7 @@ TEST_CASE("route commands (M6): a new route is born off, so it reads no input an
   CHECK(inputsRead(s, v01Ports()) == 0b0011);
 }
 
-TEST_CASE("route commands (M6): the Trigger button's payload and rules") {
+TEST_CASE("route commands: the Trigger button's payload and rules") {
   std::string e;
   const auto a = parseTriggerEnvelope(parse(R"({"index":2,"on":true})"), e);
   REQUIRE(a);
@@ -579,7 +579,7 @@ TEST_CASE("route commands (M6): the Trigger button's payload and rules") {
     CHECK_FALSE(parseTriggerEnvelope(parse(text), e));
     CHECK(e == why);
   }
-  InstanceState s = voiceState();   // Voice: Env 1 Gate, Env 2 Loop (M6 defaults)
+  InstanceState s = voiceState();   // Voice: Env 1 Gate, Env 2 Loop (defaults)
   uint8_t held = 0;
   CHECK(triggerEnvelope(s, TriggerArgs{1, true}, held) == "");
   CHECK(held == 0b01);
@@ -601,7 +601,7 @@ TEST_CASE("route commands (M6): the Trigger button's payload and rules") {
   CHECK(triggerEnvelope(s, TriggerArgs{1, true}, held) == "Env 1 is a Gate envelope: only a Voice instance has gates");
 }
 
-TEST_CASE("route commands (M6): a state load during a command is not the command's change (Codex plan round 2 #6)") {
+TEST_CASE("route commands: a state load during a command is not the command's change") {
   // The AU's state thread loads another state between OnMessage's two reads; the command itself (a Trigger press, a
   // refused edit) changed nothing, so the host is not told. A command that edits after the load is its change.
   InstanceState s = voiceState();
@@ -621,8 +621,8 @@ TEST_CASE("route commands (M6): a state load during a command is not the command
   CHECK(commandMovedState(quiet, SavedStamp{savedState(s, false), recalls}, lastLoad));
 }
 
-TEST_CASE("route commands (M6): the host is told the state changed when the saved state moved, whatever the command") {
-  // Codex plan round 1 #5: saveCalibration's "Save and use" assigns the voice's table with no setTable, so a list of
+TEST_CASE("route commands: the host is told the state changed when the saved state moved, whatever the command") {
+  // saveCalibration's "Save and use" assigns the voice's table with no setTable, so a list of
   // command names missed it. The plug-in compares the saved state before and after each command.
   InstanceState s = voiceState();
   const std::string before = savedState(s, false);
@@ -647,8 +647,8 @@ TEST_CASE("route commands (M6): the host is told the state changed when the save
   CHECK(savedState(s, true) != added);                 // the label following the track is saved with the state
 }
 
-TEST_CASE("route commands (M6): a removed route fades out in the bank before it leaves") {
-  // Codex gate 2 #2: a route leaves once the io thread has rendered the bank that switched it off for a whole fade
+TEST_CASE("route commands: a removed route fades out in the bank before it leaves") {
+  // A route leaves once the io thread has rendered the bank that switched it off for a whole fade
   // (`settled`: Bridge::routeFadeSettled, here a stand-in for the io core's count).
   uint32_t faded = 0;
   const auto settled = [&](uint32_t seq) { return int32_t(faded - seq) >= 0; };
@@ -676,13 +676,13 @@ TEST_CASE("route commands (M6): a removed route fades out in the bank before it 
   CHECK(fading.expire(settled));                 // rendered: drop it, republish
   CHECK(fading.empty());
   CHECK(fading.withFading(roleRoutes(s), s.role).size() == 1);
-  // A full list leaves no room: the fading route is dropped at once (as before M6); so is one whose id came back.
+  // A full list leaves no room: the fading route is dropped at once (as before); so is one whose id came back.
   for (int i = 0; i < 7; ++i) REQUIRE(addRoute(s, on, id) == "");
   REQUIRE(s.voice.routes.size() == 8);
   const Route last = s.voice.routes.back();
   REQUIRE(removeRoute(s, last.id) == "");
   fading.add(last);
-  REQUIRE(addRoute(s, on, id, fading.ids()) == "");   // Codex plan round 1 #7: a fading route's id is not handed out
+  REQUIRE(addRoute(s, on, id, fading.ids()) == "");   // A fading route's id is not handed out
   CHECK(id == last.id + 1);
   const std::vector<Route> published = [&] {   // what the last bank carried: the seven, and `last` before it went
     std::vector<Route> v;
@@ -708,7 +708,7 @@ TEST_CASE("route commands (M6): a removed route fades out in the bank before it 
   CHECK(fading.empty());
 }
 
-TEST_CASE("route commands (M6): only a route a bank carried retires; the bank never exceeds the count (Codex plan round 3 #2)") {
+TEST_CASE("route commands: only a route a bank carried retires; the bank never exceeds the count") {
   // A route removed before any bank carried it (deferred, or added and removed between banks) has nothing to fade:
   // retiring it would take a place from an audible route. And whatever the entries, the selection keeps the count.
   Route a = Route{1, 5, RouteDest::Mixer, 1};
@@ -740,7 +740,7 @@ TEST_CASE("route commands (M6): only a route a bank carried retires; the bank ne
   CHECK(std::none_of(out.begin(), out.end(), [](const Route& r) { return r.id == 9; }));
 }
 
-TEST_CASE("route commands (M6): a route removed and replaced at once fades out, rendered (Codex plan round 1 #7)") {
+TEST_CASE("route commands: a route removed and replaced at once fades out, rendered") {
   // A Mixer's out 1 full (four routes of +1 V each: amount 0, offset 1). Remove the highest id and add another source at
   // once: the new route must not take the removed one's id (the renderer would lose its state and drop it at once), and
   // the full output must keep the removed route fading in the bank (the new one waits for the fade).
@@ -790,7 +790,7 @@ TEST_CASE("route commands (M6): a route removed and replaced at once fades out, 
   CHECK(o.rec.back() == doctest::Approx(0.4f));   // the new route faded in
 }
 
-TEST_CASE("route commands (M6): a route moved onto a full output waits for the fade there, rendered (Codex plan round 2 #3)") {
+TEST_CASE("route commands: a route moved onto a full output waits for the fade there, rendered") {
   // Out 1 full (four +1 V routes), out 2 one. Remove one of out 1's and, before the next bank, move out 2's route onto
   // out 1 (legal in the state: out 1 holds three). The moved route is not what the last bank carried (its destination
   // changed), so it waits for the fade like a new route; the removed route keeps its place and fades.
@@ -846,7 +846,7 @@ TEST_CASE("route commands (M6): a route moved onto a full output waits for the f
   CHECK(o.rec.back() == doctest::Approx(0.4f));   // the moved route faded in on out 1
 }
 
-TEST_CASE("route commands (M6): an off route removed from a full bank starts its fade on the unchanged bank (Codex gate 2 #1)") {
+TEST_CASE("route commands: an off route removed from a full bank starts its fade on the unchanged bank") {
   // Review 6-12 #1 (its probe): Mixer out 1 holds four routes, the last one off (born off). Removing it leaves a bank
   // equal to the one published (its fading copy is that same off route, last), so PushRoutes publishes nothing; the
   // fade must still wait on the published bank and end, or the entry holds a place forever and a route added later
@@ -897,7 +897,7 @@ TEST_CASE("route commands (M6): an off route removed from a full bank starts its
 }
 
 namespace {
-// M6 (Codex gate 2 #2): the io core as the plug-in drives it: banks through IoCore::publishRoutes, cycles through its
+// The io core as the plug-in drives it: banks through IoCore::publishRoutes, cycles through its
 // io-thread entry (ES-8 out N on channel N - 1, 48 kHz); out 1's samples. A 0-frame cycle drains and renders nothing.
 struct Io
 {
@@ -931,7 +931,7 @@ struct Io
 };
 }  // namespace
 
-TEST_CASE("route commands (M6): a removed route leaves once the io thread rendered its fade, however late (Codex gate 2 #2)") {
+TEST_CASE("route commands: a removed route leaves once the io thread rendered its fade, however late") {
   // Out 1 full (four +1 V routes). Remove one: the bank that switches it off is published, then the io thread stalls
   // past any wall-clock hold, takes it with no frames rendered, and takes the next edit's bank in the same cycle. The
   // route must stay (fading) until those banks have rendered a whole fade, and leave only then: no step on out 1.
@@ -1009,8 +1009,8 @@ TEST_CASE("route commands (M6): a removed route leaves once the io thread render
   CHECK(io.rec.back() == doctest::Approx(0.3f));
 }
 
-TEST_CASE("route commands (M6): a state load lets the Trigger buttons go; a retried press does not outlive it") {
-  // Codex plan round 1 #4: a press whose push was refused (the control ring full) is retried by OnIdle; a load counted
+TEST_CASE("route commands: a state load lets the Trigger buttons go; a retried press does not outlive it") {
+  // A press whose push was refused (the control ring full) is retried by OnIdle; a load counted
   // meanwhile (its bank releases the buttons in the renderer) must not see it pushed again after that bank.
   InstanceState s = voiceState();
   TriggerButtons b;
@@ -1058,7 +1058,7 @@ TEST_CASE("route commands: the inputs' enable decision") {
   }
 }
 
-TEST_CASE("route commands: the readers of each input, by port name, every device-local input (gate F #9)") {
+TEST_CASE("route commands: the readers of each input, by port name, every device-local input") {
   InputReaders r;
   r.set(7, "Bass", {"es8.in1", "es8.in2"});
   r.set(3, "Lead", {"es8.in2"});
@@ -1066,7 +1066,7 @@ TEST_CASE("route commands: the readers of each input, by port name, every device
   CHECK(l["es8.in1"] == std::vector<std::string>{"Bass"});
   CHECK(l["es8.in2"] == std::vector<std::string>{"Lead", "Bass"});   // instance id order
   CHECK(l.count("es8.in3") == 0);
-  // Codex's sequence: a route reads an ES-9 input past the fourth (es9.in11): it is listed, not "no route reads it".
+  // Sequence: a route reads an ES-9 input past the fourth (es9.in11): it is listed, not "no route reads it".
   r.set(9, "Pad", {"es9.in11", "es9.in14"});
   l = r.byPort();
   CHECK(l["es9.in11"] == std::vector<std::string>{"Pad"});
@@ -1241,7 +1241,7 @@ TEST_CASE("route commands: the trim run's refusals in order, and its record") {
   both.settled = false;
   CHECK(trimRefusal(both) == "bridge stopped");   // the first that fails
 
-  OutputTrims trims;   // M7 Task 17a: the reference's trim by name, from the studio's outputTrims
+  OutputTrims trims;   // The reference's trim by name, from the studio's outputTrims
   trims["es8.out2"] = OutputTrim{1.04, -0.002};
   std::tm tm{};
   tm.tm_year = 126;
@@ -1269,7 +1269,7 @@ TEST_CASE("route commands: the trim run's refusals in order, and its record") {
 }
 
 TEST_CASE("route commands: a bank serves the recall its routes were read with, never a later one") {
-  // Codex round 1 #5, with a barrier: a state load lands between the capture and the push. The bank pushed serves the
+  // A state load lands between the capture and the push. The bank pushed serves the
   // count captured with its routes; the load stays owed and the next capture reads its routes with its count.
   std::mutex stateMutex;
   std::atomic<uint32_t> recalls{0};
@@ -1318,8 +1318,8 @@ TEST_CASE("route commands: a bank serves the recall its routes were read with, n
   CHECK(mismatched == 0);
 }
 
-TEST_CASE("route commands (M6): the snapshot's state-load count is read with the state it describes") {
-  // Codex plan round 1 #2: BuildSnapshot read the count before it took mStateMutex for the state, so an AU restore in
+TEST_CASE("route commands: the snapshot's state-load count is read with the state it describes") {
+  // BuildSnapshot read the count before it took mStateMutex for the state, so an AU restore in
   // between published the loaded settings with the old count, and the editor's undo history stayed live against them.
   // A mutex whose lock lets a load land first (the AU's state thread winning the race) shows the pairing.
   struct LoadFirst
@@ -1364,7 +1364,7 @@ TEST_CASE("route commands (M6): the snapshot's state-load count is read with the
   CHECK(seen == 2);
 }
 
-TEST_CASE("route commands (M6): an edit made before a state load the editor had not seen is refused (Codex plan round 2 #1)") {
+TEST_CASE("route commands: an edit made before a state load the editor had not seen is refused") {
   // The editor stamps the edit with the snapshot it showed: Voice, load count 1. A restore lands between the command's
   // creation and its handling (count 2, another state); the check, in the scope that would edit, refuses it.
   InstanceState s = voiceState();
@@ -1387,7 +1387,7 @@ TEST_CASE("route commands (M6): an edit made before a state load the editor had 
   CHECK(staleEdit(parse(R"({"expectStateLoads":"2"})"), s.role, recalls) == kStaleEdit);
 }
 
-TEST_CASE("route commands (M6): restoreModulation puts the role's generators and routes back as a whole (round 3)") {
+TEST_CASE("route commands: restoreModulation puts the role's generators and routes back as a whole (round 3)") {
   // The editor's undo: a state captured from a snapshot. Kept ids keep their place; a removed route comes back under its
   // id; a route the state has and the restore has not goes (the caller fades it); a fading id is not reused.
   InstanceState s = voiceState();
@@ -1456,7 +1456,7 @@ TEST_CASE("route commands (M6): restoreModulation puts the role's generators and
   }
 }
 
-TEST_CASE("route commands (M6): a restore keeps a loaded Gate envelope outside a Voice and the routes reading it (Codex plan round 3 #5)") {
+TEST_CASE("route commands: a restore keeps a loaded Gate envelope outside a Voice and the routes reading it") {
   // The loader keeps a hand-edited CV state's Gate envelope (it reads 0 V; the editor warns). Undoing an unrelated LFO edit
   // restores every generator: the unchanged Gate must not refuse the whole undo, and the route already reading it stays.
   // A restore that brings in a Gate, or a new route reading it, is still refused (left out).
@@ -1486,7 +1486,7 @@ TEST_CASE("route commands (M6): a restore keeps a loaded Gate envelope outside a
   CHECK(parseRestoreModulation(parse(R"({"generators":[],"routes":[]})"), err)->serial == 0);   // no serial: 0
 }
 
-TEST_CASE("route commands (M6): repeated restores never cut an audible route, rendered (Codex plan round 3 #2)") {
+TEST_CASE("route commands: repeated restores never cut an audible route, rendered") {
   // Out 1 full with routes 1-4 (+1 V each). Restore [2,3,4,5], then [2,3,4,6], then [3,4,7], publishing a bank between
   // restores (PushRoutes: bankRoutes of the last bank). 5 and 6 never reached a bank (deferred): they do not retire, so
   // they never take a place from 2, which must fade out on the last restore, not drop.
@@ -1509,7 +1509,7 @@ TEST_CASE("route commands (M6): repeated restores never cut an audible route, re
   int dropped = 0;
   Out1 o;
   std::vector<RouteBank> banks;
-  uint32_t seq = 0;   // the slots' sequences (fix B: published(seq) replaces the clock)
+  uint32_t seq = 0;   // the slots' sequences (published(seq) replaces the clock)
   banks.reserve(8);   // the renderer keeps a pointer to the bank in force
   const auto publish = [&] {
     const std::vector<Route> carried = banks.empty() ? std::vector<Route>{} : bankRoutes(banks.back());
@@ -1555,7 +1555,7 @@ TEST_CASE("route commands (M6): repeated restores never cut an audible route, re
 }
 
 TEST_CASE("route commands: Retry restarts once a requested input that is not active, and asks otherwise") {
-  // Codex round 1 #8: a transient failure (the latch on, the device running, no input read), Retry, then success.
+  // A transient failure (the latch on, the device running, no input read), Retry, then success.
   CHECK(inputsRequest(true, true, false) == InputsRequest::Restart);    // failed: this press restarts once
   CHECK(inputsRequest(true, true, false) == InputsRequest::Restart);    // still failing: the next press, once more
   CHECK(inputsRequest(true, true, true) == InputsRequest::Ask);         // the retry worked: nothing to restart
@@ -1564,7 +1564,7 @@ TEST_CASE("route commands: Retry restarts once a requested input that is not act
 }
 
 TEST_CASE("route commands: a trim result commits only with the tokens of its take") {
-  // Codex round 1 #3: M3's save protocol; each invalidation lands between the result and the commit.
+  // The save protocol; each invalidation lands between the result and the commit.
   const TrimTokens taken{5, 9, 2};
   CHECK(trimCommitStale(taken, taken, nullptr) == nullptr);
   CHECK(std::string(trimCommitStale(taken, TrimTokens{6, 9, 2}, nullptr)) == plugin::cal::kStateLoaded);   // an AU state load
@@ -1575,7 +1575,7 @@ TEST_CASE("route commands: a trim result commits only with the tokens of its tak
 }
 
 TEST_CASE("route commands: the trim hold's entry waits for the io thread; its exit reports the reference gone once") {
-  // Codex rounds 1 and 2: no test level before the routes faded out; the release itself is the bridge's (bridge tests).
+  // No test level before the routes faded out; the release itself is the bridge's (bridge tests).
   TrimHoldFacts f;
   f.referenceClaimed = f.leaseCurrent = true;
   CHECK(trimHoldStep(f) == TrimHoldStep::Wait);       // the fade not acknowledged yet
@@ -1640,7 +1640,7 @@ struct FakeHoldBridge
 }  // namespace
 
 TEST_CASE("route commands: a trim run's hold is released by its own token across the panel's session moves") {
-  // Codex round 3 #1: take (session 5), EndTrim advances the session, then the release, a repeated close, the reference's
+  // Take (session 5), EndTrim advances the session, then the release, a repeated close, the reference's
   // shrink, the fence. Every call carries the take's token; the hold is released and a new run can take it.
   FakeHoldBridge b;
   TrimHold<FakeHoldBridge> hold;
@@ -1693,7 +1693,7 @@ TEST_CASE("route commands: a trim run's hold is released by its own token across
   CHECK_FALSE(refused.held());
 }
 
-// Fix H3: the editor's size kept with the set. The pure parts: one word packs both halves, and a state's
+// The editor's size kept with the set. The pure parts: one word packs both halves, and a state's
 // "editorSize" is read only as two integers within iPlug2's limits (config.h: 420 x 320 to 4096 x 4096).
 TEST_CASE("editor size: packed as one word, read from a state only when valid") {
   const EditorLimits limits{420, 4096, 320, 4096};
@@ -1736,8 +1736,8 @@ TEST_CASE("editor size: a save on another thread never pairs a new width with an
 }
 
 
-TEST_CASE("route commands review fixes: unresolved inputs and Mixer slots are inactive, not dropped (Decision 11, 13)") {
-  // Decision 11: a route whose input does not resolve is left out of the bank and not counted; an Input envelope's
+TEST_CASE("route commands: unresolved inputs and Mixer slots are inactive, not dropped") {
+  // A route whose input does not resolve is left out of the bank and not counted; an Input envelope's
   // unresolved input reads low (input 0).
   bridge::RoleSettings cv;
   cv.generation = 1;
@@ -1756,7 +1756,7 @@ TEST_CASE("route commands review fixes: unresolved inputs and Mixer slots are in
   CHECK(b.routes[0].id == 2);
   CHECK(dropped == 0);
   CHECK(b.mod.env[0].input == 0);
-  // Opus Tasks 4-5 #4: a Mixer slot whose name does not resolve: its routes are inactive, not dropped; a slot whose
+  // A Mixer slot whose name does not resolve: its routes are inactive, not dropped; a slot whose
   // claim failed on a port that resolves still drops them.
   bridge::RoleSettings mx;
   mx.generation = 1;
@@ -1771,7 +1771,7 @@ TEST_CASE("route commands review fixes: unresolved inputs and Mixer slots are in
   CHECK(dropped == 1);   // slot 3 (no claim, nothing unresolved) only
 }
 
-TEST_CASE("route commands batch B: the snapshot's trim of a device input is found by the port that input carries (Codex batch B #3)") {
+TEST_CASE("route commands batch B: the snapshot's trim of a device input is found by the port that input carries") {
   StudioConfig c;
   StudioModule es6;
   es6.id = "es6";
@@ -1779,7 +1779,7 @@ TEST_CASE("route commands batch B: the snapshot's trim of a device input is foun
   es6.label = "ES-6";
   es6.device = "dev1";
   es6.ins = {1, 2, 3, 4, 5, 6};
-  es6.host = "es8";   // Phase H: on the ES-8's header
+  es6.host = "es8";   // On the ES-8's header
   c.studio.modules.insert(c.studio.modules.begin(), es6);   // the device's inputs 1-4 are es6.in1..4
   c.origin = StudioOrigin::Explicit;
   REQUIRE(studioError(c.studio) == "");
@@ -1805,8 +1805,8 @@ TEST_CASE("route commands batch B: the snapshot's trim of a device input is foun
   CHECK(deviceInputTrim(m, "U", v01Ports(), 1)->inputPort == "es8.in2");
 }
 
-TEST_CASE("phase D fixes (T15-3): the snapshot shows an input's stored trim only while it is applied (it fits the port)") {
-  // Task 15's review: the io core reads a generic input with its own volts when its stored trim no longer fits them
+TEST_CASE("the snapshot shows an input's stored trim only while it is applied (it fits the port)") {
+  // The io core reads a generic input with its own volts when its stored trim no longer fits them
   // (inputTrimFits); the Device page must not show that trim as if it were applied.
   StudioConfig c;
   StudioModule g;
@@ -1845,7 +1845,7 @@ TEST_CASE("phase D fixes (T15-3): the snapshot shows an input's stored trim only
   CHECK(appliedDeviceInputTrim(m, "U", v01Ports(), 1) == deviceInputTrim(m, "U", v01Ports(), 1));
 }
 
-TEST_CASE("route commands (M7 Task 17a): names on the command wire; the numeric forms of Decision 38 still read") {
+TEST_CASE("route commands: names on the command wire; the numeric forms still read") {
   std::string e;
   // startInputTrim by name; the numbers mean the device's input n and es8.out<n>.
   auto t = parseStartTrim(parse(R"({"inputPort":"es9.in3","referencePort":"es3.out1"})"), e, v01Ports());
@@ -1874,7 +1874,7 @@ TEST_CASE("route commands (M7 Task 17a): names on the command wire; the numeric 
   CHECK(e == "testLevel: \"port\" must be an output port name");
   CHECK_FALSE(parseTestLevel(parse(R"({"port":"es3.out2","volts":"1"})"), e));
   CHECK(e == "testLevel: \"volts\" must be a number or null");
-  // Decision 56: the level clamps to the port's volts at full scale, at most 10 V (10 for a port without volts).
+  // The level clamps to the port's volts at full scale, at most 10 V (10 for a port without volts).
   CHECK(testLevelVolts(12.0, 10.0) == 10.0);
   CHECK(testLevelVolts(-7.0, 5.0) == -5.0);
   CHECK(testLevelVolts(4.0, 5.0) == 4.0);
@@ -1892,7 +1892,7 @@ TEST_CASE("route commands (M7 Task 17a): names on the command wire; the numeric 
   CHECK_FALSE(parseMixerOutput(parse(R"({"slot":9,"port":"es3.out2"})"), e));
   CHECK(e == "setMixerOutput: needs \"slot\" (an integer 1-8) and \"port\" (an output port name or null)");
   CHECK_FALSE(parseMixerOutput(parse(R"({"slot":1,"port":"es8.in1"})"), e));
-  // setOutputTrim {port, scale, offset}; Task 18: v0.1's {out: n} is refused (the numeric form went).
+  // setOutputTrim {port, scale, offset}; v0.1's {out: n} is refused (the numeric form went).
   auto o = parseSetOutputTrim(parse(R"({"port":"es3.out2","scale":1.01,"offset":-0.002})"), e);
   REQUIRE(o);
   CHECK(o->port == "es3.out2");
@@ -1931,7 +1931,7 @@ TEST_CASE("route commands (M7 Task 17a): names on the command wire; the numeric 
   CHECK(e == "setModulator: \"inputPort\" must be an input port name");
 }
 
-TEST_CASE("route commands (M7 Task 17a): the Mixer's slots take any port; an empty slot drops its routes") {
+TEST_CASE("route commands: the Mixer's slots take any port; an empty slot drops its routes") {
   InstanceState s;
   s.role = Role::Mixer;
   CHECK(setMixerSlot(s, 3, "es3.out2") == 0);
@@ -1949,7 +1949,7 @@ TEST_CASE("route commands (M7 Task 17a): the Mixer's slots take any port; an emp
   CHECK(s.mixer.routes.empty());
 }
 
-TEST_CASE("route commands (M7 Task 17a): the trim's refusals by port, with the ports' labels") {
+TEST_CASE("route commands: the trim's refusals by port, with the ports' labels") {
   std::string err;
   const std::optional<Studio> st = studioFromJson(R"({
     "devices": [{"id": "dev1", "uid": "ES8-UID", "name": "ES-8"}],
@@ -1980,7 +1980,7 @@ TEST_CASE("route commands (M7 Task 17a): the trim's refusals by port, with the p
   CHECK(refusal("es8.in2", "es3.out4") == "ES-3 out 4 has no DMM trim (docs/output-trim.md)");
   trims["es3.out4"] = OutputTrim{0.99, 0.001};
   CHECK(refusal("es8.in2", "es3.out4") == "");
-  // T17a-2: the reference resolves on the instance's device and carries a level before anything is taken, whatever
+  // The reference resolves on the instance's device and carries a level before anything is taken, whatever
   // trim entry it has: not in the studio, a gate, an input of another device by its reason.
   trims["es9.out1"] = OutputTrim{1.01, 0.0};
   trims["es5.gate1"] = OutputTrim{1.01, 0.0};
@@ -1994,7 +1994,7 @@ TEST_CASE("route commands (M7 Task 17a): the trim's refusals by port, with the p
   CHECK(t->referencePort == "es8.out3");
 }
 
-TEST_CASE("route commands (T17a-2): a reference on another device or not mapped is refused with the resolver's reason") {
+TEST_CASE("route commands: a reference on another device or not mapped is refused with the resolver's reason") {
   std::string err;
   const std::optional<Studio> st = studioFromJson(R"({
     "devices": [{"id": "dev1", "uid": "ES8-UID", "name": "ES-8"}, {"id": "dev2", "uid": "M-UID", "name": "MOTU"}],
@@ -2021,7 +2021,7 @@ TEST_CASE("route commands (T17a-2): a reference on another device or not mapped 
   CHECK(trimRefusal(g) == "");
 }
 
-TEST_CASE("route commands (T17a-1): testLevel arms a port that carries a level, clamped to its volts or its ESX-8CV range") {
+TEST_CASE("route commands: testLevel arms a port that carries a level, clamped to its volts or its ESX-8CV range") {
   std::string err;
   const std::optional<Studio> st = studioFromJson(R"({
     "devices": [{"id": "dev1", "uid": "ES8-UID", "name": "ES-8"}],
@@ -2050,7 +2050,7 @@ TEST_CASE("route commands (T17a-1): testLevel arms a port that carries a level, 
   CHECK_FALSE(rackbridge::plugin::continuousSignal("clock"));
 }
 
-TEST_CASE("route commands (T17a-3): the numeric setMixerOutput acts on slot n only while it is empty or holds es8.out<n>") {
+TEST_CASE("route commands: the numeric setMixerOutput acts on slot n only while it is empty or holds es8.out<n>") {
   std::string e;
   InstanceState s;
   s.role = Role::Mixer;

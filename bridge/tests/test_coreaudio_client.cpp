@@ -79,7 +79,7 @@ TEST_CASE("a client that was never started reports Stopped, no valid timing, and
 }
 
 TEST_CASE("a teardown moves invalidations() before it stops anything; generation() only at its end") {
-  // M3 (Codex round 4): the plug-in's Save compares invalidations() at its commit point, so a teardown still in
+  // The plug-in's Save compares invalidations() at its commit point, so a teardown still in
   // progress (the control queue blocked in AudioDeviceStop at a device loss) already refuses a commit that reads it,
   // while generation() still reads as when the panel opened.
   CoreAudioClient c;
@@ -115,7 +115,7 @@ TEST_CASE("start on a device that does not exist fails cleanly and leaves nothin
   CHECK(c.generation() == g + 1);
 }
 
-TEST_CASE("M4: a failed start asked for inputs leaves them off and says nothing about inputs") {
+TEST_CASE("a failed start asked for inputs leaves them off and says nothing about inputs") {
   CoreAudioClient c;
   std::string error;
   InputRequest in;
@@ -127,7 +127,7 @@ TEST_CASE("M4: a failed start asked for inputs leaves them off and says nothing 
   CHECK(c.lastError() == error);
 }
 
-TEST_CASE("M4: step 7's input decision: output-only unless asked, planned and the usage write taken") {
+TEST_CASE("step 7's input decision: output-only unless asked, planned and the usage write taken") {
   // The Clarett's input scope: one float32 stream of 20 channels; ES-8 in 1..4 on 13..16.
   const std::vector<uint32_t> perStream{20};
   const std::vector<bool> isFloat{true};

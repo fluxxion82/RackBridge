@@ -1,4 +1,4 @@
-// Pure helpers of the timing spike (docs/plans/2026-11-06-m7-module-chains.md, Task 9b). No device, no CoreAudio calls:
+// Pure helpers of the timing spike. No device, no CoreAudio calls:
 // only the AudioTimeStamp flag constants, so test_spike_math.cpp builds and runs without hardware.
 #pragma once
 

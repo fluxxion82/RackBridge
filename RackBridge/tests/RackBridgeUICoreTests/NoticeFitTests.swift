@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase E: the header's notices within 72 pt (`NoticeList.maxHeight`), 4 pt apart. A caption line is
+/// The header's notices within 72 pt (`NoticeList.maxHeight`), 4 pt apart. A caption line is
 /// about 14 pt; a row with a small button at least 18 pt.
 final class NoticeFitTests: XCTestCase {
   private func fit(_ rows: [(full: Double, least: Double, keeps: Bool)]) -> [Double?] {

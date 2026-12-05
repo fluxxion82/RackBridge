@@ -6,7 +6,7 @@ import SwiftUI
 /// button does, and VoiceOver reads it as "About <title>" with "shown" or "hidden". Its state is the page's
 /// (`HardwarePage.helpOpen`, view state). Escape closes every open text first: the editor's key monitor
 /// (`EditorRootView.performEditKey`) asks `InfoHelp.shared.closeAll(owner:)` for its own editor and consumes the key, so it never reaches Live, which closes
-/// the plug-in window on Escape (M6).
+/// the plug-in window on Escape.
 struct InfoButton: View {
   @EnvironmentObject var state: RackBridgeState
   let title: String
@@ -43,7 +43,7 @@ struct InfoButton: View {
     .onDisappear { InfoHelp.shared.retire(token) }   // a late probe callback cannot register it again
   }
 
-  /// Registered under its own id with its editor while open (never under the title: review, two editors).
+  /// Registered under its own id with its editor while open (never under the title: two editors).
   private func register(_ open: Bool) {
     guard open, let o = owner.object else { InfoHelp.shared.closed(token); return }
     let st = state, k = key

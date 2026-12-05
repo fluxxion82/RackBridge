@@ -61,7 +61,7 @@ struct Rig {
     io->render(c, ptrs.data(), kChans);
     return c;
   }
-  // M4: a cycle with ES-8 inputs: `volts[i]` is input i+1's raw sample (fraction of full scale) for every frame, NaN
+  // A cycle with ES-8 inputs: `volts[i]` is input i+1's raw sample (fraction of full scale) for every frame, NaN
   // for an input not delivered; on: the client runs with inputs on, all four mapped (off: none delivered). The raw samples go through
   // the io core's scratch (trimmed in place there).
   std::array<std::vector<float>, 4> in{{std::vector<float>(kFrames), std::vector<float>(kFrames), std::vector<float>(kFrames),

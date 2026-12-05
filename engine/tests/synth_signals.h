@@ -81,7 +81,7 @@ inline double waveAt(Shape shape, double cycles, double hz, double rate, int cap
     case Shape::Pulse10: return pulse10At(phase, h);
     case Shape::SawSub: {
       // The sub-octave square at -20 dB under the saw: the tested limit. At equal level the waveform's true period IS
-      // the sub's and any detector reports the sub-octave; nothing in the calibrator catches that (see "Known M3
+      // the sub's and any detector reports the sub-octave; nothing in the calibrator catches that (see "Known
       // limitations").
       const double sub = cycles / 2.0;
       const double subPhase = 2.0 * kPi * (sub - std::floor(sub));

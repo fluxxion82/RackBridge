@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Schema 7 (Task 16): the pickers and the Ports page from the snapshot's `studio.ports`, by name, filtered to the
+/// Schema 7: the pickers and the Ports page from the snapshot's `studio.ports`, by name, filtered to the
 /// instance's device; the table's reservations say what a port carries (no ES-5 rule of the editor's own).
 final class PortTableTests: XCTestCase {
   /// The migrated studio's ports (the no-device fixture: ES-8 outs 1-8, ES-5 gates 1-8, ES-8 ins 1-4; out 7 reserved for
@@ -55,7 +55,7 @@ final class PortTableTests: XCTestCase {
   func testOnlyTheInstanceDevicesPortsAndTheirReasons() throws {
     let s = try Fixture.snapshot(Fixture.studioA)
     let rows = PortTable.rows(ports: s.studio.ports, thisInstance: s.instanceId, device: s.instanceDevice, signal: "cv1")
-    XCTAssertEqual(rows.count, 16, "ES-8 outs, ES-3 outs on dev1 (Task 17b: no gate for a CV); not the MOTU on dev2")
+    XCTAssertEqual(rows.count, 16, "ES-8 outs, ES-3 outs on dev1 (no gate for a CV); not the MOTU on dev2")
     XCTAssertFalse(rows.contains { $0.id.hasPrefix("generic") })
     XCTAssertEqual(PortTable.rows(ports: s.studio.ports, thisInstance: s.instanceId, device: s.instanceDevice, signal: "gate1").count, 24,
                    "a gate picker offers the ES-5 gates too")
@@ -219,7 +219,7 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(PortTable.Tint.legend.map(\.title), ["Voice", "Clock", "CV", "Test level", "Reserved", "Other"])
   }
 
-  // MARK: - Task 17b: by module and port
+  // MARK: - By module and port
 
   /// Topology A's ports in sections by module, in module order.
   func testGroupingByModule() throws {
@@ -300,7 +300,7 @@ final class PortTableTests: XCTestCase {
                    "es8.in2 — not mapped", "a current choice the picker lacks, with the studio's reason")
   }
 
-  /// T17b-3: sections by module id, not by label: two ESX-8CVs with the same label stay two sections, each title made
+  /// Sections by module id, not by label: two ESX-8CVs with the same label stay two sections, each title made
   /// unique by its module id; the output trims group the same way.
   func testSectionsByModuleNotByLabel() {
     func port(_ module: String, _ n: Int) -> StudioPort {
@@ -318,7 +318,7 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(OutputTrimTarget.groups(s).map { $0.rows.count }, [2, 1, 1])
   }
 
-  /// T17b-1: a port label shortened to a width keeps its jack and loses the middle of its module part; a label that
+  /// A port label shortened to a width keeps its jack and loses the middle of its module part; a label that
   /// fits, or one without a jack, as `MiddleTruncation` does. Widths here: one point per character.
   func testFitLabelKeepsTheJack() {
     let w: (String) -> Double = { Double($0.count) }

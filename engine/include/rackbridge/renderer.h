@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include "rackbridge/alignment.h"   // M7: kMaxLiveBlocksHeld, kHeldCommandsPerBlock (kMaxPending)
+#include "rackbridge/alignment.h"   // kMaxLiveBlocksHeld, kHeldCommandsPerBlock (kMaxPending)
 #include "rackbridge/clock_generator.h"
 #include "rackbridge/command.h"
 #include "rackbridge/device_output_table.h"
@@ -17,30 +17,30 @@
 
 namespace rackbridge {
 
-// One render call's inputs (M4, design §4): trimmed volts, nFrames per input, from the io core. An input is
-// delivered when its valid bit is set and its pointer is not null; anything else is "input lost" for the cycle. M7: the
+// One render call's inputs: trimmed volts, nFrames per input, from the io core. An input is
+// delivered when its valid bit is set and its pointer is not null; anything else is "input lost" for the cycle. The
 // device's input ports by device-local index (up to kRouteInputs), and the held outputs by ordinal.
 struct RouteInputs {
   std::array<const float*, kRouteInputs> volts{};
   uint32_t valid{0};    // bit i: device input i delivered this cycle
-  uint32_t held{0};     // bit i: a trim run measures input i: routes reading it fade to zero (design §7)
-  PortSet heldOutputs{};   // the outputs whose routes fade to zero (a calibrating voice's pitch output, design §5)
-  // M5: bit i: input i carried a non-finite sample this cycle (the io core hands it on as 0 V, which the routes read); an
+  uint32_t held{0};     // bit i: a trim run measures input i: routes reading it fade to zero
+  PortSet heldOutputs{};   // the outputs whose routes fade to zero (a calibrating voice's pitch output)
+  // Bit i: input i carried a non-finite sample this cycle (the io core hands it on as 0 V, which the routes read); an
   // Input envelope on it reads low for the whole cycle (decision 8: not finite reads low).
   uint32_t nonFinite{0};
 };
 
 // io-thread object. Threads, per public function:
-//   IOProc only:                  queueCommand(), applyNow(), holdTransports(), render(), outputVolts() (M6),
-//                                 leaseRevision(), clockRevision() (IoCore publishes both per slot, Task 7),
-//                                 setRoutes(), holdRoutes(), routeClips(), outputClips() (M4), modValues() (M5)
-//   IOProc, or any single thread while the device is stopped (Task 13 calls it from main):
+//   IOProc only:                  queueCommand(), applyNow(), holdTransports(), render(), outputVolts(),
+//                                 leaseRevision(), clockRevision() (IoCore publishes both per slot),
+//                                 setRoutes(), holdRoutes(), routeClips(), outputClips(), modValues()
+//   IOProc, or any single thread while the device is stopped (it is called from main):
 //                                 dropInstance(), silenceInstance()
-//   only while the device is stopped: setOutputTable() (M7; setHardwareMap(), v0.1's shape), setSampleRate(),
+//   only while the device is stopped: setOutputTable() (setHardwareMap(), v0.1's shape), setSampleRate(),
 //                                 setLivenessFrames(), reset(), resetStats()
 //   any thread:                   setSilenced(), stats(), clockCount()
 //
-// Levels (design §3.2). Every ES-8 output carries a level, a target and a per-frame step: SetCv sets the target
+// Levels. Every ES-8 output carries a level, a target and a per-frame step: SetCv sets the target
 // and the step (full scale / (slewMs * sampleRate / 1000) per frame; slewMs <= 0 or non-finite: the level jumps).
 // Level and step are doubles, because a float accumulator drifts over a long slew. Every rendered frame moves the
 // level toward the target by at most one step. SetGate on an ES-8 output sets
@@ -50,7 +50,7 @@ struct RouteInputs {
 // takes the gate low at its due sample and high again retriggerFrames later (1 ms at the device rate); a gate off,
 // a plain gate on or a SetCv on that port meanwhile cancels the rise.
 //
-// Leases (command.h, design §9, §14): a leased port has one driver. An instance is unleased when it has no lease
+// Leases (command.h): a leased port has one driver. An instance is unleased when it has no lease
 // entry, or only the empty one (mask 0 and revision 0, from a SetLease(id, 0, 0)), and the two behave
 // identically: its commands carry any revision and are refused only on ports another instance leases; otherwise it
 // is leased, a mask of 0 with a real revision included. A SetLease(id, mask, revision) replaces the sender's lease. The ports that leave
@@ -66,24 +66,24 @@ struct RouteInputs {
 // alone. Owner guard throughout: only what the instance in question still owns is cleared; the sender's levels on
 // the ports it keeps or gains stay.
 //
-// Routes (M4, design §3, §5; routes.h). setRoutes() gives an instance's published bank to the renderer (the io core
+// Routes (routes.h). setRoutes() gives an instance's published bank to the renderer (the io core
 // keeps it unchanged while it is in use). Each render binds every ES-8 output a bank names (a voice's pitch port, a
 // CV slot's port, a Mixer output) to that bank, while the bank's revision leases the output to its instance
 // (portFenced(), so a bank built under an older grant adds nothing) and no other bank names it (two banks on one
 // output: neither binds), never ES-8 out 7 while it carries the ES-5 word. A re-grant that keeps the output (the lease
 // still holds it, under a newer revision than the bank's) keeps the bank bound to fade its routes out over 10 ms; it adds
-// nothing after that until main republishes it under the new revision, which fades in. M7 (review round 1): an ESX-8CV
+// nothing after that until main republishes it under the new revision, which fades in. An ESX-8CV
 // output (a Cv12 port of this renderer's encoders) binds like a level output; its routed value, through its trim, is
 // evaluated every frame (the fade steps per frame) and becomes its DAC's code when the multiplexer reaches it (cvCode).
 // A stale binding yields to the new
 // grant's commands on its output: a stale voice pitch or CV slot fades its routes out on top of the new level only while
-// that level is still of its kind (a note of its algebra, a plain CV level), else writes it as in M3; a stale Mixer writes
-// the output's M3 level once a command of a grant after its bank's set it (the kind changed: its sum is dropped), and
+// that level is still of its kind (a note of its algebra, a plain CV level), else writes it as without routes; a stale Mixer writes
+// the output's plain level once a command of a grant after its bank's set it (the kind changed: its sum is dropped), and
 // otherwise fades its sum to 0 and holds it there (a level of the bank's grant or older is a leftover, never written).
 // Per frame, after the frame's
 // commands, rises, slews and clocks, every route steps its chain (stepRoute: the target holds while its input is lost;
 // a non-finite input sample reads 0 V) and its contribution is summed per bound output; then writeFrame() writes a
-// bound output with design §3's algebra:
+// bound output with the output algebra:
 //  - a voice's pitch whose level came from a SetCv with kSetCvPitch: Level::note (the note the producer computed the
 //    level from) plus the calibrated and fine sums through the bank's table (pitchThroughTable) or Linear
 //    (pitchLinear), plus the raw sum; a pitch level of any other origin (a calibration level, a gate, a test level, or
@@ -101,12 +101,12 @@ struct RouteInputs {
 // of the bank's instance, the bits of the routes that added something to that output in that frame (per render, the io
 // core accumulates them).
 //
-// Generators (M5, design §6, §7; modulators.h). Every instance with a bank has its two LFOs and two envelopes here,
+// Generators (modulators.h). Every instance with a bank has its two LFOs and two envelopes here,
 // stepped once per frame before the routes, from the bank's settings: a route whose source is a generator reads its
 // volts (always delivered: it fades only for being off or held). Each route entry keeps its instance's transport: every
 // Transport of the instance (the producer sends one per host block, whatever the role) is applied to it at its due
 // sample, as to a clock entry, and a running one that no Transport refreshes for livenessFrames is stopped and held
-// (M1's rule, as modTransportHold: Live stopped calling the device, it did not stop, so the first running Transport after
+// (the liveness rule, as modTransportHold: Live stopped calling the device, it did not stop, so the first running Transport after
 // it is not a start; the process watchdog's suspension comes after the window). The io core's stop for a suspended slot
 // (kTransportHold: no host numbers) stops and holds it at its last numbers and tempo, and so does a running Transport
 // still pending then, which holdTransports() stops and marks (Live did not stop). Only Live's own stop (a stopped
@@ -115,7 +115,7 @@ struct RouteInputs {
 // them (phase 0, the seed, envelopes idle), and so does a new entry (a first bank, a device restart). An Input envelope
 // reads its ES-8 input's trimmed volts; an input that is not delivered, that a trim run holds, or that carried a
 // non-finite sample this cycle (RouteInputs::nonFinite) reads low.
-// Gates (M5, design §5, §7): a voice's gate is high at a frame when its port (the bank's gate ordinal) is an ES-8 output
+// Gates: a voice's gate is high at a frame when its port (the bank's gate ordinal) is an ES-8 output
 // whose level is a gate at 5 V, or an ES-5 gate whose bit is set, and the instance owns that port's level; read after the
 // frame's commands and rises, so an edge is seen at the sample its SetGate lands, and a retrigger's 1 ms low gap is a
 // fall and a new rise. A Gate envelope runs one copy per voice on that voice's gate; a route reading it onto a voice
@@ -126,7 +126,7 @@ struct RouteInputs {
 // mixerLevel() of its sum, the output's level unused, 0 V through its trim with nothing routed.
 class Renderer {
 public:
-  // M7 (design §8.4): sixteen instances x kMaxLiveBlocksHeld Live blocks x kHeldCommandsPerBlock (alignment.h: the
+  // Sixteen instances x kMaxLiveBlocksHeld Live blocks x kHeldCommandsPerBlock (alignment.h: the
   // per-block budget the assembler enforces while an instance's commands are held): a foreign engine holds commands up
   // to commonDelay plus one of its buffers ahead. Overflow counts in dropped.
   static constexpr int kMaxPending = 16 * kMaxLiveBlocksHeld * kHeldCommandsPerBlock;
@@ -148,8 +148,8 @@ public:
   struct Stats { uint32_t late{0}; uint32_t dropped{0}; uint32_t lateAnchors{0}; uint32_t refused{0}; uint32_t fenced{0}; };
 
   Renderer();
-  // M7 (design §7.1): what this device's renderer writes, by port ordinal: level ports on their channels with their trims,
-  // the ES-5 encoders (header 1 gates: phase B), the device's inputs. Ports of other devices, and gates and levels the
+  // What this device's renderer writes, by port ordinal: level ports on their channels with their trims,
+  // the ES-5 encoders (header 1 gates), the device's inputs. Ports of other devices, and gates and levels the
   // table does not place here, are kept as state (a level, a gate bit) and written nowhere.
   void setOutputTable(const DeviceOutputTable& t);
   void setHardwareMap(const HardwareMap& m) { setOutputTable(v01OutputTable(m)); }   // v0.1's shape (tests)
@@ -158,16 +158,16 @@ public:
   void setLivenessFrames(int64_t frames);      // default 12000 (0.25 s at 48 kHz)
   // Both drop (dropped++) a command whose |dueSample| exceeds kMaxSampleMagnitude (2^53). queueCommand also drops
   // a Silence (the io thread applies it at the drain, through silenceInstance), a SetRoutes (through setRoutes) and a
-  // ModTrigger (M6: a control command; applyNow holds the instance's envelopes' Trigger buttons as it says, while the
+  // ModTrigger (a control command; applyNow holds the instance's envelopes' Trigger buttons as it says, while the
   // instance has a route entry; a Silence, a recall and a new entry let go of them).
   bool queueCommand(const Command& c) noexcept RB_NONBLOCKING;         // held until dueSample; false (and dropped++) when full or out of range
-  // Phase D fixes D: the pending list holds kMaxPending: IoCore cuts an instance whose DueHost command it cannot queue
+  // The pending list holds kMaxPending: IoCore cuts an instance whose DueHost command it cannot queue
   // rather than have queueCommand drop it silently.
   bool pendingFull() const noexcept RB_NONBLOCKING { return nPending_ >= kMaxPending; }
-  // Phase D fixes D: a command converted from a DueHost host time is pending for instance `id` (IoCore: such commands are
+  // A command converted from a DueHost host time is pending for instance `id` (IoCore: such commands are
   // cut when the device's line restarts under them).
   bool hasPendingDueHost(uint32_t id) const noexcept RB_NONBLOCKING;
-  // Phase D fixes F, tests and diagnostics: the instance that last set output ordinal o's level (0: none).
+  // Fixes F, tests and diagnostics: the instance that last set output ordinal o's level (0: none).
   uint32_t levelOwnerOf(int o) const noexcept RB_NONBLOCKING { return o >= 0 && o < kMaxPorts ? levelOwner_[size_t(o)] : 0; }
   void applyNow(const Command& c) noexcept RB_NONBLOCKING;             // control commands: take effect from the next rendered frame
   void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands, levels and lease; free its clock and route entries
@@ -175,21 +175,21 @@ public:
   // its CV levels hold (a slew in flight freezes where it is), its clock entry (ports, config) stays, and it keeps
   // owning its ports. IoCore calls it every cycle for a suspended slot, next to holdTransports(): an export never
   // leaves a gate stuck high and never changes a CV level. Any single thread that may call dropInstance().
-  // Phase D fixes D, the discard invariant: whenever commands of an instance are discarded (a Silence at a lift or
+  // Fixes D, the discard invariant: whenever commands of an instance are discarded (a Silence at a lift or
   // suspension, a hold's or a suspension's cycles, a cut), every port it drives as a gate ends low: the ones it set as
   // gates, and the ones its dropped gate commands name (a CV level its settings turned into a gate, whose low is among
   // them). The producer's next resync states every configured gate again, idle ones low (block_assembler.h, restate).
   void silenceInstance(uint32_t id) noexcept RB_NONBLOCKING;
-  // Phase D fixes D: the cut of an instance on an anomaly (IoCore): its pending Transports dropped (its clock runs on from
+  // The cut of an instance on an anomaly (IoCore): its pending Transports dropped (its clock runs on from
   // its last applied anchor, as through a timeline hold: the next Transport re-anchors it by the jump rule, or the
   // liveness window stops it), then silenceInstance: every pending deadline dropped, its gates low.
   void cutInstance(uint32_t id) noexcept RB_NONBLOCKING;
-  // Phase D fixes D (the discard invariant): a gate command discarded before it was queued (IoCore's cut): its port goes
+  // Fixes D (the discard invariant): a gate command discarded before it was queued (IoCore's cut): its port goes
   // low as a gate now, through the leases, unless the instance's clock drives that port.
   void lowerDiscardedGate(const Command& c) noexcept RB_NONBLOCKING;
   void holdTransports(uint32_t id) noexcept RB_NONBLOCKING;            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
-                                                                       // M5: a running one is also marked kTransportHold (the clock ignores the mark; a route entry keeps its hold)
-  // M7 Task 12a: forget its pending Transports (the stops holdTransports() made of them included). IoCore calls it
+                                                                       // A running one is also marked kTransportHold (the clock ignores the mark; a route entry keeps its hold)
+  // Forget its pending Transports (the stops holdTransports() made of them included). IoCore calls it
   // once per timeline hold, after a suspended cycle's stop, when it acknowledges the hold: nothing stamped before Live's
   // timeline was lost may act after the recovery (an old stop due after the recovery's first Transport would stop the
   // clock again). IOProc only.
@@ -197,31 +197,31 @@ public:
   // Contract with the HAL caller: nFrames > 0. A broken call (nFrames <= 0) returns false and does nothing.
   // chans[i] points to nFrames floats for device output channel i. Every channel is written for
   // every frame: mapped ones with their level, unmapped ones with zero.
-  // M7 (design §7.3): an ESX-8CV is never sent zero bytes: its multiplexer runs in every frame. Its outputs are levels
+  // An ESX-8CV is never sent zero bytes: its multiplexer runs in every frame. Its outputs are levels
   // (SetCv, gates at 5 V, slews), each DAC's code computed from its level through the output's trim at its group's first
   // byte. While silenced (setSilenced, the engine's stop), the first silenced buffer starts the encoder shutdown: every
   // DAC is sent code 2048 until the round in progress has ended and two more complete rounds have gone out (the ES-5
   // words of those encoders, the gate headers at 0); render() returns true ("all zeros") only for a buffer that wrote no
   // such frame, so the io core's presentation wait (silencePresentedNanos) covers the flush.
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans) noexcept RB_NONBLOCKING;   // true: this buffer is all zeros (silenced)
-  // M4: the same, with this cycle's ES-8 inputs (the overload above renders with none delivered).
+  // The same, with this cycle's ES-8 inputs (the overload above renders with none delivered).
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans, const RouteInputs& inputs) noexcept RB_NONBLOCKING;
-  // M4, io thread. The instance's routes from now on: the bank is read until it is replaced, the instance is dropped or
+  // Io thread. The instance's routes from now on: the bank is read until it is replaced, the instance is dropped or
   // the renderer is reset, so the caller keeps it unchanged until then. Null removes them (and the generators). A route
   // keeps its state (slew, quantizer, fade) across banks while its id, source, destination, index and mode stay the same
-  // and the new bank does not ask resetState; any other route starts afresh at its first valid sample and fades in. M5:
-  // the generators keep their state across banks unless the new bank asks resetState. One entry per instance, like the
+  // and the new bank does not ask resetState; any other route starts afresh at its first valid sample and fades in. The
+  // generators keep their state across banks unless the new bank asks resetState. One entry per instance, like the
   // clocks (kMaxClocks).
   void setRoutes(uint32_t id, const RouteBank* bank) noexcept RB_NONBLOCKING;
   void holdRoutes(uint32_t id, bool held) noexcept RB_NONBLOCKING;   // the io core, every cycle: the slot's suspension
   uint32_t routeClips(uint32_t id) const noexcept RB_NONBLOCKING;    // the last render's: bit i = the bank's route i
-  // M5: the instance's generators at the last rendered frame, in volts (the editor's live value bars, through the io
+  // The instance's generators at the last rendered frame, in volts (the editor's live value bars, through the io
   // core). A Gate envelope reads its highest voice copy. live: the instance has a bank (otherwise all zero).
   struct ModValues {
     std::array<float, kLfos> lfo{};
     std::array<float, kEnvelopes> env{};
     bool live{false};
-    // M6: where each generator is, for the editor's shape panels (it interpolates between snapshots): an LFO's output
+    // Where each generator is, for the editor's shape panels (it interpolates between snapshots): an LFO's output
     // phase (0..1, the offset included, LfoState::y) and its rate in cycles per second (LfoState::hz: a synced LFO can
     // run several cycles between two snapshots), an envelope's stage and its linear position u (0..1; the volts are
     // 10 x envCurve(u, curve)), both of the voice copy `env` reads.
@@ -232,10 +232,10 @@ public:
   };
   ModValues modValues(uint32_t id) const noexcept RB_NONBLOCKING;
   PortSet outputClips() const noexcept RB_NONBLOCKING { return outputClips_; }   // the last render's, by port ordinal
-  // M6: each output at the last rendered frame, in volts (the editor's output readouts): the sample written with the
+  // Each output at the last rendered frame, in volts (the editor's output readouts): the sample written with the
   // output's trim undone (a raw level, a calibration table's, as written), x 10 V; NaN for a port this renderer does not
   // write as a level (not mapped, another device's, an ES-5 data output, a gate). A silenced render reads the zeros it
-  // wrote; reset() reads NaN. M7: by port ordinal.
+  // wrote; reset() reads NaN. By port ordinal.
   const std::array<float, kMaxPorts>& outputVolts() const noexcept RB_NONBLOCKING { return outputVolts_; }
   void setSilenced(bool on) noexcept { silenced_.store(on, std::memory_order_release); }
   void reset() noexcept RB_NONBLOCKING;           // forget clock entries, leases, pending commands, levels, slews and rises (and the volts)
@@ -247,7 +247,7 @@ public:
     refused_.store(0, std::memory_order_relaxed);
     fenced_.store(0, std::memory_order_relaxed);
   }
-  Stats stats() const noexcept RB_NONBLOCKING {   // M7 Task 15c: the io thread reads it for IoCore's cut record
+  Stats stats() const noexcept RB_NONBLOCKING {   // The io thread reads it for IoCore's cut record
     return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), lateAnchors_.load(std::memory_order_relaxed),
                  refused_.load(std::memory_order_relaxed), fenced_.load(std::memory_order_relaxed)};
   }
@@ -258,7 +258,7 @@ public:
   // is not refused, by convention only).
   uint32_t leaseRevision(uint32_t id) const noexcept RB_NONBLOCKING;
   uint32_t clockRevision(uint32_t id) const noexcept RB_NONBLOCKING;
-  // M7 Task 12d (io thread; IoCore publishes them, for the smoke's readouts): the instance's clock since its entry was
+  // Io thread; IoCore publishes them, for the smoke's readouts): the instance's clock since its entry was
   // made, by cause: starts and jumps (ClockGenerator), run-line falls from a stop Transport (Live's stop, a suspension's
   // stop) and from the liveness window (no Transport for 0.25 s), the newest jump's phase step in beats; zeros without an
   // entry.
@@ -266,7 +266,7 @@ public:
   int32_t retriggerFrames() const noexcept { return retriggerFrames_; }   // tests
 
 private:
-  // source (M4): where the level came from: kNoLevel (cleared), kNoteLevel (a SetCv with kSetCvPitch: note is the note
+  // source: where the level came from: kNoLevel (cleared), kNoteLevel (a SetCv with kSetCvPitch: note is the note
   // it was computed from) or kOtherLevel (any other SetCv, a gate).
   static constexpr uint8_t kNoLevel = 0, kNoteLevel = 1, kOtherLevel = 2;
   struct Level { double level{0.0}; double target{0.0}; double step{0.0}; bool raw{false}; bool gate{false}; double note{0.0}; uint8_t source{kNoLevel}; };
@@ -282,7 +282,7 @@ private:
   // (order_, orderScratch_), then the commands permuted in place. O(n log n), no allocation; skipped when already sorted.
   void sortPending() noexcept RB_NONBLOCKING;
 
-  // One clock per instance (design §3.2). ClockPorts with flags != 0 finds the sender's entry or takes a free one
+  // One clock per instance. ClockPorts with flags != 0 finds the sender's entry or takes a free one
   // (refused when a flagged port belongs to another live entry); flags 0 frees it. Transport and ClockConfig act
   // on the sender's entry and are ignored without one. The liveness timeout runs per entry.
   struct ClockEntry {
@@ -296,7 +296,7 @@ private:
     ClockOutputs last{};
     bool transportLive{false};         // runs on an accepted transport that the liveness window times out
     int64_t lastTransportSample{0};    // that transport's due sample; negative with a negative trim near sample 0
-    uint32_t stops{0}, timeouts{0};    // M7 Task 12d: run-line falls from a stop Transport, from the liveness window
+    uint32_t stops{0}, timeouts{0};    // Run-line falls from a stop Transport, from the liveness window
   };
   ClockEntry* entryOf(uint32_t id) noexcept RB_NONBLOCKING;
   bool collides(const Command& c, const ClockEntry& other) const noexcept RB_NONBLOCKING;
@@ -306,16 +306,16 @@ private:
   static double clampWidth(double ms) noexcept RB_NONBLOCKING { return std::isfinite(ms) ? std::min(1000.0, std::max(0.1, ms)) : 5.0; }
   // Leases (the rules are above the class): one per instance, like the clock entries; two masks overlap only until
   // the earlier holder shrinks, and both are fenced on the overlap meanwhile.
-  // Phase D fixes E: gates = the grant's ports whose current role is a gate (SetGatePorts of the grant's revision; none
+  // Gates = the grant's ports whose current role is a gate (SetGatePorts of the grant's revision; none
   // when it sent none): what every discard cleanup lowers (silenceInstance). nextGates: a SetGatePorts awaiting its SetLease.
-  // Phase D fixes F, G: owedLows = gate ports of grant `revision` whose cleanup low an overlapping earlier holder's lease
+  // Fixes F, G: owedLows = gate ports of grant `revision` whose cleanup low an overlapping earlier holder's lease
   // fenced. Settled (settleOwedLows: applied where the fence opened) at every point a fence can open: after each SetLease
   // (a shrink, a grant replacing a grant) and after dropInstance (a retirement); reset() and a slot's new instance start
   // with none. Obsolete, and cleared, as soon as the instance's own later SetGate or SetCv for that port is accepted
   // (apply), or a newer grant of it replaces the one it was owed under: a debt never fires after a fresh note.
   struct Lease { uint32_t id{0}; uint32_t revision{0}; PortSet mask{}; PortSet gates{}; PortSet nextGates{}; uint32_t nextGatesRevision{0};
                  PortSet owedLows{}; };
-  // Phase D fixes F: the cleanup's one way to lower a gate: the ordinary SetGate(low) of the instance's current grant
+  // The cleanup's one way to lower a gate: the ordinary SetGate(low) of the instance's current grant
   // revision through apply() (the lease fence, the owner, the level's revision, the pending rise), never a direct write;
   // fenced by another instance's overlapping lease, it is owed (Lease::owedLows) until that holder's shrink drains.
   void lowerGate(uint32_t id, int o) noexcept RB_NONBLOCKING;
@@ -329,7 +329,7 @@ private:
   void setClockGate(ClockEntry& e, PortId p, bool on) noexcept RB_NONBLOCKING;   // setGate, and the entry owns the port
   bool drivenBy(const ClockEntry& e, PortId p) const noexcept RB_NONBLOCKING;    // p is one of the entry's flagged clock/run/reset ports
 
-  // Routes (M4). An entry per instance with a bank; its states follow the bank's routes by index.
+  // Routes. An entry per instance with a bank; its states follow the bank's routes by index.
   struct RouteEntry {
     uint32_t id{0};                                            // 0: free
     const RouteBank* bank{nullptr};
@@ -337,20 +337,20 @@ private:
     uint32_t clips{0};                                         // this render's
     std::array<RouteState, kRouteBankCapacity> state{};
     std::array<uint64_t, kRouteBankCapacity> key{};            // the route each state belongs to (routeKey())
-    // M5: voices 2..4 of a route that takes an envelope (any trigger) onto all voices' pitch, fine or aux (voice 1 uses
+    // Voices 2..4 of a route that takes an envelope (any trigger) onto all voices' pitch, fine or aux (voice 1 uses
     // `state`). Only a Voice bank has such routes; it has no Mixer routes, so its at most kMaxRoutesPerInstance routes
     // sit at indices 0..kMaxRoutesPerInstance-1 (normaliseBank keeps the routes in order).
     std::array<std::array<RouteState, kRouteVoices - 1>, kMaxRoutesPerInstance> voiceState{};
-    uint8_t gates{0};                                          // M5: bit v = voice v+1's gate at the previous frame
-    uint8_t manual{0};                                         // M6: bit n = envelope n+1's Trigger button held (ModTrigger)
-    // M5: the instance's transport and generators, and the generators' volts this frame (stepModulators()).
+    uint8_t gates{0};                                          // Bit v = voice v+1's gate at the previous frame
+    uint8_t manual{0};                                         // Bit n = envelope n+1's Trigger button held (ModTrigger)
+    // The instance's transport and generators, and the generators' volts this frame (stepModulators()).
     ModTransport transport{};
     std::array<LfoState, kLfos> lfo{};
     std::array<std::array<EnvState, kRouteVoices>, kEnvelopes> env{};      // [n][0]: the shared copy
     std::array<double, kLfos> lfoVolts{};
     std::array<std::array<double, kRouteVoices>, kEnvelopes> envVolts{};
   };
-  enum class Bind : uint8_t { None = 0, Pitch, Cv, Mixer, Aux };   // Aux (M5): a voice's Aux port, slot = the voice
+  enum class Bind : uint8_t { None = 0, Pitch, Cv, Mixer, Aux };   // Aux: a voice's Aux port, slot = the voice
   // slot: the voice or CV slot (0-based). stale: the bank was built under an older grant of the lease that still holds
   // the output (a re-grant that kept the port): it stays bound only to fade out, until main republishes it.
   struct Binding { int8_t entry{-1}; Bind kind{Bind::None}; uint8_t slot{0}; bool stale{false}; };
@@ -359,16 +359,16 @@ private:
   void bindRoutes() noexcept RB_NONBLOCKING;                   // once per render: bindings_, the routes' outputs and steps
   void tryBind(int out, int entry, Bind kind, int slot, PortSet& conflicts) noexcept RB_NONBLOCKING;
   void stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING;   // every route one frame; sums_ per output
-  void resetModulators(RouteEntry& e) noexcept RB_NONBLOCKING;           // M5: generators restarted (phase 0, seeds, idle)
-  void stepModulators(int64_t s, int f, const RouteInputs& in) noexcept RB_NONBLOCKING;   // M5: every bank's generators one frame
-  bool gateHigh(uint32_t id, int ordinal) const noexcept RB_NONBLOCKING;   // M5: the instance's gate on that port is high
-  // A bound output through the algebra; raw (M6): the value is a raw fraction (a calibration table's), written untrimmed.
+  void resetModulators(RouteEntry& e) noexcept RB_NONBLOCKING;           // Generators restarted (phase 0, seeds, idle)
+  void stepModulators(int64_t s, int f, const RouteInputs& in) noexcept RB_NONBLOCKING;   // Every bank's generators one frame
+  bool gateHigh(uint32_t id, int ordinal) const noexcept RB_NONBLOCKING;   // The instance's gate on that port is high
+  // A bound output through the algebra; raw: the value is a raw fraction (a calibration table's), written untrimmed.
   float routedLevel(int i, const Level& L, bool& clipped, bool& raw) noexcept RB_NONBLOCKING;
   std::array<RouteEntry, kMaxClocks> routes_{};
   std::array<RouteState, kRouteBankCapacity> stateScratch_{};   // setRoutes()'s copy of the old states (not on the stack)
   std::array<uint64_t, kRouteBankCapacity> keyScratch_{};
   std::array<std::array<RouteState, kRouteVoices - 1>, kMaxRoutesPerInstance> voiceScratch_{};
-  // M7: per port ordinal (kMaxPorts); the loops run over the table's ports_ only.
+  // Per port ordinal (kMaxPorts); the loops run over the table's ports_ only.
   std::array<Binding, kMaxPorts> bindings_{};
   std::array<uint64_t, kMaxPorts> bindingOwner_{};             // the binding of the last render (instance, kind, slot): a change restarts outFade_
   std::array<uint32_t, kMaxPorts> liveTo_{};                   // this frame: bits of the bound entry's routes that add to the output (c != 0)
@@ -378,16 +378,16 @@ private:
   std::array<double, kMaxPorts> outFade_{};
   double fadeStep_{1.0 / 480.0};
   PortSet outputClips_{};
-  std::array<float, kMaxPorts> outputVolts_{};                 // M6: the last frame's volts per output (outputVolts())
+  std::array<float, kMaxPorts> outputVolts_{};                 // The last frame's volts per output (outputVolts())
   PortSet heldOutputs_{};                                      // this render's RouteInputs::heldOutputs
 
-  DeviceOutputTable table_{};         // M7: what this renderer writes (setOutputTable)
+  DeviceOutputTable table_{};         // What this renderer writes (setOutputTable)
   int ports_{0};                      // table_.ports: the ordinals the per-frame loops visit
   std::array<uint16_t, kMaxPorts> levelPorts_{};   // the level ports written to a channel, in ordinal order
   int nLevelPorts_{0};
   std::array<std::array<std::array<int16_t, 8>, 6>, kMaxModules> es5Gates_{};   // per encoder, header and bit: the gate port's ordinal, -1 none
   std::array<bool, kMaxDeviceChannel> ownedChannel_{};   // the device channels this renderer writes (the rest are zeros)
-  // M7, the ESX-8CVs (design §7.3): per encoder, header and DAC the Cv12 port (-1 none); one multiplexer per header.
+  // The ESX-8CVs: per encoder, header and DAC the Cv12 port (-1 none); one multiplexer per header.
   std::array<std::array<std::array<int16_t, kCv12Dacs>, 6>, kMaxModules> cvPorts_{};
   std::array<std::array<Cv12Mux, 6>, kMaxModules> mux_{};
   std::array<uint16_t, kMaxPorts> cv12Ports_{};   // the Cv12 ports of this renderer's encoders, in ordinal order

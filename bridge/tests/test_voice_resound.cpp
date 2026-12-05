@@ -1,4 +1,4 @@
-// M7 Task 12b (voice_producer.h, "a timeline hold"): the notes still held when a timeline hold lifts sound again. The
+// voice_producer.h, "a timeline hold": the notes still held when a timeline hold lifts sound again. The
 // producer follows the hold's MIDI without pushing (follow()), and at the lift sends each voice's pitch, one gate-on per sounding
 // voice, the velocity and the mod value; a render-offline block, a new generation or new settings forget as before.
 #include "doctest/doctest.h"
@@ -43,7 +43,7 @@ struct Run {
   RoleSettings s;
   uint32_t generation{kGeneration};
   explicit Run(int voices = 2, VoiceMode mode = VoiceMode::Poly) : s(settings(voices, mode)) {
-    VoiceProducerTestAccess::setResound(p, true);   // Task 12e: the re-sound is off in production; these tests drive it
+    VoiceProducerTestAccess::setResound(p, true);   // The re-sound is off in production; these tests drive it
   }
   // One block: held (a timeline hold), offline (a render), resound (the lift ending the hold; the assembler's resync).
   int octave{0};
@@ -85,7 +85,7 @@ int gateOffs(const VoiceBlockOutput& o) {
 
 }  // namespace
 
-TEST_CASE("voice resound (Task 12b): a note held through a timeline hold sounds again once at the lift, pitch first") {
+TEST_CASE("voice resound: a note held through a timeline hold sounds again once at the lift, pitch first") {
   Run r(1, VoiceMode::Mono);
   r.block({noteOn(60, 90)});
   for (int k = 0; k < 5; ++k) CHECK(r.block({}, true).count == 0);   // held: nothing pushed
@@ -106,7 +106,7 @@ TEST_CASE("voice resound (Task 12b): a note held through a timeline hold sounds 
   CHECK(gateOffs(off) == 1);
 }
 
-TEST_CASE("voice resound (Task 12b): released during the hold stays off; struck during it and still held sounds; two voices") {
+TEST_CASE("voice resound: released during the hold stays off; struck during it and still held sounds; two voices") {
   Run r(3, VoiceMode::Poly);
   r.block({noteOn(60), noteOn(64)});
   r.block({noteOff(64)}, true);              // released during the hold
@@ -126,7 +126,7 @@ TEST_CASE("voice resound (Task 12b): released during the hold stays off; struck 
   CHECK(sawVel70);
 }
 
-TEST_CASE("voice resound (Task 12b): unison mono raises every pair once; legato state kept") {
+TEST_CASE("voice resound: unison mono raises every pair once; legato state kept") {
   Run r(2, VoiceMode::Mono);
   r.block({noteOn(60)});
   r.block({}, true);
@@ -136,7 +136,7 @@ TEST_CASE("voice resound (Task 12b): unison mono raises every pair once; legato 
   CHECK(r.p.activeVoices() == 1);
 }
 
-TEST_CASE("voice resound (Task 12b): a render-offline block, a new generation or new settings during the hold forget") {
+TEST_CASE("voice resound: a render-offline block, a new generation or new settings during the hold forget") {
   {
     Run r(1, VoiceMode::Mono);              // Live's freeze or an export inside the hold: as today, forgotten
     r.block({noteOn(60)});
@@ -184,7 +184,7 @@ TEST_CASE("voice resound (Task 12b): a render-offline block, a new generation or
   }
 }
 
-TEST_CASE("voice resound (Task 12b): a host reset at the hold's opening or in its middle forgets: no gate-on at the lift") {
+TEST_CASE("voice resound: a host reset at the hold's opening or in its middle forgets: no gate-on at the lift") {
   for (int at : {0, 2}) {
     CAPTURE(at);
     Run r(1, VoiceMode::Mono);
@@ -196,7 +196,7 @@ TEST_CASE("voice resound (Task 12b): a host reset at the hold's opening or in it
   }
 }
 
-TEST_CASE("voice resound (Task 12b): the lift block's MIDI is folded in; four-voice mono with an Octave change and a release: 10 commands") {
+TEST_CASE("voice resound: the lift block's MIDI is folded in; four-voice mono with an Octave change and a release: 10 commands") {
   // The largest layout (4 voices, Mono unison, velocity and mod mapped), the Octave changed during the hold, two keys held
   // and the upper one released in the lift block: the voices return to the lower note; one pitch each at the new octave,
   // one gate-on each, the velocity, the mod value: 10 commands, no gate-off, nothing dropped.

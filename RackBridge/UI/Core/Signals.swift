@@ -1,7 +1,7 @@
 import Foundation
 
 /// A signal id as the plug-in names it in `setPort`, `portErrors` and the port table's owners (`RackBridge.mm`,
-/// `WantedPorts`): `clock`, `run`, `reset`; `pitch1`–`pitch4`, `gate1`–`gate4`, `aux1`–`aux4` (M5), `velocity`, `mod`; `cv1`–`cv8`;
+/// `WantedPorts`): `clock`, `run`, `reset`; `pitch1`–`pitch4`, `gate1`–`gate4`, `aux1`–`aux4`, `velocity`, `mod`; `cv1`–`cv8`;
 /// `test` (a jack page's test level). `table1`–`table4` are not ports: they key a voice's calibration-table
 /// error in `portErrors`.
 enum Signal {
@@ -13,7 +13,7 @@ enum Signal {
   static let test = "test"
   static func pitch(_ voice: Int) -> String { "pitch\(voice)" }
   static func gate(_ voice: Int) -> String { "gate\(voice)" }
-  /// M5: a voice's Aux output (the `Voice aux` destination).
+  /// A voice's Aux output (the `Voice aux` destination).
   static func aux(_ voice: Int) -> String { "aux\(voice)" }
   static func cv(_ slot: Int) -> String { "cv\(slot)" }
   static func table(_ voice: Int) -> String { "table\(voice)" }
@@ -23,7 +23,7 @@ enum Signal {
     id.hasPrefix("pitch") || id == velocity || id == mod || id.hasPrefix("cv") || id.hasPrefix("aux")
   }
 
-  /// Task 17b (design §7.3): a gate signal: a voice's gate, the Clock role's clock, run and reset. Its picker marks an
+  /// A gate signal: a voice's gate, the Clock role's clock, run and reset. Its picker marks an
   /// ESX-8CV output "slow" (a multiplexed DAC updates every 24 samples).
   static func gateLike(_ id: String) -> Bool {
     id == clock || id == run || id == reset || numbered(id, prefix: "gate", max: 4) != nil

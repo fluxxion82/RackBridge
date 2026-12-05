@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phase C (design §2.2, §4.1): a jack's page (`Place.jack(port:)`) is a maintenance place. Entering
+/// A jack's page (`Place.jack(port:)`) is a maintenance place. Entering
 /// it opens and arms nothing; leaving it (Back, Previous, Next, a forced exit) releases a test level shown or armed since
 /// the last snapshot and sends the two idempotent closes; a restart sent from it is preceded by them; a jack whose port
 /// the setup no longer has goes back to the overview. Scripted snapshot sequences, as in EditorCorePlaceTests.
@@ -62,7 +62,7 @@ final class EditorCoreJackTests: XCTestCase {
     XCTAssertEqual(c.place, .rack)
   }
 
-  /// Design §2.2: moving to another jack releases the level of the jack left and never arms one on the jack entered.
+  /// Moving to another jack releases the level of the jack left and never arms one on the jack entered.
   /// The release goes out for a level armed since the last snapshot too; Previous back to the first jack arms nothing.
   func testNextReleasesTheLevelAndArmsNothing() {
     var c = core(base(), on: "es8.out2")

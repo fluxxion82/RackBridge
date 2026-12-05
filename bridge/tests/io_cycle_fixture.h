@@ -76,7 +76,7 @@ struct Client {
   int renders{0};
   rackbridge::bridge::CycleInfo lastCycle;
   rackbridge::bridge::InputBlock lastInput;
-  std::vector<std::vector<float>> inScratch;   // M4: the input side's scratch, kInputs x capacity
+  std::vector<std::vector<float>> inScratch;   // The input side's scratch, kInputs x capacity
   std::vector<float*> inPtrs;
   rackbridge::bridge::RenderFn render;
   // maxFrames: the device's maximum buffer size the client read at start (4096 unless a test says otherwise).
@@ -103,7 +103,7 @@ struct Client {
                                         uint32_t generation = 3, uint64_t entry = 5) {
     return rackbridge::bridge::runIoCycle(now, nullptr, nullptr, out, abl, entry, generation, st, render, seq);
   }
-  // M4: a duplex cycle, with the HAL's input list and input timestamp.
+  // A duplex cycle, with the HAL's input list and input timestamp.
   rackbridge::bridge::IoCycleResult runDuplex(const AudioTimeStamp* now, const AudioBufferList* in, const AudioTimeStamp* inTime,
                                               const AudioTimeStamp* out, AudioBufferList* abl, uint32_t generation = 3) {
     return rackbridge::bridge::runIoCycle(now, in, inTime, out, abl, 5, generation, st, render, seq);

@@ -1,5 +1,5 @@
 #pragma once
-// M7 Task 18 (design §11.1, Decision 40; Codex item 87): the Hardware page's Apply, `setStudio {studio, deviceTrimMs?,
+// The Hardware page's Apply, `setStudio {studio, deviceTrimMs?,
 // deviceBufferFrames?, outputTrims?}`, as a pure function of the current config, the draft's studio JSON and the
 // devices present. Main thread or tests (allocates); no file system, no CoreAudio.
 #include <cstdint>
@@ -18,7 +18,7 @@ namespace rackbridge {
 // - deviceTrimMs: absent keeps the current map minus the devices the new studio dropped; present replaces it (every key
 //   a device id of the new studio, else "deviceTrimMs: no device 'dev7'"; every value finite, else "deviceTrimMs.dev1
 //   is not a number"; clamped to +-StudioConfig::kMaxTrimMs);
-// - deviceBufferFrames (Task 15b): the same rule (values within kMinDeviceBufferFrames..kMaxDeviceBufferFrames, else
+// - deviceBufferFrames: the same rule (values within kMinDeviceBufferFrames..kMaxDeviceBufferFrames, else
 //   "deviceBufferFrames.dev1 must be 16-4096 frames");
 // - outputTrims: absent keeps the current map minus the ports the new studio no longer has as level or Cv12 outputs;
 //   present replaces it (every key such an output, else "outputTrims: no output 'es3.out9'"; scale and offset finite,
@@ -26,8 +26,8 @@ namespace rackbridge {
 //   identity entries dropped);
 // - origin Explicit, version 3 or later, studioRefused and studioAsRead cleared (an applied studio is never refused:
 //   Bridge::setConfig recomputes the refusal with studioEditRefusal, which keeps any refusal while studioAsRead is
-//   set), the in-memory v2 view from the new studio (Decision 39).
-// The trailing deviceBufferFrames parameter is beyond the plan's signature (Task 15b's carry to Task 18).
+//   set), the in-memory v2 view from the new studio.
+// The trailing deviceBufferFrames parameter is beyond the plan's signature (the carry to).
 std::optional<StudioConfig> studioApplied(const StudioConfig& current, const std::string& studioText,
                                           const std::optional<std::map<std::string, double>>& deviceTrimMs,
                                           const std::optional<OutputTrims>& outputTrims,

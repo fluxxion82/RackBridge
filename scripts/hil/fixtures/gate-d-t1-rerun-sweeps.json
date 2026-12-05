@@ -1,5 +1,5 @@
 {
- "what": "Gate D T1 rerun 2026-11-11 (tooling 99cd0b9, rb_hil's 50 ms click): the nine pulse-count sweeps as recorded (timing.json pulseSweeps: rising-edge times only, no raw samples were saved) and the jitter captures' mean offset. Every sweep was judged incomplete: every second click carries a second rising edge two points after its first.",
+ "what": "Timing rerun 2026-11-11 (tooling 99cd0b9, rb_hil's 50 ms click): the nine pulse-count sweeps as recorded (timing.json pulseSweeps: rising-edge times only, no raw samples were saved) and the jitter captures' mean offset. Every sweep was judged incomplete: every second click carries a second rising edge two points after its first.",
  "tempo": 120,
  "clickLevel": 0.3,
  "meanMs": 16.597496573065147,

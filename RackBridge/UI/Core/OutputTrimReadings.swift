@@ -1,6 +1,6 @@
 import Foundation
 
-/// A jack page's DMM readings per output (M4 fixes, studio-todo "keep each output's V+ / V− readings"; Task 17b:
+/// A jack page's DMM readings per output (fixes, studio-todo "keep each output's V+ / V− readings";:
 /// by port name): what was typed into an Output trim row's V+ and V− fields and the level the pair was read at, kept in
 /// the host's `UserDefaults` (per user, like the listen input: the output trims are studio-wide too), so the readings a
 /// trim was fitted from stay in the fields after Apply's restart, across page visits and editor sessions. One key per
@@ -10,7 +10,7 @@ import Foundation
 /// (`RackBridge.outputTrim.out<n>.vPlus`) reads as es8.out<n>'s until that field is written. Main thread.
 struct OutputTrimReadings {
   static let keyPrefix = "RackBridge.outputTrim"
-  /// The level of a pair stored without one: every reading before Task 17b was taken at ±5 V.
+  /// The level of a pair stored without one: every reading stored without a level was taken at ±5 V.
   static let olderLevel = 5.0
   enum Field: String { case vPlus, vMinus }
   struct Pair: Equatable {
@@ -69,7 +69,7 @@ struct OutputTrimReadings {
   }
 }
 
-/// One editor's last view of the stored readings (M4 fixes, Codex): `RackBridgeState.applySnapshot` (main thread)
+/// One editor's last view of the stored readings (fixes): `RackBridgeState.applySnapshot` (main thread)
 /// asks it on every snapshot push and publishes when the readings changed, whether or not the snapshot did (a stopped
 /// bridge sends identical snapshots, and `RackBridgeState.update` publishes only a changed core), so another editor's
 /// edit reaches this one within one push without a `UserDefaults` observer. The state's own edits publish at once and

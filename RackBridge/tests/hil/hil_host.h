@@ -116,7 +116,7 @@ inline void unloadPlugin(Plugin& p) {
   p = Plugin{};
 }
 
-// ---- Block assembly (plan, Task 3 Step 4): fixed capacity, refilled every block, no allocation ----
+// ---- Block assembly (plan): fixed capacity, refilled every block, no allocation ----
 
 struct EventList : IEventList {
   HOST_UNKNOWN
@@ -208,7 +208,7 @@ private:
 };
 
 // ---- CoreAudio (rb_hil sets nothing on a device but its own IOProc's input-stream usage, and, only when the timing
-// case asks for them (M7 Task 15a: --engine-buffer, --live-buffer, --device-rate), the IO buffer size of its own process
+// case asks for them (--engine-buffer, --live-buffer, --device-rate), the IO buffer size of its own process
 // and the devices' nominal rate) ----
 
 template <typename T>
@@ -258,7 +258,7 @@ inline uint32_t outputChannels(AudioDeviceID dev) {
 
 struct Device { AudioDeviceID id = kAudioObjectUnknown; std::string name; };
 
-// M7 Task 15a: a device's CoreAudio UID ("" when unreadable).
+// A device's CoreAudio UID ("" when unreadable).
 inline std::string deviceUid(AudioObjectID id) {
   CFStringRef s = nullptr;
   if (getProp(id, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, s) != noErr || !s) return {};
@@ -268,7 +268,7 @@ inline std::string deviceUid(AudioObjectID id) {
   return r;
 }
 
-// M7 Task 15a: the devices with output channels, in HAL order, with their UIDs and names (what the studio's name rule and
+// The devices with output channels, in HAL order, with their UIDs and names (what the studio's name rule and
 // UIDs resolve against). False when the device list cannot be read.
 inline bool outputDevicesNamed(std::vector<AudioDeviceID>& ids, std::vector<NamedDevice>& named) {
   ids.clear();
@@ -289,7 +289,7 @@ OSStatus setProp(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObject
   return AudioObjectSetPropertyData(obj, &a, 0, nullptr, sizeof(T), &value);
 }
 
-// M7 Task 15a: the IO buffer size of this process on `dev` (a per-process HAL setting: the plug-in's bridge, loaded later
+// The IO buffer size of this process on `dev` (a per-process HAL setting: the plug-in's bridge, loaded later
 // in this process, opens the device at it), read back. "" or the error.
 inline std::string setBufferFrames(AudioDeviceID dev, uint32_t frames) {
   const UInt32 want = frames;
@@ -301,7 +301,7 @@ inline std::string setBufferFrames(AudioDeviceID dev, uint32_t frames) {
   return {};
 }
 
-// M7 Task 15a: a device's nominal rate (a device-wide setting; Live must be closed, as for every hardware run), waited for
+// A device's nominal rate (a device-wide setting; Live must be closed, as for every hardware run), waited for
 // up to 3 s (the HAL applies it asynchronously). "" or the error.
 // `stop` (optional): a signal flag that ends the wait early ("interrupted"; the restore path runs without one).
 inline std::string setNominalRate(AudioDeviceID dev, double rate, const volatile sig_atomic_t* stop = nullptr) {

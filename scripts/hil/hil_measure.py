@@ -1,4 +1,4 @@
-"""Pure measurement helpers for the hardware test rig (docs/plans/2026-10-28-hil-rig.md, Tolerances).
+"""Pure measurement helpers for the hardware test rig.
 
 No scope, no rb_hil, no third-party imports: everything here runs on Python 3.9 and is unit tested on synthetic data.
 Voltages in volts, times in seconds. `k` is --tol-scale.
@@ -722,7 +722,7 @@ def _eval_capture_part(check, ev, data, ctx):
             return _res(abs(m - ev["rise_time"]) <= tol, m, ev["rise_time"], tol, "")
         return _res(m < ev["rise_max"], m, ev["rise_max"], None, "upper bound")
     if "extremes" in ev:
-        # M5: a waveform's highest and lowest point on screen (an LFO's amplitude), each within the DC tolerance of the
+        # A waveform's highest and lowest point on screen (an LFO's amplitude), each within the DC tolerance of the
         # check's scale and offset.
         x = ev["extremes"]
         hi, lo = max(v), min(v)
@@ -730,7 +730,7 @@ def _eval_capture_part(check, ev, data, ctx):
         ok = abs(hi - x["max"]) <= tol and abs(lo - x["min"]) <= tol
         return _res(ok, {"max": hi, "min": lo}, {"max": x["max"], "min": x["min"]}, tol, "screen maximum and minimum")
     if "interval" in ev:
-        # M5: the time from the first crossing of one level to the next crossing of another after it (an envelope's
+        # The time from the first crossing of one level to the next crossing of another after it (an envelope's
         # attack or decay between its 10 % and 90 % levels), each [level, direction +1 rising / -1 falling]. The levels
         # are volts at the jack; the channel's measured transfer (when the run has one) maps them onto the scope's
         # volts first, as for a DC level, so the ES-8's gain and offset do not move the crossings.
@@ -837,7 +837,7 @@ def evaluate(check, data, ctx=None):
     raise ValueError("unknown check kind %r" % kind)
 
 
-# ---- M7 Task 15a: the phase-D timing case (Gate D's two tiers, Decision 36) ----
+# ---- The phase-D timing case ----
 #
 # Fail-closed by construction, one steady run per evaluation. A run's raw evidence (the offsets with their capture times,
 # the requested edge count, the capture's pulse counts, the run's start and end, the plug-in's timestamped snapshots of
@@ -848,18 +848,18 @@ def evaluate(check, data, ctx=None):
 # the verdict is "incomplete"; rb_hil's faults, errors, exit status and missing done event, and missing or duplicated
 # clock edges, are definite failures ("fail") either way. Every judged interval is checked on its own: an increment fails
 # even if a later reset hides it, and a counter going down fails. A restart, a hold beyond the held-fraction rule or a
-# generation change inside the window fails the run; a deliberate restart (checklist T7) is checked by evaluate_restart(),
+# generation change inside the window fails the run; a deliberate restart is checked by evaluate_restart(),
 # which selects its snapshots with the same _window().
 # Times in milliseconds unless named otherwise.
 
 import json as _json
 from dataclasses import dataclass as _dataclass
 
-CLICK_LEVEL = 0.3            # V: the click's threshold on CH1 (Task 15a fixes 10: the click reaches CH1 at about 0.6 V
-                             # through the Clarett's monitor knob at normal volume, Gate D T1; 0.5 V left 0.6 V as the
+CLICK_LEVEL = 0.3            # V: the click's threshold on CH1 (the click reaches CH1 at about 0.6 V
+                             # through the Clarett's monitor knob at normal volume,; 0.5 V left 0.6 V as the
                              # Schmitt trigger's upper level)
 HOST_CLICK_S = 0.050         # rb_hil's click (hil_case.h kClickMs): at least two sweep points at every tempo the sweep
-                             # timebases cover (Gate D T1: 1 ms clicks were lost between the 10 ms points)
+                             # timebases cover (1 ms clicks were lost between the 10 ms points)
 CLICK_HYSTERESIS = 0.2
 CLICK_SCOPE = (1.0, -3.0)    # CH1 V/div and offset: -1 .. +7 V on screen
 EDGE_SCOPE = (1.0, -2.5)     # CH2: the clock's 0 / 5 V gate
@@ -873,13 +873,13 @@ MAX_GAP_S = 2.5              # snapshots come one a second: a gap over 2.5 inter
                              # unassessable, so the evidence is incomplete
 HELD_MAX_FRACTION = 0.01     # held in more than 1 % of the snapshots after the first lock fails
 REVIEW_TAIL = 0.01           # the review threshold: the smallest n whose Poisson tail is under 1 %
-# Pulse-count evidence (Task 15a fixes 5): the jitter captures sample whichever click the scope's cadence meets, so they
+# Pulse-count evidence: the jitter captures sample whichever click the scope's cadence meets, so they
 # cannot show a clock that skips beats. Long single sweeps of at least PULSE_SWEEP_BEATS consecutive beats count CH1's
 # clicks and CH2's clock edges: equal in number, strictly alternating click, edge (each edge within MAX_EDGE_OFFSET_S of
 # its click), every click-to-click and edge-to-edge interval within PULSE_INTERVAL_TOLERANCE of a beat. The sweeps cover
 # at least PULSE_COVERAGE of the judged span; less, or none, is incomplete evidence. A sweep is a plain (normal, not peak
 # detect) record of PULSE_SWEEP_POINTS points per channel, RAW memory with both channels on (2 ms at 120 BPM: a 5 ms gate
-# is two or three points, a 50 ms click twenty-five). Peak detect is not used (GD-3 rerun, Gate D T1): its record holds
+# is two or three points, a 50 ms click twenty-five). Peak detect is not used: its record holds
 # the minimum and the maximum of an interval in neighbouring points, so a rise can read high, low, high (every second
 # click read twice), and smoothing that away hides a real doubled gate up to 44 ms apart. The resolution is the point
 # spacing: two gates closer than pulse_resolved_spacing_s() may merge in a sweep, where the jitter captures' window
@@ -893,7 +893,7 @@ PULSE_TIMEBASES = (0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0)
 MIN_JUDGED_S = 10.0          # the judged span (baseline to closing snapshot) is at least this, and 0.9 beat per
                              # requested edge (one click per beat: TIMING_TEMPO unless the config names the tempo)
 TIMING_TEMPO = 120.0         # the timing case's transport (hil_cases.TIMING_TEMPO)
-# T7: locked again within RELOCK_MAX_S of the last snapshot of the old generation (Codex on 1b9c24f #2: derived, was 3 s).
+# T7: locked again within RELOCK_MAX_S of the last snapshot of the old generation.
 TAP_START_MAX_S = 3.0        # a filter's worst start-up without timestamp gaps (timeline_filter.h): the fast-down window
                              # kFastDownSeconds (1 s) + a restarted start-up's cap 2 x kReadySeconds (2 s)
 FRAMELOCK_ACQUIRE_S = 0.1    # FrameLock's acquisition: two Live cycles (at most 2048 frames at 44.1 kHz each: 93 ms)
@@ -906,18 +906,18 @@ LATE_ANCHOR_ALLOWANCE_MS = 2.5   # alignment.h kLateAnchorAllowanceNanos
 U32 = 1 << 32
 LOSS_REASONS = ("noRecord", "newTimeline", "rewind", "stale", "dropout", "mismatch")
 FILTER_KEYS = ("liveReanchors", "liveOutliers", "deviceReanchors", "deviceOutliers", "liveLargeOutliers", "tapEarlyStarts")
-# Gate D rerun (2026-11-11): the tap filter's period in ppm from nominal and the rule of its newest line (newest values, not
+# The tap filter's period in ppm from nominal and the rule of its newest line (newest values, not
 # counters; absent from older builds). Reported, never judged: a healthy Clarett's period is within about 10 ppm; beyond
 # PERIOD_REVIEW_PPM (below the filter loop's capture edge, about 140 ppm) the period was wrong (the 650 ppm loop: a start-up
 # that handed over a period from one HAL anchor period, every Step restoring it).
 PERIOD_REVIEW_PPM = 100.0
-# M7 Task 15c (S12-B): the io thread classifies every cut where it decides it and publishes one coherent record
+# The io thread classifies every cut where it decides it and publishes one coherent record
 # (bridge.cutRecord). Eligible cuts are breaks of the destination device itself (destination breaks: one per `events`
 # increment, a rate like Live's breaks); failing cuts, their discards and every other drop fail the run; the undecided
 # gauges (cuts in cycles without timestamps awaiting the next valid cycle) go up and down and must be 0 at the end.
 FAILING_BY = ("invalidContinuous", "invalidTimeout", "continuousReanchor", "pendingFull", "unplaceable", "overBound")
 CUT_GAUGES = ("undecidedCuts", "undecidedDiscards")
-# Codex confirmation of 4870de7 #1: cuts the io thread's undecided table had no room for: unclassified, monotonic; any
+# Cuts the io thread's undecided table had no room for: unclassified, monotonic; any
 # increment makes the evidence incomplete (never a pass, never a failing cut).
 CUT_UNTRACKED = ("untrackedCuts", "untrackedDiscards")
 CUT_RECORD_KEYS = ("eligibleCuts", "eligibleDiscards", "events", "failingCuts", "failingDiscards", "overBound",
@@ -931,7 +931,7 @@ COUNTERS = (("late", "late"), ("pushFailures", "push failures"), ("cutRecord.fai
 # Cumulative: never down in a steady run (the gauges are not counters and are never judged as such).
 MONOTONIC = ("late", "dropped", "pushFailures", "cuts", "cutFenced") + tuple(
     "cutRecord." + k for k in CUT_RECORD_KEYS if k not in CUT_GAUGES)
-# The reference for destination breaks (Step 12s: the ES-8 on USB at 128 frames inside Live's process, 1 in 35.3
+# The reference for destination breaks (the ES-8 on USB at 128 frames inside Live's process, 1 in 35.3
 # minutes); the owner confirms it and whether a rate is acceptable (design section 14 q12).
 DESTINATION_BREAK_RATE = 1.0 / 35.3
 BRIDGE_REQUIRED = ("generation", "foreign", "commonDelayMs", "instances", "late", "dropped", "pushFailures", "cuts",
@@ -1049,14 +1049,14 @@ def timing_stats(values_ms):
 
 
 def clarett_break_rate(live_buffer):
-    """The Clarett's measured rate of genuine breaks per minute (Task 12a): 0.15 at 64 frames, 0.059 at 128 and above."""
+    """The Clarett's measured rate of genuine breaks per minute: 0.15 at 64 frames, 0.059 at 128 and above."""
     if live_buffer is None:
         return None
     return 0.15 if live_buffer <= 64 else 0.059
 
 
 def poisson_review_threshold(mean, tail=REVIEW_TAIL):
-    """The smallest n whose Poisson tail P(X >= n) at `mean` is under `tail` (Gate D's review threshold)."""
+    """The smallest n whose Poisson tail P(X >= n) at `mean` is under `tail`."""
     if not _finite(mean) or mean < 0:
         return None
     term, below, n = math.exp(-mean), 0.0, 0
@@ -1068,7 +1068,7 @@ def poisson_review_threshold(mean, tail=REVIEW_TAIL):
 
 
 def late_anchor_margin_ms(engine_buffer, rate, device_trim_ms=0.0, trim_ms=0.0):
-    """Decision 60 residual (2): max(B/F, 2.5 ms) net of the negative trims; None when the buffer or rate is unknown."""
+    """The late-anchor margin: max(B/F, 2.5 ms) net of the negative trims; None when the buffer or rate is unknown."""
     if not engine_buffer or not rate:
         return None
     return (max(1000.0 * engine_buffer / rate, LATE_ANCHOR_ALLOWANCE_MS) + min(0.0, device_trim_ms or 0.0)
@@ -1147,12 +1147,12 @@ def _compact(s, origin_ns):
         return None, "%s: %s (a broken record)" % (where, broken)
     c = {key: _path(s, key) for key in SNAPSHOT_REQUIRED}
     c["t_s"] = (s["t_ns"] - origin_ns) / 1e9
-    rs = _path(s, "bridge.restarts")   # Task 15c (GD-3): not required (reported, never judged)
+    rs = _path(s, "bridge.restarts")   # Not required (reported, never judged)
     c["restarts"] = [x for x in rs if isinstance(x, dict)] if isinstance(rs, list) else None
     for key in FILTER_KEYS:
         v = _path(s, "timeline.filter." + key)
         c["filter." + key] = v if _u32(v) else None
-    v = _path(s, "timeline.filter.livePeriodPpm")   # Gate D rerun: not required (older builds lack it)
+    v = _path(s, "timeline.filter.livePeriodPpm")   # Not required (older builds lack it)
     c["filter.livePeriodPpm"] = v if _finite(v) else None
     v = _path(s, "timeline.filter.liveLastRestart")
     c["filter.liveLastRestart"] = v if isinstance(v, str) else None
@@ -1160,7 +1160,7 @@ def _compact(s, origin_ns):
 
 
 def filter_period(snaps):
-    """Gate D rerun: the tap filter's period over the run's snapshots: the newest, the largest magnitude and when (s from
+    """The tap filter's period over the run's snapshots: the newest, the largest magnitude and when (s from
     the run's start), and the newest line's rule; None where no snapshot carried them."""
     vals = [(s["t_s"], s.get("filter.livePeriodPpm")) for s in snaps if s.get("filter.livePeriodPpm") is not None]
     rules = [s.get("filter.liveLastRestart") for s in snaps if s.get("filter.liveLastRestart") is not None]
@@ -1171,12 +1171,12 @@ def filter_period(snaps):
 
 
 def restart_attempt_text(c):
-    """Task 15c (GD-3): the restart attempt that explains a compacted snapshot's engine generation: the newest whose
+    """The restart attempt that explains a compacted snapshot's engine generation: the newest whose
     toGeneration is that generation (rb_hil's restartText): "attempt 4: buffer, ES-8, buffer 128 -> 256; started", or
-    "no attempt recorded" when none reached it (Codex review of 43aee1c #5: never an unrelated older attempt; a
+    "no attempt recorded" when none reached it (never an unrelated older attempt; a
     device-loss stop to generation 0 has none)."""
     rs = c.get("restarts") or []
-    # Codex confirmation of 4870de7 #2: only an attempt at or after the latest successful start can explain the current
+    # Only an attempt at or after the latest successful start can explain the current
     # generation (an older refused attempt cannot explain a later stop to 0).
     started = [i for i, x in enumerate(rs) if x.get("result") == "started"]
     a = next((x for x in reversed(rs[started[-1] if started else 0:]) if x.get("toGeneration") == c["bridge.generation"]),
@@ -1197,7 +1197,7 @@ def _generation_change(snaps, i):
 
 
 def _record_identity(s):
-    """Task 15c: the cut record's identities in one snapshot (io_core.h CutRecord): dropped = the renderer's drops +
+    """The cut record's identities in one snapshot (io_core.h CutRecord): dropped = the renderer's drops +
     mismatched + rewind drops + unanchored drops + every cut's discards (eligible, failing, undecided); cuts = eligible +
     failing + undecided cuts; the failing cuts by cause add up to the failing cuts; cutFenced is the record's. "" or what
     disagrees."""
@@ -1214,7 +1214,7 @@ def _record_identity(s):
         out.append("the failing cuts by cause do not add up to failingCuts")
     if r("failingBy.overBound") != r("overBound"):
         out.append("overBound disagrees with failingBy.overBound")
-    if r("undecidedDiscards") and not r("undecidedCuts"):   # Codex review of 43aee1c #1: a discard belongs to a cut
+    if r("undecidedDiscards") and not r("undecidedCuts"):   # A discard belongs to a cut
         out.append("undecided discards %d without an undecided cut" % r("undecidedDiscards"))
     if r("cutFenced") != _path(s, "bridge.cutFenced"):
         out.append("cutFenced %d, the cut record's %d" % (_path(s, "bridge.cutFenced"), r("cutFenced")))
@@ -1222,11 +1222,11 @@ def _record_identity(s):
 
 
 def _event_problems(snaps, ivs, lo, hi):
-    """Task 15c: in every interval lo..hi-1 without an engine restart, the eligible cuts arrive with their events and
+    """In every interval lo..hi-1 without an engine restart, the eligible cuts arrive with their events and
     their discards with them (one publication carries a cut, its discards and its event): an event has at least one
     eligible cut, an eligible cut belongs to an event, an eligible discard belongs to an eligible cut. What disagrees is a
     broken record (incomplete evidence). How many cuts one event may hold is the io thread's to decide (OverBound, failing),
-    never inferred here from the instance counts the snapshots happen to show (Codex review of 43aee1c #4)."""
+    never inferred here from the instance counts the snapshots happen to show."""
     out = []
     for i in range(lo, hi):
         iv = ivs[i]
@@ -1239,7 +1239,7 @@ def _event_problems(snaps, ivs, lo, hi):
             out.append("at %.1f s: eligible cuts +%d, their discards +%d, events +%d (a broken record)"
                        % (iv["t1_s"], cuts, discards, ev))
         untracked = [k for k in CUT_UNTRACKED if iv["steps"]["bridge.cutRecord." + k][0]]
-        if untracked:   # Codex confirmation of 4870de7 #1: cuts nobody could classify
+        if untracked:   # Cuts nobody could classify
             out.append("at %.1f s: cuts the io thread could not track (%s): their cause is unknown" % (iv["t1_s"], ", ".join(
                 "%s +%d" % (k, iv["steps"]["bridge.cutRecord." + k][0]) for k in untracked)))
     return out
@@ -1367,7 +1367,7 @@ def _steady_failures(snaps, ivs, judged, b, c):
     still fails; a counter that goes down fails): (failures, counters, losses, genuine, held fraction)."""
     fails, counters = [], {key: 0 for key, _ in COUNTERS}
     by = {k: 0 for k in FAILING_BY}
-    restarts = []   # Task 15c (GD-3): every observed generation change with its attempt
+    restarts = []   # Every observed generation change with its attempt
     for i in judged:
         iv = ivs[i]
         for key, (inc, down) in sorted(iv["steps"].items()):
@@ -1386,12 +1386,12 @@ def _steady_failures(snaps, ivs, judged, b, c):
             fails.append("liveGeneration changed at %.1f s (a tap restart)" % iv["t1_s"])
     for key, label in COUNTERS:
         extra = ""
-        if key == "cutRecord.failingCuts" and counters[key]:   # Task 15c: the failing cuts by cause
+        if key == "cutRecord.failingCuts" and counters[key]:   # The failing cuts by cause
             extra = " (%s)" % ", ".join("%s %d" % (k, n) for k, n in by.items() if n)
         fails += ["%s: %d%s" % (label, counters[key], extra)] * bool(counters[key])
     counters["failingBy"] = by
     counters["restarts"] = restarts
-    for key in ("eligibleCuts", "eligibleDiscards", "events"):   # Task 15c: destination breaks, recorded
+    for key in ("eligibleCuts", "eligibleDiscards", "events"):   # Destination breaks, recorded
         counters[key] = sum(ivs[i]["steps"]["bridge.cutRecord." + key][0] for i in judged)
     for reason in ("rewind", "mismatch"):
         n = sum(ivs[i]["lossesBy"][reason] for i in judged)
@@ -1554,7 +1554,7 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
         why = "its clicks do not fill it (%d clicks over %.2f s; a beat is %.3f s)" % (len(clicks), hi - lo, beat)
         steps = [(b - a) / beat for a, b in zip(clicks, clicks[1:])]
         if steps and all(abs(x - round(x)) * beat <= tol for x in steps) and max(steps) > 1.5:
-            # Gate D T1: whole beats missing at a steady phase is the record losing a click narrower than its points.
+            # Whole beats missing at a steady phase is the record losing a click narrower than its points.
             why += ("; whole beats are missing, so the sweep lost clicks between its points (%.0f ms apart): the click "
                     "must stay above its level for two points (rb_hil's is %.0f ms; Live's: a pulse clip that long)"
                     % (1000 * sweep["dtS"], 1000 * HOST_CLICK_S))
@@ -1730,7 +1730,7 @@ def _validate(raw):
     snaps, b, c, problems = _window(raw.get("snapshots"), start, -BASELINE_BEFORE_S, TIMING_WARMUP_S + _EPS, end_s)
     if problems:
         return None, problems, definite
-    # Task 15c: a cut still undecided at the closing snapshot has no cause yet; the eligible cuts arrive with their events.
+    # A cut still undecided at the closing snapshot has no cause yet; the eligible cuts arrive with their events.
     gauges = [k for k in CUT_GAUGES if snaps[c]["bridge.cutRecord." + k]]
     if gauges:
         inc.append("a cut still undecided at the end (%s)" % ", ".join(
@@ -1778,10 +1778,10 @@ def validate_timing(raw):
 
 
 def judge_timing(ev):
-    """Gate D's two tiers on validated evidence (validated again here, in full). Ship: peak-to-peak jitter <= 0.5 ms and
+    """the two tiers on validated evidence (validated again here, in full). Ship: peak-to-peak jitter <= 0.5 ms and
     |mean offset - commonDelay| <= 0.2 ms; diagnostic: <= 25 us RMS, <= 50 us peak-to-peak, the residual <= 0.1 ms. Both
     fail on (correctness): rb_hil's faults, errors, exit status or missing done event; missing or duplicated clock edges;
-    any increment of late, pushFailures or (Task 15c) the cut record's failing cuts, failing discards, unanchored drops,
+    any increment of late, pushFailures or the cut record's failing cuts, failing discards, unanchored drops,
     cutFenced, renderer drops, mismatched or rewind drops in any judged interval, and any counter going down;
     an uncorroborated loss ("relocked"); a rewind or a mismatch; an engine or tap restart; held in more than 1 % of the
     snapshots after the first lock; not locked at the end. Genuine breaks (Live's) and destination breaks (eligible
@@ -1825,7 +1825,7 @@ def _judge(d):
     rate = clarett_break_rate(d["config"].get("liveBuffer"))
     threshold = poisson_review_threshold(rate * minutes) if rate is not None and minutes > 0 else None
     flag = threshold is not None and genuine >= threshold
-    dest = counters["events"]   # Task 15c: destination breaks, beside Live's
+    dest = counters["events"]   # Destination breaks, beside Live's
     dthreshold = poisson_review_threshold(DESTINATION_BREAK_RATE * minutes) if minutes > 0 else None
     dflag = dthreshold is not None and dest >= dthreshold
     if dest or dflag:
@@ -1845,7 +1845,7 @@ def _judge(d):
             "; liveOutliers moved just before it" if rec["outliersBefore"] else ""))
     mb = max(s["timeline.maxBlocksPerCycle"] for s in snaps[b:c + 1])
     if mb > 2:
-        notes.append("maxBlocksPerCycle %d > 2: a fix task raises the budget's factor to it (Decision 33)" % mb)
+        notes.append("maxBlocksPerCycle %d > 2: a fix task raises the budget's factor to it" % mb)
     filt = {k: (u32_delta(snaps[b]["filter." + k], snaps[c]["filter." + k])
                 if snaps[b]["filter." + k] is not None and snaps[c]["filter." + k] is not None else None) for k in FILTER_KEYS}
     for key in ("liveReanchors", "deviceReanchors"):
@@ -1856,15 +1856,15 @@ def _judge(d):
         notes.append("livePeriodPpm reached %+.0f ppm at %.1f s (a healthy Clarett is within about 10 ppm; review above %.0f): "
                      "the tap filter's period was wrong%s" % (
                          period["maxPpm"], period["maxAbsAtS"], PERIOD_REVIEW_PPM,
-                         "; with liveReanchors +%d, a Step loop (Gate D rerun: the 650 ppm loop)" % filt["liveReanchors"]
+                         "; with liveReanchors +%d, a step loop (the 650 ppm loop)" % filt["liveReanchors"]
                          if filt["liveReanchors"] else ""))
     if filt["tapEarlyStarts"]:
-        notes.append("tapEarlyStarts +%d: a driver reporting the scheduled start (Decision 60 residual (1))" % filt["tapEarlyStarts"])
+        notes.append("tapEarlyStarts +%d: a driver reporting the scheduled start (a residual risk of the late-anchor margin)" % filt["tapEarlyStarts"])
     if filt["liveOutliers"] == 0:
         notes.append("no liveOutliers increment: the runs behind a ship verdict must show the filter at work (repeat longer)")
     for i in judged:
         if ivs[i]["late"] > 0 and ivs[i]["liveOutliers"] > 0:
-            notes.append("late +%d at %.1f s beside liveOutliers +%d: examine (Decision 60 residual (2))"
+            notes.append("late +%d at %.1f s beside liveOutliers +%d: examine (a late anchor period)"
                          % (ivs[i]["late"], ivs[i]["t1_s"], ivs[i]["liveOutliers"]))
     if d["acquisitionFailures"]:
         notes.append("%d acquisition failures (retried; first: %s)" % (len(d["acquisitionFailures"]), d["acquisitionFailures"][0]))
@@ -1872,7 +1872,7 @@ def _judge(d):
     margin = late_anchor_margin_ms(conf.get("engineBuffer"), conf.get("rate"), conf.get("deviceTrimMs"), conf.get("trimMs"))
     if margin is not None:
         notes.append("late-anchor margin %.2f ms net of trims (device trim %+.2f ms, trimMs %+.2f ms): a late anchor "
-                     "period up to it makes no command late (Decision 60 residual (2))"
+                     "period up to it makes no command late"
                      % (margin, conf["deviceTrimMs"], conf["trimMs"]))
     steady = [ivs[i] for i in judged]
     counters.update({"maxBlocksPerCycle": mb, "locks": sum(iv["locks"] for iv in steady),
@@ -1950,7 +1950,7 @@ def _config_check(config):
     v = config.get("rate")
     if v is not None and not _finite(v):
         inc.append("config.rate is not a finite number")
-    # The trims in force (Task 15a fixes 9) are required evidence in every mode: explicit, finite, within the engine's
+    # The trims in force are required evidence in every mode: explicit, finite, within the engine's
     # admitted range (StudioConfig::kMaxTrimMs; test_hil_timing asserts MAX_TRIM_MS against config.h).
     for key in ("deviceTrimMs", "trimMs"):
         v = config.get(key)
@@ -2033,7 +2033,7 @@ def trim_recommendation(res, current=None):
 
 
 def evaluate_timing_runs(results):
-    """A set of runs (Gate D's four HIL runs, or the real-Live runs): every run's own tiers (anything but pass keeps the
+    """A set of runs (the four HIL runs, or the real-Live runs): every run's own tiers (anything but pass keeps the
     set from passing), the residuals within 0.2 ms of each other (raw offsets are never compared across runs), and the
     genuine breaks against the review threshold over the runs' total time."""
     residuals = [r["residualMs"] for r in results if _finite(r.get("residualMs"))]
@@ -2055,7 +2055,7 @@ def evaluate_timing_runs(results):
     rated = [((r.get("durationS") or 0.0) / 60.0) * r["clarettRatePerMin"] for r in results
              if r.get("clarettRatePerMin") is not None]
     threshold = poisson_review_threshold(sum(rated)) if rated else None
-    dest = sum(r.get("destinationBreaks") or 0 for r in results)   # Task 15c
+    dest = sum(r.get("destinationBreaks") or 0 for r in results)
     dthreshold = poisson_review_threshold(DESTINATION_BREAK_RATE * minutes) if minutes > 0 else None
     out.update({"residualSpreadMs": spread, "genuineBreaks": genuine, "minutes": minutes, "reviewThreshold": threshold,
                 "reviewFlag": threshold is not None and genuine >= threshold, "destinationBreaks": dest,
@@ -2063,7 +2063,7 @@ def evaluate_timing_runs(results):
     return out
 
 
-# ---- checklist T7: a deliberate restart (no timing verdict) ----
+# ---- a deliberate restart (no timing verdict) ----
 
 def evaluate_restart(snapshots, op_ns, end_ns, relock_max_s=RELOCK_MAX_S):
     """A deliberate restart (a buffer or latency change, Restart audio) at op_ns, judged up to end_ns from one instance's
@@ -2112,7 +2112,7 @@ def evaluate_restart(snapshots, op_ns, end_ns, relock_max_s=RELOCK_MAX_S):
         # The restart began after the last snapshot of the old generation (q); the relock is measured from there.
         q = next(i for i in range(p + 1, n + 1) if snaps[i]["bridge.generation"] != snaps[p]["bridge.generation"]) - 1
         res["restartS"] = snaps[c]["t_s"]
-        res["attempt"] = restart_attempt_text(snaps[c])   # Task 15c (GD-3): the cause of the restart judged
+        res["attempt"] = restart_attempt_text(snaps[c])   # The cause of the restart judged
         r = next((i for i in range(c, n + 1) if not snaps[i]["timeline.held"]
                   and _counter_steps(snaps[q]["timeline.locks"], snaps[i]["timeline.locks"])[0] > 0), None)
         res["relockS"] = None if r is None else snaps[r]["t_s"] - snaps[q]["t_s"]
@@ -2129,7 +2129,7 @@ def evaluate_restart(snapshots, op_ns, end_ns, relock_max_s=RELOCK_MAX_S):
             gaps.append("no snapshot after the relock: the run after it cannot be judged")
         else:
             fails += _steady_failures(snaps, ivs, list(range(r, n)), r, n)[0]
-            gaps += _event_problems(snaps, ivs, r, n)   # Task 15c: the same record rules after the relock
+            gaps += _event_problems(snaps, ivs, r, n)   # The same record rules after the relock
             if any(snaps[n]["bridge.cutRecord." + k] for k in CUT_GAUGES):
                 gaps.append("a cut still undecided at the end")
     fails = list(dict.fromkeys(fails))   # an interval both checks saw once

@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 #endif
 
-/// The Voice role: mode, voice count and legato; per voice the pitch, gate and (M5) Aux ports and the calibration
+/// The Voice role: mode, voice count and legato; per voice the pitch, gate and Aux ports and the calibration
 /// table; the velocity and mod outputs; the three pitch parameters; the producer's counters; the modulators and routes.
 struct VoiceView: View {
   @EnvironmentObject var state: RackBridgeState
@@ -29,14 +29,14 @@ struct VoiceView: View {
 
       Section {
         ForEach(1...v.voices, id: \.self) { n in
-          // Fix F (gate E): one row of three plain lines. As a LabeledContent (the name and the readout beside the
+          // One row of three plain lines. As a LabeledContent (the name and the readout beside the
           // Pitch and Gate menus) Live laid it out on one line at its full width, which at 420 pt widened the page past
           // the window (Gate at x = 421, the labels clipped at the left); this harness's Form stacked it instead. Each
           // line keeps more than 6 % of 420 pt free (Live's wider text; the layout harness's every-page check).
           VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
               Text("Voice \(n)").fixedSize()
-              // M6 (design §11, review B1): what the voice's pitch and Aux outputs carry.
+              // What the voice's pitch and Aux outputs carry.
               if let line = OutputVolts.voiceLine(n, s) {
                 Text(line)
                   .font(.caption)
@@ -53,7 +53,7 @@ struct VoiceView: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             // The table and Calibrate… on a line of their own: beside the pitch and gate menus the button clipped (and
-            // a long table name pushed the row's labels out) at both editor sizes. M5: the Aux port leads that line
+            // a long table name pushed the row's labels out) at both editor sizes. The Aux port leads that line
             // (beside pitch and gate it pushed the row past 420 pt). The table menu gives way (capped, shortened).
             HStack(spacing: 8) {
               Text("Aux").foregroundStyle(.secondary)
@@ -77,7 +77,7 @@ struct VoiceView: View {
               .foregroundStyle(.orange)
               .fitsWidth()
           }
-          // Task 17b: the table measured on this port at other volts than the port's now.
+          // The table measured on this port at other volts than the port's now.
           if let note = VoiceCalibration.tableVoltsNote(v.slots[n - 1], ports: s.studio.ports) {
             Label("Voice \(n) calibration table: \(note)", systemImage: "exclamationmark.triangle")
               .font(.caption)
@@ -94,7 +94,7 @@ struct VoiceView: View {
               .fitsWidth()
           }
         }
-        // Fix F: plain rows (the name in what the line leaves, the controls at their size), not LabeledContents: the
+        // Plain rows (the name in what the line leaves, the controls at their size), not LabeledContents: the
         // layout that holds in Live (memory note: live-swiftui-layout-debugging).
         HStack(spacing: 8) {
           Text("Velocity").frame(maxWidth: .infinity, alignment: .leading)
@@ -139,8 +139,8 @@ struct VoiceView: View {
           .fitsWidth()
       }
 
-      ModulatorsSectionView(snapshot: s, page: "voice")   // M5: the LFOs and envelopes, above the routes that read them
-      ModSectionView(snapshot: s)   // M4: the routes from the inputs (M5: and the modulators)
+      ModulatorsSectionView(snapshot: s, page: "voice")   // The LFOs and envelopes, above the routes that read them
+      ModSectionView(snapshot: s)   // The routes from the inputs (and the modulators)
     }
     .formStyle(.grouped) }
   }
@@ -194,7 +194,7 @@ struct TableMenu: View {
     // Not fixedSize: a table name may be 64 bytes, wider than the card at 420 pt. Capped and shortened in the
     // middle (the date or run number at a default name's end stays); the full name is the accessibility value and
     // the tooltip.
-    // Fix G: with no width proposed it asks for 80 pt, not its title's width (Live laid the line out at that width).
+    // With no width proposed it asks for 80 pt, not its title's width (Live laid the line out at that width).
     .frame(minWidth: 0, idealWidth: 80, maxWidth: Self.maxWidth, alignment: .trailing)
     // No visible label: beside the pitch and gate menus a "Calibration" caption left the menu room for "Lin…" only. The
     // accessibility label and the tooltip name it.
@@ -204,7 +204,7 @@ struct TableMenu: View {
   }
 }
 
-/// Calibrate… on a voice row (design §6; instance-and-rack §2.1): opens the voice's calibration page through `state.go`,
+/// Calibrate… on a voice row (instance-and-rack §2.1): opens the voice's calibration page through `state.go`,
 /// which sends `openCalibration`: opening and navigating are one action, and a declined open changes nothing. Enabled
 /// by `VoiceCalibration.button` (UI/Core), which follows the plug-in's own refusals.
 struct CalibrateButton: View {

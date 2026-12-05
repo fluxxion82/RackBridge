@@ -13,13 +13,13 @@
 #   scripts/check.sh --plugin   ... plus the snapshot golden test, the lease book's, calibration and route commands' tests, the Xcode schemes
 #                               macOS-VST3, macOS-APP and macOS-AUv2 (no signing), the VST3 smoke test, then auval
 #                               on the installed AU
-#                               (section 5a; skipped only when auval is missing), and the rb_hil self-test; M4: RackBridge
-#                               Input's doctest, its VST3 and AUv2 schemes, its VST3 smoke test, auval and (M7) its AU
+#                               (section 5a; skipped only when auval is missing), and the rb_hil self-test; RackBridge
+#                               Input's doctest, its VST3 and AUv2 schemes, its VST3 smoke test, auval and its AU
 #                               state recall host (section 5b)
 #                               (RACKBRIDGE_NO_DEVICE=1; also builds rb_hil)
 #   scripts/check.sh --hil      ... plus a build of rb_hil (the hardware test host), the HIL orchestrator's unit tests and
 #                               its --dry-run (no device, no scope, nothing installed; safe with Live open). Never part of
-#                               --all; the real run is scripts/hil/run.py (docs/testing/hil-rig.md)
+#                               --all; the real run is scripts/hil/run.py
 #   scripts/check.sh --all      everything except --hil
 # Flags combine; section 1 always runs first. Sections whose sources do not exist yet (engine/CMakeLists.txt,
 # bridge/CMakeLists.txt, RackBridge/Package.swift) are reported as skipped, not failed.
@@ -119,7 +119,7 @@ engine_debug() {
     (cd engine/build && step "$DEFAULT_TIMEOUT" ctest -C Debug --output-on-failure) || return 1
 }
 
-# M3 design §3.1: a 1 s window at 44.1 kHz costs the pitch detector under 10 ms. Enforced only in an optimised build
+# A 1 s window at 44.1 kHz costs the pitch detector under 10 ms. Enforced only in an optimised build
 # (the test case checks NDEBUG): a Release build of the engine tests in engine/build-release, that one case run.
 engine_timing() {
     step "$DEFAULT_TIMEOUT" cmake -S engine -B engine/build-release -DCMAKE_BUILD_TYPE=Release || return 1
@@ -190,7 +190,7 @@ bridge_asan() {
     (cd "$dir" && step "$UBSAN_TIMEOUT" ctest -C Debug --output-on-failure) || return 1
 }
 
-# One Xcode scheme, built unsigned; $2 is the project (RackBridge's when absent; M4: RackBridge Input's). Fails when "BUILD SUCCEEDED" is missing from the log, or when the log
+# One Xcode scheme, built unsigned; $2 is the project (RackBridge's when absent; RackBridge Input's). Fails when "BUILD SUCCEEDED" is missing from the log, or when the log
 # holds any error or warning that points into RackBridge/, engine/ or bridge/ of this repo (third-party and SDK
 # noise is ignored). The Swift driver's "Could not read priors" warning names a .priors file under
 # RackBridge/build-mac/; it only means the incremental-build cache was stale (first build after an Xcode update), so it is ignored too.
@@ -247,7 +247,7 @@ plugin_builds() {
     input_effect_builds || return 1
 }
 
-# M4: RackBridge Input, the second plug-in entry (its own iPlug2 project, RackBridgeInput/): its pure parts' doctest, the
+# RackBridge Input, the second plug-in entry (its own iPlug2 project, RackBridgeInput/): its pure parts' doctest, the
 # VST3 and AUv2 schemes (installed next to RackBridge's bundles), and its VST3 smoke test (untrimmed and trimmed).
 INPUT_PROJECT=RackBridgeInput/projects/RackBridgeInput-macOS.xcodeproj
 INPUT_VST3_BUNDLE="$HOME/Library/Audio/Plug-Ins/VST3/RackBridgeInput.vst3"
@@ -280,7 +280,7 @@ calibration_commands() {
     step "$DEFAULT_TIMEOUT" RackBridge/tests/run_calibration_commands.sh || return 1
 }
 
-# The route commands' pure parts (RackBridge/tests/run_route_commands.sh, M4): route_commands.h with the engine sources
+# The route commands' pure parts (RackBridge/tests/run_route_commands.sh): route_commands.h with the engine sources
 # it calls, a doctest under ASan and UBSan; no Xcode, bridge, device or microphone.
 route_commands() {
     step "$DEFAULT_TIMEOUT" RackBridge/tests/run_route_commands.sh || return 1
@@ -359,9 +359,9 @@ au_validation() {
     echo "auval: AU VALIDATION SUCCEEDED"
 }
 
-# M4: auval on RackBridge Input's AU ('aufx' = PLUG_TYPE 0, 'RBIn' = PLUG_UNIQUE_ID, 'Ster' = PLUG_MFR_ID in
+# Auval on RackBridge Input's AU ('aufx' = PLUG_TYPE 0, 'RBIn' = PLUG_UNIQUE_ID, 'Ster' = PLUG_MFR_ID in
 # RackBridgeInput/config.h), with the same scratch environment as RackBridge's: the effect reads config.json and opens no
-# device; it must write nothing and take no lock. M7: then its AU state recall host (run_au_recall.sh).
+# device; it must write nothing and take no lock. Then its AU state recall host (run_au_recall.sh).
 input_au_validation() {
     local scratch log
     scratch="$(mktemp -d "$LOG_DIR/rackbridge-input-auval.XXXXXX")" || return 1
@@ -386,7 +386,7 @@ input_au_validation() {
     [ "$ok" -eq 1 ] || return 1
     grep -E "^WARNING" "$log" | sed 's/^/auval: RackBridge Input: /'
     echo "auval: RackBridge Input: AU VALIDATION SUCCEEDED"
-    # M7 Task 19: the state chunk recalled through the installed AU (legacy, framed, malformed, automation, a recall from
+    # The state chunk recalled through the installed AU (legacy, framed, malformed, automation, a recall from
     # a background thread while main idles and a third thread renders).
     step "$DEFAULT_TIMEOUT" RackBridgeInput/tests/run_au_recall.sh || return 1
 }

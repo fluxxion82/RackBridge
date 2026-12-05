@@ -26,18 +26,18 @@ final class RackBridgeState: ObservableObject {
   /// Plain values by parameter index (RackBridge-Shared.h), as the plug-in last reported them (or the defaults
   /// before it did).
   @Published private(set) var params: [Int: Double] = RackBridgeState.defaults
-  /// M6 (design §7): which modulator row is open and whether the section is, for this editor's session (not saved).
+  /// Which modulator row is open and whether the section is, for this editor's session (not saved).
   @Published private(set) var disclosure = ModulatorDisclosure()
-  /// M6 (design §8.3): counts the route rows' "show the source" clicks; the pages scroll to the opened row on a change.
+  /// Counts the route rows' "show the source" clicks; the pages scroll to the opened row on a change.
   @Published private(set) var revealSerial = 0
-  /// M7 Task 18 (design §11.1): the Hardware page's draft, its checks and its Apply (UI/Core `HardwarePage`); kept across
+  /// The Hardware page's draft, its checks and its Apply (UI/Core `HardwarePage`); kept across
   /// snapshots and page switches for this editor's session.
   @Published private(set) var hardware = HardwarePage()
-  /// The pending checkStudio's debounce (150 ms after the last edit, Decision 40).
+  /// The pending checkStudio's debounce (150 ms after the last edit).
   private var hardwareCheck: Task<Void, Never>?
   static let hardwareCheckDelay: TimeInterval = 0.15
 
-  /// Fix E (review 17-18 #2): called when the editor sends an edit its history records (and when a knob's drag begins):
+  /// Called when the editor sends an edit its history records (and when a knob's drag begins):
   /// the view controller makes the plug-in window key there, so ⌘Z goes to the editor's monitor, not to Live.
   var onEdit: (() -> Void)?
 
@@ -53,9 +53,9 @@ final class RackBridgeState: ObservableObject {
   /// Asks the plug-in for a snapshot (kMsgTagRequestSnapshot).
   let requestSnapshot: @MainActor () -> Void
   private let now: () -> Date
-  /// The input the calibration panel last listened on, in the host's UserDefaults (design §6: per user).
+  /// The input the calibration panel last listened on, in the host's UserDefaults.
   let listenMemory: ListenInputMemory
-  /// The Output trim rows' DMM readings, in the host's UserDefaults (M4 fixes): read and written through on every
+  /// The Output trim rows' DMM readings, in the host's UserDefaults: read and written through on every
   /// access, never cached here, so two open editors never overwrite each other's readings.
   let trimReadingsMemory: OutputTrimReadings
   /// The readings as this editor last saw them at a snapshot push: another editor's edit publishes here at the next
@@ -108,7 +108,7 @@ final class RackBridgeState: ObservableObject {
     set { update { $0.trimDraft = newValue; return [] } }
   }
   var trimShown: Double { core.trimShown }
-  /// M6 (design §6): the generators' positions as the snapshots brought them; the shape panels move on from there.
+  /// The generators' positions as the snapshots brought them; the shape panels move on from there.
   var motion: ModulatorMotion { core.motion }
   /// Where the editor is (`EditorCore.place`); `ContentView` switches on it.
   var place: Place { core.place }
@@ -127,7 +127,7 @@ final class RackBridgeState: ObservableObject {
     update { $0.go(to, now: now()) }
   }
 
-  /// Phase E, a notice's Show (design §4.2): on the page it points to (Edit setup or Audio and timing, whatever its focus)
+  /// A notice's Show: on the page it points to (Edit setup or Audio and timing, whatever its focus)
   /// the row is brought into view and flashed where the user is, through the page's jump requests
   /// (`HardwarePage.scrollTarget`, `JumpRequests`): no flush, no new page; elsewhere `go`, with its flush and its cleanups
   /// (from a jack or a calibration page they go out first). Nothing while `EditorCore.canShow` says no: busy, no snapshot,
@@ -138,7 +138,7 @@ final class RackBridgeState: ObservableObject {
   }
   /// Whether a Show for `to` does something (its button is enabled).
   func canShow(_ to: Place) -> Bool { core.canShow(to) }
-  /// Phase E, the overview's Start from a working setup (design §2.2): Edit setup at the refused setup's reason; the
+  /// The overview's Start from a working setup: Edit setup at the refused setup's reason; the
   /// recovery draft is asked for (`recoverStudio`) only when this editor holds no draft of its own, so a held draft is
   /// never replaced by a button outside Edit setup (Edit setup's own button asks whatever the draft).
   func startRecovery() {
@@ -164,7 +164,7 @@ final class RackBridgeState: ObservableObject {
       d.follow(panel, label: snapshot?.instance.label ?? "", date: now())
       if d != calibrationDrafts { calibrationDrafts = d }   // published only on a change
     }
-    // M7 Task 18: the Hardware page's draft follows the snapshot until edited; a recovery draft that opened is checked.
+    // The Hardware page's draft follows the snapshot until edited; a recovery draft that opened is checked.
     if let s = snapshot {
       var h = hardware
       let due = h.follow(s, busy: core.busy != nil)
@@ -261,7 +261,7 @@ final class RackBridgeState: ObservableObject {
   func send(_ command: EditorCommand) { update { $0.send(command, now: now()) } }
   func commitLabel() { update { $0.commitLabel() } }
   func setPort(_ signal: String, _ port: String?) { update { $0.setPort(signal, port, now: now()) } }
-  /// The typed drafts apply first, to the role they were typed for (Codex gate D 4): once the switch lands, the
+  /// The typed drafts apply first, to the role they were typed for: once the switch lands, the
   /// fields' own commits would find another role and be discarded.
   func setRole(_ role: String) {
     if let s = snapshot, s.instance.role != role { pendingDrafts.flush() }
@@ -278,7 +278,7 @@ final class RackBridgeState: ObservableObject {
   }
   func applyTrim() { update { $0.applyTrim(now: now()) } }
 
-  /// The DMM readings typed for output `port` (M4 fixes; Task 17b: by port), as stored, with the level they were read at.
+  /// The DMM readings typed for output `port`, as stored, with the level they were read at.
   func trimReading(port: String) -> OutputTrimReadings.Pair { trimReadingsMemory.pair(port: port) }
   /// Stores one reading read at `level` (an empty text removes it) and republishes when it changed. Apply leaves the
   /// readings alone: they are the trim's source.
@@ -299,27 +299,26 @@ final class RackBridgeState: ObservableObject {
   func closeCalibration() { update { $0.closeCalibration(now: now()) } }
   func selectCalibration(_ name: String?) { update { $0.selectCalibration(name, now: now()) } }
 
-  // M4
   func addRoute(_ f: RouteFields) { update { $0.addRoute(f, now: now()) } }
-  /// `origin`: the route row's role, slot and state-load count (M6: an edit drawn before a state load is discarded).
+  /// `origin`: the route row's role, slot and state-load count (an edit drawn before a state load is discarded).
   func editRoute(id: Int, _ f: RouteFields, origin: ModulatorOrigin? = nil) {
     update { $0.editRoute(id: id, f, origin: origin, now: now()) }
   }
   func removeRoute(id: Int) { update { $0.removeRoute(id: id, now: now()) } }
   func setMixerOutput(slot: Int, port: String?) { update { $0.setMixerOutput(slot: slot, port: port, now: now()) } }
   func addMixerOutput(port: String) { update { $0.addMixerOutput(port: port, now: now()) } }
-  /// M5: one field (or a few) of LFO / Env `index` of the active role; `origin` is the role and slot of the row the
+  /// One field (or a few) of LFO / Env `index` of the active role; `origin` is the role and slot of the row the
   /// edit comes from (a stale one is discarded: EditorCore.setModulator).
   func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields, origin: ModulatorOrigin? = nil) {
     update { $0.setModulator(kind: kind, index: index, f, origin: origin, now: now()) }
   }
-  /// M6 (Codex plan round 1 #8): a knob drag begins or ends: its edits of one field are one undo step.
+  /// A knob drag begins or ends: its edits of one field are one undo step.
   func beginEditGesture() {
     update { $0.beginGesture(); return [] }
     onEdit?()   // ⌘Z during the drag is the editor's too
   }
   func endEditGesture() { update { $0.endGesture(); return [] } }
-  /// M6 (design §10.2): ⌘Z and ⇧⌘Z in the editor; true when the editor took the key. Fix E (review 17-18 #5): false only
+  /// ⌘Z and ⇧⌘Z in the editor; true when the editor took the key. Fix E: false only
   /// with an empty history (nothing done, nothing undone): the key is then the host's (Live's Undo). A key that finds
   /// nothing to undo (or redo) in a history that is not empty, or comes while the editor takes no input, beeps.
   @discardableResult func undo() -> Bool { historyKey(redo: false) }
@@ -341,9 +340,9 @@ final class RackBridgeState: ObservableObject {
     return taken
   }
 
-  /// M6: an envelope's Trigger button pressed (on) or released.
+  /// An envelope's Trigger button pressed (on) or released.
   func triggerEnvelope(index: Int, on: Bool) { update { $0.triggerEnvelope(index: index, on: on, now: now()) } }
-  /// M6 (design §7): a modulator row's line clicked; the section's title clicked; a route's source asked for (§8.3).
+  /// A modulator row's line clicked; the section's title clicked; a route's source asked for.
   func toggleModulator(_ id: String) { disclosure.toggle(id) }
   func toggleModulatorsSection(routed: Bool) { disclosure.toggleSection(routed: routed) }
   func revealModulator(_ id: String) {
@@ -357,14 +356,14 @@ final class RackBridgeState: ObservableObject {
   }
   func cancelInputTrim() { update { $0.cancelInputTrim(now: now()) } }
 
-  // MARK: - M7 Task 18: the Hardware page
+  // MARK: - The Hardware page
 
   /// One edit of the draft, then its check after the debounce.
   func editHardware(_ f: (inout HardwareDraft) -> Void) {
     hardware.edit(f)
     scheduleHardwareCheck()
   }
-  /// Phase G: a module added (`f` returns its id): its Edit form opens at once (`HardwarePage.add`), and the check is due.
+  /// A module added (`f` returns its id): its Edit form opens at once (`HardwarePage.add`), and the check is due.
   func addHardware(_ f: (inout HardwareDraft) -> String?) {
     hardware.add(f)
     scheduleHardwareCheck()
@@ -415,13 +414,13 @@ final class RackBridgeState: ObservableObject {
   /// otherwise). A restarting command: the place's cleanups go first (`EditorCore.send`).
   func applyHardware() {
     guard let s = snapshot, editable else { return }
-    hardware.commitBeforeApply(s)   // review of 0.2.1, finding 1: a pending trim text first (an invalid one dropped)
+    hardware.commitBeforeApply(s)   // Of 0.2.1, finding 1: a pending trim text first (an invalid one dropped)
     guard hardware.canApply(s) else { return }
     let command = hardware.applyCommand(s)
     hardware.applied()
     send(command)
   }
-  /// T18-1, "Continue with my changes": the draft now edits the studio another instance applied; checked again before Apply.
+  /// "Continue with my changes": the draft now edits the studio another instance applied; checked again before Apply.
   func rebaseHardware() {
     guard let s = snapshot else { return }
     hardwareCheck?.cancel()
@@ -459,7 +458,7 @@ final class RackBridgeState: ObservableObject {
     perform(effects)
   }
 
-  // MARK: - Phase E: whose jump (confirmation of the plan)
+  // MARK: - Whose jump (confirmation of the plan)
 
   /// A rack page's delayed jump (`RowJump.focus`, `JumpRequests`): the activation it took and the page it was taken for.
   struct JumpTicket: Equatable {
@@ -491,7 +490,7 @@ final class RackBridgeState: ObservableObject {
     for effect in effects {
       switch effect {
       case .send(let command):
-        sendCommand(command.payload(stamp: core.editStamp))   // M6: an edit carries the state it was made against
+        sendCommand(command.payload(stamp: core.editStamp))   // An edit carries the state it was made against
         if command.takesStamp { onEdit?() }
       case .schedule(let serial, let delay):
         Task { @MainActor [weak self] in

@@ -25,8 +25,8 @@ struct DeviceTiming {
   double sampleRate{48000.0};
   uint32_t bufferFrames{512};
   uint32_t safetyOffset{0};
-  uint32_t outputLatency{0};   // device latency (output scope) + stream latency; used with the safety offset to wait for silence (Task 13)
-  // M4: the input side, for the loopback trim's settle (0 when the device does not say): the input scope's safety
+  uint32_t outputLatency{0};   // device latency (output scope) + stream latency; used with the safety offset to wait for silence
+  // The input side, for the loopback trim's settle (0 when the device does not say): the input scope's safety
   // offset, and its device latency plus the first input stream's latency.
   uint32_t inputSafetyOffset{0};
   uint32_t inputLatency{0};
@@ -37,7 +37,7 @@ struct DeviceTiming {
 };
 
 int64_t sampleAtHostNanos(const TimingSnapshot& s, uint64_t hostNanos);
-int trimFrames(double trimMs, double sampleRate);   // the single calibrated constant (Task 16), in device frames
+int trimFrames(double trimMs, double sampleRate);   // the single calibrated constant, in device frames
 uint64_t hostNanosNow() noexcept RB_NONBLOCKING;   // mach_absolute_time converted with AudioConvertHostTimeToNanos
 
 // Writer: the io thread (write) or the control thread while the device is stopped (invalidate).

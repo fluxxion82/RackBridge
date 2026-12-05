@@ -72,7 +72,7 @@ TEST_CASE("voice producer: a note on sends pitch, gate and velocity at the event
   CHECK(o.commands[1].port == out(1));
   CHECK(o.commands[1].value == doctest::Approx(0.1f));
   CHECK(o.commands[1].cycleOffset == 266);
-  CHECK(o.commands[1].flags == kSetCvPitch);   // M4: a pitch carries its note
+  CHECK(o.commands[1].flags == kSetCvPitch);   // A pitch carries its note
   CHECK(o.commands[1].ppq == 72.0);
   CHECK(o.commands[1].slewMs == 0.0);
   CHECK(o.commands[2].type == CommandType::SetGate);
@@ -267,7 +267,7 @@ TEST_CASE("sameSettings compares every field but the serial") {
     CHECK(differs([v](RoleSettings& c) { c.voice[v].pitchPort = out(8); }));
     CHECK(differs([v](RoleSettings& c) { c.voice[v].pitchPort.reset(); }));
     CHECK(differs([v](RoleSettings& c) { c.voice[v].useTable = true; }));
-    CHECK(differs([v](RoleSettings& c) { c.voice[v].auxPort = out(6); }));   // M5: the bank reads it
+    CHECK(differs([v](RoleSettings& c) { c.voice[v].auxPort = out(6); }));   // The bank reads it
   }
   CHECK(differs([](RoleSettings& c) { c.velocityPort = out(7); }));
   CHECK(differs([](RoleSettings& c) { c.velocityRange = VelocityRange::V8; }));
@@ -284,7 +284,7 @@ TEST_CASE("sameSettings compares every field but the serial") {
   CHECK_FALSE(sameSettings(a, b));
 }
 
-TEST_CASE("handOver (M5): an Aux port change alone hands the voices over without a resync") {
+TEST_CASE("handOver: an Aux port change alone hands the voices over without a resync") {
   RoleSettings a = voiceSettings(2);
   RoleSettings b = a;
   b.voice[1].auxPort = out(6);
@@ -493,7 +493,7 @@ TEST_CASE("voice producer: aftertouch is the remembered mod value when it is the
 }
 
 TEST_CASE("voice producer: the resync after a grant that gave the old gate port to this instance's clock leaves the run line alone") {
-  // The review's sequence: a Voice gate high on out 2; main shrinks the lease (out 2 goes to 0), grants outs 1 and 2
+  // The sequence: a Voice gate high on out 2; main shrinks the lease (out 2 goes to 0), grants outs 1 and 2
   // again for the Clock role (clock on out 1, run on out 2) and the clock runs; then the settings of the new grant
   // arrive. The voice fields of the Clock settings are left as they were: only the role says what the ports mean.
   Rig r;
@@ -877,7 +877,7 @@ TEST_CASE("voice producer: a mute and its end seen as one change (the flags as b
 }
 
 TEST_CASE("voice producer: every new grant states a calibrating voice's gate low again, a resync too") {
-  // Codex round 4: with a positive timing trim the mute's gate-off can still be pending when another grant arrives
+  // With a positive timing trim the mute's gate-off can still be pending when another grant arrives
   // (Output-trim Test armed during the run). That grant drops it with the old revision, so the gate is stated low
   // again under the new one; the other voices are stated as they play.
   VoiceProducer p;
@@ -959,7 +959,7 @@ TEST_CASE("voice producer: a hand-over states no velocity from before a role or 
 }
 
 TEST_CASE("voice producer: a hand-over states no velocity from before a generation change") {
-  // The generation arm of the reset (task 8 review M4): the role stays Voice throughout.
+  // The generation arm of the reset: the role stays Voice throughout.
   VoiceProducer p;
   RoleSettings s = voiceSettings(1);
   const MidiBlock none;
@@ -998,13 +998,13 @@ TEST_CASE("sameSettings tells a calibrating voice apart; handOver tells a hand-o
   RoleSettings b = a;
   b.revision += 1;
   CHECK(handOver(a, b));        // no flag changed, a new grant (a mute and its end coalesced): still a hand-over
-  CHECK_FALSE(handOver(a, a));  // the same settings under a new serial alone: M2's resync
+  CHECK_FALSE(handOver(a, a));  // the same settings under a new serial alone: the plain resync
   b.voices = 1;
   CHECK_FALSE(handOver(a, b));  // the voice count is voicing: a resync
 }
 
-TEST_CASE("phase D fixes: outside a hold, a gate port these settings take over from this instance's CV levels starts low") {
-  // Found while writing Task 12b: a role change CV -> Voice left a newly assigned gate output at its old CV level until
+TEST_CASE("outside a hold, a gate port these settings take over from this instance's CV levels starts low") {
+  // Found while writing: a role change CV -> Voice left a newly assigned gate output at its old CV level until
   // that voice played (the resync emitted no gate value). The resync now states each such gate low, once; a gate port
   // that was no level of this instance (main's shrink zeroed it, or it was a gate already) gets nothing new.
   VoiceProducer p;

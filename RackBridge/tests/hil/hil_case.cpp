@@ -248,7 +248,7 @@ std::vector<Claim> expectedClaims(const std::string& payload, const StudioPortRe
     if (err.empty()) err = "not an instance state";
     return out;
   }
-  // M7 Task 22: the case's studio (the plug-in resolves the same names on it, design §6.3).
+  // The case's studio (the plug-in resolves the same names on it).
   const plugin::Wants w = plugin::wantedPorts(*st, ports, 0);
   for (const auto& [signal, port] : w.ports) out.push_back({signal, ports.table().output(portOrdinal(port))->name});
   for (const auto& [signal, reason] : w.errors) refused.push_back({signal, reason});
@@ -289,7 +289,7 @@ bool readsInputs(const std::string& payload, const StudioPortResolver& ports) {
   std::string err;
   const auto st = instanceStateFromJson(payload, err);
   if (!st) return false;
-  // Review fix (Opus Tasks 4-5 #5): as the plug-in decides (inputsRead): through the studio's resolver, so an
+  // Review fix: as the plug-in decides (inputsRead): through the studio's resolver, so an
   // unresolved input reads nothing, and an Input envelope reads its input like a route.
   return inputsReadBy(roleRoutes(*st), roleMod(*st), ports) != 0;
 }
@@ -319,7 +319,7 @@ Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardw
     if (!(gen > 0)) return {false, "bridge.generation is 0"};
     const auto fo = b.find("foreign");
     if (fo != b.end() && fo->is_boolean() && fo->get<bool>()) {
-      // M7 Task 15a: a foreign engine has no render order; the instance's FrameLock must be locked instead.
+      // A foreign engine has no render order; the instance's FrameLock must be locked instead.
       const auto tl = snap.find("timeline");
       if (tl == snap.end() || !tl->is_object()) return {false, std::string(kTimelineHeld) + "no timeline in the snapshot"};
       const auto held = tl->find("held");
@@ -337,7 +337,7 @@ Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardw
     return {false, "portErrors." + first.key() + ": " + (first->is_string() ? first->get<std::string>() : first->dump())};
   }
   const double me = num(snap, "instanceId");
-  // Task 16 (schema 7): the claims are in studio.ports, by name (schema 6's top-level ports is gone).
+  // The claims are in studio.ports, by name (schema 6's top-level ports is gone).
   const auto studio = snap.find("studio");
   if (studio == snap.end() || !studio->is_object()) return {false, "no studio in the snapshot"};
   const json ports = studio->contains("ports") && (*studio)["ports"].is_array() ? (*studio)["ports"] : json::array();
@@ -368,11 +368,11 @@ json snapshotEvent(const json& snap, uint64_t tNs) {
   static const char* kBridge[] = {"state",        "error",        "warning",  "device",     "sampleRate", "bufferFrames",
                                   "generation",   "renderOrder",  "late",     "lateAnchors", "dropped",   "fenced",
                                   "refused",      "rejected",     "pushFailures", "overloads", "rewinds",
-                                  // M7 Task 15a: the timing fields and (v9.12) the cut counters
+                                  // The timing fields and the cut counters
                                   "foreign",      "commonDelayMs", "deltaMs", "liveBlocksHeld", "cuts",    "cutFenced",
-                                  // M7 Task 15c: the evaluator's instances, the cut record and the commands counted
-                                  // unanchored (review fix 3: every field it requires), the restarts with their causes
-                                  // (GD-3), and overloads and badCycles for the report
+                                  // The evaluator's instances, the cut record and the commands counted
+                                  // unanchored (every field it requires), the restarts with their causes
+                                  // and overloads and badCycles for the report
                                   "instances",    "unanchored",   "cutRecord", "restarts",  "badCycles"};
   json b = json::object();
   const json bridge = snap.value("bridge", json::object());
@@ -380,7 +380,7 @@ json snapshotEvent(const json& snap, uint64_t tNs) {
     if (bridge.contains(k)) b[k] = bridge[k];
   json mine = json::array();
   const double me = snap.value("instanceId", -1.0);
-  const json studio = snap.value("studio", json::object());   // Task 16 (schema 7): studio.ports by name
+  const json studio = snap.value("studio", json::object());   // studio.ports by name
   for (const auto& port : studio.is_object() ? studio.value("ports", json::array()) : json::array()) {
     if (!port.is_object()) continue;
     const json owner = port.value("owner", json());
@@ -390,10 +390,10 @@ json snapshotEvent(const json& snap, uint64_t tNs) {
   return json{{"ev", "snapshot"}, {"t_ns", tNs}, {"instanceId", snap.value("instanceId", json())}, {"bridge", b}, {"producer", snap.value("producer", json::object())},
               {"portErrors", snap.value("portErrors", json::object())}, {"mine", mine},
               {"hostSampleRate", snap.value("hostSampleRate", json())}, {"hostBlockSize", snap.value("hostBlockSize", json())},
-              // M4: the inputs (the latch, on, meters, trims, the microphone notice): the loopback cases' report
+              // The inputs (the latch, on, meters, trims, the microphone notice): the loopback cases' report
               // says whether the inputs came on and what the input read.
               {"inputs", snap.value("inputs", json::object())},
-              // M7 Task 15a: this instance's place on Live's timeline and the filters' counters (the timing case).
+              // This instance's place on Live's timeline and the filters' counters (the timing case).
               {"timeline", timeline.is_object() ? timeline : json::object()}};
 }
 
@@ -402,14 +402,14 @@ json restartAttemptOf(const json& snap) {
   const json rs = bridge.is_object() ? bridge.value("restarts", json::array()) : json::array();
   if (!rs.is_array() || rs.empty()) return json();
   const double gen = bridge.value("generation", -1.0);
-  // Codex confirmation of 4870de7 #2: searched back only to the latest successful start (an older refused attempt cannot
+  // Searched back only to the latest successful start (an older refused attempt cannot
   // explain a later stop to 0).
   for (auto it = rs.rbegin(); it != rs.rend(); ++it) {
     if (!it->is_object()) continue;
     if (it->value("toGeneration", -2.0) == gen) return *it;
     if (it->value("result", std::string()) == "started") break;
   }
-  return json();   // Codex review of 43aee1c #5: none reached this generation: never an unrelated older attempt
+  return json();   // None reached this generation: never an unrelated older attempt
 }
 
 std::string restartText(const json& snap) {
@@ -443,7 +443,7 @@ json restartEvent(const json& prev, const json& snap, uint64_t tNs) {
 
 int liveDeviceIndex(const Studio& s, const std::vector<NamedDevice>& present, std::string& err) {
   std::string uid = s.liveDevice.uid, name = s.liveDevice.name;
-  if (uid.empty() && name.empty()) {   // the engine's device (v0.1): module es8's
+  if (uid.empty() && name.empty()) {   // the engine's device: module es8's
     const StudioDevice* d = findStudioDevice(s, defaultInstanceDevice(s));
     if (!d) { err = "no Live device and no studio device"; return -1; }
     uid = d->uid;

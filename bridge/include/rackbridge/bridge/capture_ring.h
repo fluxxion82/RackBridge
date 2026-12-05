@@ -1,5 +1,5 @@
 #pragma once
-// Direct capture (design §9.3): the ring a CaptureHub device's input-only IOProc writes and RackBridge Input's render
+// Direct capture: the ring a CaptureHub device's input-only IOProc writes and RackBridge Input's render
 // threads read, and each reader's drift controller. One writer (the device's capture proc), any number of readers,
 // each with its own position: the writer never waits for a reader, a reader it laps resynchronizes and counts it.
 // Every input channel the device has (up to kCaptureChannels) is kept, interleaved, as float32 full-scale fractions.
@@ -134,7 +134,7 @@ private:
   std::atomic<RingState> state_{RingState::Closed};
 };
 
-// The drift controller's numbers (design §9.3, "two clocks"). The reader keeps its position `target` frames behind the
+// The drift controller's numbers ("two clocks"). The reader keeps its position `target` frames behind the
 // writer: the design's 2 x max(host block H, device buffer D) = 2M, raised to H + D + 3M/8 where H and D are close.
 // The fill a reader sees at its block start moves in steps of one device buffer (a delivery lands just before or just
 // after it), so a block needs H + D frames above the band's lower edge, plus the delivery jitter (M/4 allowed): with
@@ -209,7 +209,7 @@ public:
     const uint32_t gen = ring.generation();
     const DriftParams p = driftParams(hostBlock, ring.bufferFrames());
     target_.store(p.target, std::memory_order_relaxed);
-    // The reader's identity is the ring, its stream and the channel (gate F #2): another channel of the same stream is
+    // The reader's identity is the ring, its stream and the channel: another channel of the same stream is
     // another signal, so a sample held for one (an underrun's priming) never plays through the other's trim.
     if (!joined_ || ring.incarnation() != incarnation_ || gen != generation_ || channel != channel_) {   // another source
       if (incarnation_ != ring.incarnation() || generation_ != gen || channel != channel_) forget();   // nothing carries over

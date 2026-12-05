@@ -26,10 +26,10 @@ struct Snapshot: Codable, Equatable {
   var lastBlockFrames: Int = 0
   /// The offset within Live's IO cycle the last block was stamped with (the IO cycle identity rule).
   var lastCycleOffset: Int = 0
-  /// M6: state loads and presets since the plug-in loaded (RackBridge mRoutesRecalls): a change ends the editor's undo
-  /// history (design §10.2).
+  /// State loads and presets since the plug-in loaded (RackBridge mRoutesRecalls): a change ends the editor's undo
+  /// history.
   var stateLoads: Int = 0
-  /// M6 (Codex plan round 3 #1): the serial of the last `restoreModulation` the plug-in handled (applied or refused),
+  /// The serial of the last `restoreModulation` the plug-in handled (applied or refused),
   /// with the state it left: the editor's undo takes this snapshot's state as the restore's result. Missing reads 0.
   var restoreSerial: Int = 0
   /// Why the last command was refused; nil after a valid one.
@@ -38,10 +38,10 @@ struct Snapshot: Codable, Equatable {
   /// signal ("clock", "run", "reset") → why its chosen port is not claimed.
   var portErrors: [String: String] = [:]
   var bridge = BridgeStatus()
-  /// M7 Task 15a: this instance's place on Live's timeline while its engine is foreign (the coherent record).
+  /// This instance's place on Live's timeline while its engine is foreign (the coherent record).
   var timeline = TimelineStatus()
   var config = StudioConfig()
-  /// Schema 7 (Decision 37): the studio, its devices and every port by name (the old top-level `ports`).
+  /// Schema 7: the studio, its devices and every port by name (the old top-level `ports`).
   var studio = StudioStatus()
   /// Schema 7: the studio device id this instance plays on ("dev1").
   var instanceDevice: String = ""
@@ -56,7 +56,7 @@ struct Snapshot: Codable, Equatable {
   var calibrations: [String] = []
   /// Schema 3: the calibration panel, the process's run holder and the selected library table.
   var calibration = CalibrationStatus()
-  /// Schema 4 (M4): the ES-8 inputs (SnapshotRoutes.swift).
+  /// Schema 4: the ES-8 inputs (SnapshotRoutes.swift).
   var inputs = InputsStatus()
   /// Schema 4: this instance's routes at run time: clip lights and the routes the bank left out; schema 5: the
   /// generators' live values.
@@ -181,7 +181,7 @@ struct VoiceSlot: Codable, Equatable {
   /// The port the table was measured on (its sidecar's output, "es8.out3"); nil for Linear, an imported table or a
   /// sidecar that names none.
   var tableOutput: String? = nil
-  /// Schema 7: the volts at full scale the table was measured at (its sidecar; Task 17a); missing reads 10.
+  /// Schema 7: the volts at full scale the table was measured at (its sidecar); missing reads 10.
   var tableVoltsFs: Double = 10
   /// Schema 5: the voice's Aux output (an ES-8 out), the `Voice aux` destination; nil when none is chosen.
   var auxPort: String? = nil
@@ -297,20 +297,20 @@ struct BridgeStatus: Codable, Equatable {
   var rewinds: Int = 0
   /// The port registry's mutation revision (the plug-in re-tries failed claims when it moves); not displayed.
   var registryRevision: Int = 0
-  /// M7 Task 15a: the engine runs on another device than Live's (the timing tap maps Live's blocks).
+  /// The engine runs on another device than Live's (the timing tap maps Live's blocks).
   var foreign: Bool = false
   /// While foreign: how long after Live's audio the devices sound, the Δ the commands carry, the Live blocks held.
   var commonDelayMs: Double = 0
   var deltaMs: Double = 0
   var liveBlocksHeld: Int = 0
-  /// v9.12 (Decision 61): instances cut on a destination anomaly, commands the cut-generation fence dropped.
+  /// Instances cut on a destination anomaly, commands the cut-generation fence dropped.
   var cuts: Int = 0
   var cutFenced: Int = 0
-  /// M7 Task 15c: the io thread's cut record (every cut by cause, every drop, the undecided gauges) and the commands
+  /// The io thread's cut record (every cut by cause, every drop, the undecided gauges) and the commands
   /// counted unanchored. `cutRecord.events` are the destination breaks (eligible events) Diagnostics shows.
   var cutRecord = CutRecord()
   var unanchored: Int = 0
-  /// M7 Task 15c (GD-3): the newest engine restart attempts with their causes, newest last.
+  /// The newest engine restart attempts with their causes, newest last.
   var restarts: [RestartAttempt] = []
   /// Schema 7: Live's device as resolved (else as configured), why its timeline is unknown, its rate and buffer while the
   /// tap runs, the modules' stream-latency residuals ("ES-3: +0.4 ms against ES-8") and the device's notices.
@@ -324,13 +324,13 @@ struct BridgeStatus: Codable, Equatable {
   static let afterHost = "after-host"
   static let beforeHost = "before-host"
 
-  /// M7 Task 15c (`bridge.cutRecord`): lenient, every missing count reads 0.
+  /// `bridge.cutRecord`: lenient, every missing count reads 0.
   struct CutRecord: Codable, Equatable {
     var eligibleCuts: Int = 0, eligibleDiscards: Int = 0, events: Int = 0, failingCuts: Int = 0, failingDiscards: Int = 0
     var failingBy = FailingBy()
     var overBound: Int = 0, unanchoredOther: Int = 0, cutFenced: Int = 0, rendererDropped: Int = 0, mismatched: Int = 0
     var rewindDropped: Int = 0, undecidedCuts: Int = 0, undecidedDiscards: Int = 0
-    /// Task 15c fixes: cuts the io thread's undecided table had no room for (unclassified).
+    /// Cuts the io thread's undecided table had no room for (unclassified).
     var untrackedCuts: Int = 0, untrackedDiscards: Int = 0
 
     struct FailingBy: Codable, Equatable {
@@ -356,7 +356,7 @@ struct BridgeStatus: Codable, Equatable {
   }
 }
 
-/// M7 Task 15a (`timeline`): FrameLock's state and counters as one coherent record (cumulative counts), and the
+/// `timeline`: FrameLock's state and counters as one coherent record (cumulative counts), and the
 /// device-timeline filters' counters. Lenient: a missing count reads 0, a missing reason "none".
 struct TimelineStatus: Codable, Equatable {
   var held: Bool = false
@@ -364,7 +364,7 @@ struct TimelineStatus: Codable, Equatable {
   var reason: String = "none"
   var locks: Int = 0
   var losses: Int = 0
-  /// The most blocks a single Live cycle held (Decision 33's factor; Gate D records it).
+  /// The most blocks a single Live cycle held (the budget's factor).
   var maxBlocksPerCycle: Int = 0
   var lastLoss: String = "none"
   var lossesBy = LossesBy()
@@ -372,7 +372,7 @@ struct TimelineStatus: Codable, Equatable {
   var liveBreaks: Int = 0
   var liveGeneration: Int = 0
   var liveGaps: Int = 0
-  /// Decision 60's filter counters; nil when the snapshot has none. No view shows them.
+  /// The device-timeline filter counters; nil when the snapshot has none. No view shows them.
   var filter: Filter? = nil
 
   struct LossesBy: Codable, Equatable {
@@ -386,7 +386,7 @@ struct TimelineStatus: Codable, Equatable {
   struct Filter: Codable, Equatable {
     var liveReanchors: Int = 0, liveOutliers: Int = 0, deviceReanchors: Int = 0, deviceOutliers: Int = 0
     var liveLargeOutliers: Int = 0, tapEarlyStarts: Int = 0
-    // Gate D rerun: the tap filter's period (ppm from nominal) and the rule of its newest line (diagnostic, not shown).
+    // The tap filter's period (ppm from nominal) and the rule of its newest line (diagnostic, not shown).
     var livePeriodPpm: Double = 0, liveLastRestart: String = "none"
     enum CodingKeys: String, CodingKey, CaseIterable {
       case liveReanchors, liveOutliers, deviceReanchors, deviceOutliers, liveLargeOutliers, tapEarlyStarts
@@ -412,7 +412,7 @@ struct StudioPort: Codable, Equatable, Identifiable {
   var device: String = ""
   /// 1-based device channel; 0 for gates, Cv12 outputs and unmapped ports.
   var channel: Int = 0
-  /// Decision 56: volts at full scale (level outputs and inputs); nil for gate and Cv12 ports.
+  /// Volts at full scale (level outputs and inputs); nil for gate and Cv12 ports.
   var voltsFs: Double? = nil
   /// The project has run its module type on a rig.
   var verified: Bool = false
@@ -457,7 +457,7 @@ struct OutputTrim: Codable, Equatable {
   }
 }
 
-/// Schema 7: the refused studio's recovery draft (`studio.recovery`; Task 18 fills it).
+/// Schema 7: the refused studio's recovery draft (`studio.recovery`).
 struct RecoveryDraft: Codable, Equatable {
   /// The draft studio's JSON, re-encoded with sorted keys like `StudioStatus.json`.
   var studio: String = ""
@@ -468,7 +468,7 @@ struct RecoveryDraft: Codable, Equatable {
   }
 }
 
-/// Schema 7: the last checkStudio's answer (`studio.check`; Task 18).
+/// Schema 7: the last checkStudio's answer (`studio.check`).
 struct StudioCheck: Codable, Equatable {
   var serial: Int = 0
   /// "" = valid.
@@ -515,7 +515,7 @@ struct DetectedDeviceStatus: Codable, Equatable {
   var outputs: Int = 0
   var inputs: Int = 0
   var rate: Double = 0
-  /// Phase H: the name CoreAudio gives each output and input channel ("ADAT 3"; the bridge writes "Out 3" / "In 3" when
+  /// The name CoreAudio gives each output and input channel ("ADAT 3"; the bridge writes "Out 3" / "In 3" when
   /// the driver gives none).
   var outputNames: [String] = []
   var inputNames: [String] = []
@@ -526,7 +526,7 @@ struct DetectedDeviceStatus: Codable, Equatable {
 }
 
 /// The last claim a reservation released (ES-5 enabled or disabled while an instance held the port).
-/// M7 Task 15c (GD-3, `bridge.restarts[]`): one engine restart attempt: its cause ("buffer", "latency", "rate",
+/// One engine restart attempt: its cause ("buffer", "latency", "rate",
 /// "stream layout", "aggregate", "tap", "studio", "restart audio", "rewind", "start", "inputs"), the device and the fact
 /// that changed, the generations before and after, and how its start ended ("started", "refused: …", "stopped").
 struct RestartAttempt: Codable, Equatable {
@@ -561,7 +561,7 @@ struct StudioConfig: Codable, Equatable {
   var outputTrims: [String: OutputTrim] = [:]
   /// Per studio device id, milliseconds.
   var deviceTrimMs: [String: Double] = [:]
-  /// M7 Task 18 (Task 15b's key): the IO buffer size the bridge sets on a studio device, frames, by device id.
+  /// The IO buffer size the bridge sets on a studio device, frames, by device id.
   var deviceBufferFrames: [String: Int] = [:]
 
   enum CodingKeys: String, CodingKey, CaseIterable {
@@ -1198,7 +1198,7 @@ extension DetectedDeviceStatus {
     outputs = c.lenientInt(.outputs)
     inputs = c.lenientInt(.inputs)
     rate = c.lenientDouble(.rate)
-    // Each name keeps its channel's position: an element that is not a string reads "" (review: never shift the rest).
+    // Each name keeps its channel's position: an element that is not a string reads "" (never shift the rest).
     outputNames = ((try? c.decodeIfPresent(LenientSlots<String>.self, forKey: .outputNames)) ?? nil)?.values.map { $0 ?? "" } ?? []
     inputNames = ((try? c.decodeIfPresent(LenientSlots<String>.self, forKey: .inputNames)) ?? nil)?.values.map { $0 ?? "" } ?? []
   }

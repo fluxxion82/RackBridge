@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Phase H: Add a module is one flat list of every module RackBridge knows, in one order; an entry is enabled only when
+/// Add a module is one flat list of every module RackBridge knows, in one order; an entry is enabled only when
 /// the setup has somewhere to connect it (a free header, a free ADAT port of an ES-8 on USB, an interface that may have
 /// an ADAT port), else it says why. Adding records the most likely wiring and returns the module whose form opens.
 final class AddListTests: XCTestCase {

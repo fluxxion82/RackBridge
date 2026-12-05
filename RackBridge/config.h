@@ -23,7 +23,7 @@
 // MIDI in is on for every format. Live refuses to instantiate an instrument VST3 that has no event input bus
 // ("Vst3: plugin has instrument category, but no valid event input bus"), and iPlug2 creates that bus only with
 // MIDI in. The AU is a music device ('aumu') and must accept MusicDeviceMIDIEvent anyway (auval's "Test MIDI" fails
-// with -4 otherwise). The plug-in drops every message (RackBridge::ProcessMidiMsg); M1 reads only the host
+// with -4 otherwise). The plug-in drops every message (RackBridge::ProcessMidiMsg); the plug-in reads only the host
 // transport. The price is the VST3 wrapper's 130 extra MIDI CC parameters (128 CCs, channel aftertouch and pitch
 // bend on one channel), which are accepted.
 #define PLUG_DOES_MIDI_IN 1
@@ -31,7 +31,7 @@
 #define PLUG_DOES_MPE 0
 #define PLUG_DOES_STATE_CHUNKS 1
 #define PLUG_HAS_UI 1
-// M6 (review D5): the Voice page has five sections; the minimum stays 420 x 320.
+// The Voice page has five sections; the minimum stays 420 x 320.
 // No comment after the number: iPlug2's parse_config.py reads it as an int.
 #define PLUG_WIDTH 600
 #define PLUG_HEIGHT 560

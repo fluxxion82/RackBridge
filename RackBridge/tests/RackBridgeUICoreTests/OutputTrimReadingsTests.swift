@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M4 fixes: the Output trim rows keep their DMM readings. Task 17b: by port name, with the level they were read at.
+/// The Output trim rows keep their DMM readings. By port name, with the level they were read at.
 final class OutputTrimReadingsTests: XCTestCase {
   private func suite() -> UserDefaults {
     UserDefaults(suiteName: "RackBridgeUICoreTests.OutputTrimReadings.\(UUID().uuidString)")!
@@ -23,7 +23,7 @@ final class OutputTrimReadingsTests: XCTestCase {
     XCTAssertEqual(m.pair(port: "es3.out2").vPlus, "5.01")
   }
 
-  /// Task 17b: an older editor's per-index key `out<n>` reads as es8.out<n>'s, until that field is written.
+  /// An older editor's per-index key `out<n>` reads as es8.out<n>'s, until that field is written.
   func testTheOldPerIndexKeyReadsAsEs8Out() {
     let d = suite()
     d.set("4.97", forKey: "RackBridge.outputTrim.out3.vPlus")
@@ -37,7 +37,7 @@ final class OutputTrimReadingsTests: XCTestCase {
     XCTAssertEqual(m.pair(port: "es8.out3").vMinus, "-5.02", "the other field still reads the old key")
   }
 
-  /// Task 17b (Codex item 77): a pair is read at one level: V+ at 4.25 over a level-5 pair clears V− and stores 4.25.
+  /// A pair is read at one level: V+ at 4.25 over a level-5 pair clears V− and stores 4.25.
   func testAPairIsReadAtOneLevel() {
     let m = OutputTrimReadings(defaults: suite())
     m.set(port: "generic.out1", .vPlus, "5.02")

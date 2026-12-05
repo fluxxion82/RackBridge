@@ -1,8 +1,8 @@
-// M7 Task 12a (Decision 60 residual risk (1), Task 9d's follow-up): FrameLock on physically valid callback schedules
+// FrameLock on physically valid callback schedules
 // around Live's device's late anchor periods, overruns and overloads, with the record's start (`inNow`) the IO thread's
 // actual wake as the Clarett reports it (one case with the scheduled start, as documentation); the stale rule's time
-// floor; the conversions at a realistic absolute host time and at the ends of their range. The window rule (Decision 27)
-// is Task 10's: these cases pin it, so a later change of it shows as a deliberate test edit.
+// floor; the conversions at a realistic absolute host time and at the ends of their range. The window rule
+// is fixed by these cases: they pin it, so a later change of it shows as a deliberate test edit.
 #include "doctest/doctest.h"
 #include "rackbridge/live_timeline.h"
 #include <algorithm>
@@ -14,7 +14,7 @@ using namespace rackbridge;
 
 namespace {
 
-// Cycle k of Live's device is scheduled at s(k) on the smooth line, at t0 = 1.36e15 ns (as Task 9c's fixture); during the
+// Cycle k of Live's device is scheduled at s(k) on the smooth line, at t0 = 1.36e15 ns (as the fixture); during the
 // late period [a, b) the HAL runs D late. The IO thread's actual wake is monotonic: w(k) = max(s(k) + late(k), done(k − 1)),
 // done being when the previous callback's last block finished (Live's blocks run within its IOProc call, and the tap's
 // IOProc is called in the same cycle on the same thread). The record's start (`inNow`) is the actual wake w(k) (the
@@ -118,9 +118,9 @@ using U = FrameLock::Unlock;
 
 }  // namespace
 
-TEST_CASE("frame lock (Task 12a): inNow the actual wake: no loss at a late period's end, D > P included, whatever the render time") {
+TEST_CASE("frame lock: inNow the actual wake: no loss at a late period's end, D > P included, whatever the render time") {
   // Measured (the Clarett, 2026-11-10): at 64 frames late periods up to D = 1.43 ms (the largest inNow onset step in 15
-  // minutes), at 256 frames up to 2.12 ms (Task 9d, 30 minutes). The 2.12 ms rows below 256 frames, and the 32-frame and
+  // minutes), at 256 frames up to 2.12 ms (30 minutes). The 2.12 ms rows below 256 frames, and the 32-frame and
   // 96 kHz rows, extrapolate. After a period larger than one buffer the next cycle runs back to back (start step < P).
   struct Buf { uint32_t F; double rate; };
   for (const Buf b : {Buf{32, 48000.0}, Buf{64, 48000.0}, Buf{64, 96000.0}, Buf{128, 48000.0}, Buf{256, 48000.0}}) {
@@ -158,7 +158,7 @@ TEST_CASE("frame lock (Task 12a): inNow the actual wake: no loss at a late perio
   }
 }
 
-TEST_CASE("frame lock (Task 12a): inNow the actual wake: the measured catch-up after D > P at 64 frames") {
+TEST_CASE("frame lock: inNow the actual wake: the measured catch-up after D > P at 64 frames") {
   // innow-48k-b64.log, cycle 157563: the late period's inNow onset step 1432 µs; at its end the next inNow came 93.5 µs
   // after the last late one (entry − now 11.9 µs), sample time continuous. With the spike's trivial IOProc (12 µs from the
   // wake to its end) the model gives the same shape.
@@ -173,7 +173,7 @@ TEST_CASE("frame lock (Task 12a): inNow the actual wake: the measured catch-up a
   CHECK(o.minStartStep == 12'000);   // the last late callback's end: inNow of the next cycle
 }
 
-TEST_CASE("frame lock (Task 12a): an IOProc overrun without a skip loses nothing; a HAL overload is one Dropout") {
+TEST_CASE("frame lock: an IOProc overrun without a skip loses nothing; a HAL overload is one Dropout") {
   // The overrun runs (the Clarett, 64 frames, 2026-11-10): an IOProc spinning to now + 1.05/1.10/1.15 P made the next inNow
   // the actual wake with the sample time continuous in 581 of 582 overruns, the cycle after short (one skipped 89 frames).
   // At 30 % the HAL overloaded every time: the next cycle came about 2.44 P later and the sample time jumped (a median 92
@@ -228,7 +228,7 @@ TEST_CASE("frame lock (Task 12a): an IOProc overrun without a skip loses nothing
   }
 }
 
-TEST_CASE("frame lock (Task 12a): callbacks filling their cycles: a device break relocks exactly; the scheduled start would not") {
+TEST_CASE("frame lock: callbacks filling their cycles: a device break relocks exactly; the scheduled start would not") {
   // 64 frames, D = 1 ms over cycles 200–327, two 32-frame blocks filling each cycle (render from 266.667 µs, 533.333 µs
   // each). With inNow the actual wake every window holds exactly its own cycle's two blocks: the period's end costs
   // nothing, and a break (the device's origin 32 frames back at cycle 326) one Dropout and an exact relock. Documentation
@@ -269,10 +269,10 @@ TEST_CASE("frame lock (Task 12a): callbacks filling their cycles: a device break
   }
 }
 
-TEST_CASE("frame lock (Task 12a): the stale limit is four cycles plus the late-anchor allowance") {
+TEST_CASE("frame lock: the stale limit is four cycles plus the late-anchor allowance") {
   // With the tap's IOProc after Live's, the first late cycle's block is judged against the previous record, P + D + x old.
   // Four cycles alone (5.33 ms at 64 frames, 2.67 ms at 32) read that as Stale at small buffers; the floor of
-  // kStaleAllowanceNanos (2.5 ms, Task 13 Step 3d's late-anchor allowance) keeps it a late period while D + x ≤ 3 P +
+  // kStaleAllowanceNanos (2.5 ms, the late-anchor allowance) keeps it a late period while D + x ≤ 3 P +
   // 2.5 ms. A publisher that stopped is still Stale 2.5 ms after its fourth cycle.
   CHECK(FrameLock::kStaleAllowanceNanos == 2'500'000);
   for (uint32_t F : {16u, 32u}) {
@@ -313,7 +313,7 @@ TEST_CASE("frame lock (Task 12a): the stale limit is four cycles plus the late-a
   CHECK(lock.lastUnlock() == U::Stale);
 }
 
-TEST_CASE("conversions (Task 12a): exact at a realistic absolute host time (~1.36e15 ns), +-100 ppm, 44.1 and 48 kHz") {
+TEST_CASE("conversions: exact at a realistic absolute host time (~1.36e15 ns), +-100 ppm, 44.1 and 48 kHz") {
   for (double rate : {44100.0, 48000.0}) {
     for (double scalar : {0.9999, 1.0, 1.0001}) {
       CAPTURE(rate);
@@ -338,7 +338,7 @@ TEST_CASE("conversions (Task 12a): exact at a realistic absolute host time (~1.3
   }
 }
 
-TEST_CASE("conversions (Task 12a): liveSampleToHost at the top of the range: exact past 2^63, saturated at UINT64_MAX and 0") {
+TEST_CASE("conversions: liveSampleToHost at the top of the range: exact past 2^63, saturated at UINT64_MAX and 0") {
   // llround of the sum would be undefined at or above 2^63 (unreachable with mach time since boot, ~292 years): the base
   // stays an integer and only the rounded delta is added.
   LiveCycle c;

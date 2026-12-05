@@ -1,5 +1,5 @@
 #pragma once
-// M7 (design §6.4): a set of output ports by ordinal, kMaxPorts bits in two words. Trivially copyable (16 bytes): it
+// A set of output ports by ordinal, kMaxPorts bits in two words. Trivially copyable (16 bytes): it
 // replaces the 16-bit lease masks (Command, Renderer::Lease, LeaseBook::maskOf) and the 8-bit output masks (route
 // banks, clips, holds). Every member is constexpr and io-thread safe; an ordinal outside 0..kMaxPorts-1 is never set
 // and never tested true.

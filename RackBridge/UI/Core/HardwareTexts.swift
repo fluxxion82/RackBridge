@@ -8,15 +8,15 @@ enum HardwareTitle {
   static let advanced = "Advanced"
   static let change = "Change…"
   static let sameInterface = "The same interface"
-  /// Phase H: the first field of every module's Edit form, and an ES-6's second (where its lightpipe goes).
+  /// The first field of every module's Edit form, and an ES-6's second (where its lightpipe goes).
   static let connectedTo = "Connected to"
   static let lightpipeTo = "Lightpipe to"
 }
 
-/// Hardware page 0.2.1 (owner's review): the page's own lines, in plain words ("setup", never "studio": that stays the
+/// Hardware page 0.2.1: the page's own lines, in plain words ("setup", never "studio": that stays the
 /// code's and config.json's term).
 enum HardwareText {
-  /// T18-1: the setup changed under a started draft; phase D: the Rack bar's line, naming its two buttons (design §2.3).
+  /// The setup changed under a started draft; the Rack bar's line, naming its two buttons.
   static let moved = "Another RackBridge applied a setup since you started editing. Applying your unapplied setup changes "
     + "later replaces the modules and interfaces it applied."
   static let refusedTitle = "Setup refused"
@@ -25,8 +25,8 @@ enum HardwareText {
   static let refusedReadable = "The file is left as it is, and the draft below shows its setup as read. Nothing is saved until "
     + "a valid Apply."
   static let refusedUnreadable = "The file is left as it is (shown as written below). Nothing is saved until a valid Apply."
-  /// The one recovery (a draft of the settings from before 0.2.0, config.v2.json, else, Phase G, an empty setup), and the
-  /// line shown under it (true in both cases; review round 1: it no longer promises a working setup).
+  /// The one recovery (a draft of the settings from before 0.2.0, config.v2.json, else, an empty setup), and the
+  /// line shown under it (true in both cases; it no longer promises a working setup).
   static let recover = "Start a new draft"
   static let recoverLine = "Uses your settings from before 0.2.0 if they were kept; otherwise the draft starts empty. Nothing is "
     + "applied until Apply setup."
@@ -34,12 +34,12 @@ enum HardwareText {
   static func unreadable(_ why: String) -> String { "The draft cannot show this setup (\(why)). As written in config.json:" }
   static let unreadableHint = "Edit config.json, or start a new draft; the draft below starts empty."
 
-  // Phase G (setup for anyone's rig): the first-run and Add texts, read by someone who has never seen the owner's rig.
+  // (setup for anyone's rig): the first-run and Add texts, read by someone who has never seen the owner's rig.
   /// Under the Audio interface section's empty line when nothing is connected: the dead end, stated.
   static let noneConnected = "No audio interface is connected. Connect one: modules are added to an interface, so none can be "
     + "added before."
   /// A connected interface's Add row, for one RackBridge does not recognise by its name, and its second choice (the
-  /// interface's own jacks as a generic interface, design §4.5).
+  /// interface's own jacks as a generic interface).
   static let addAsInterface = "Add as interface"
   static let addOwnJacks = "Add, using its own jacks (DC-coupled)…"
   /// Under an Add row's own-jacks button: when it fits.
@@ -49,17 +49,17 @@ enum HardwareText {
   static let detectedDevicesLine = "These are the audio devices your Mac sees. An ES-8 or ES-9 connected by USB is its own device "
     + "here. A module wired by ADAT or by a header cable is not listed: choose the interface it is wired to, then add the module "
     + "under Modules."
-  /// Phase H: Connected to for an ES-8 or ES-9 that is a USB audio device of its own.
+  /// Connected to for an ES-8 or ES-9 that is a USB audio device of its own.
   static let usbOwn = "USB (its own audio device)"
-  /// Phase H: under Connected to or Lightpipe to when it names an interface's own ADAT port: RackBridge cannot see one.
+  /// Under Connected to or Lightpipe to when it names an interface's own ADAT port: RackBridge cannot see one.
   static func adatUnknown(_ interface: String) -> String {
     "RackBridge cannot see whether \(interface) has an ADAT port: keep this only if it has one."
   }
-  /// Phase H: under Connected to when RackBridge chose the wiring itself (`wiringToConfirm`: the engine's v4 migration
+  /// Under Connected to when RackBridge chose the wiring itself (`wiringToConfirm`: the engine's v4 migration
   /// among several, or `rewire` moving the module with what it hangs on), and its button.
   static let wiringToConfirm = "RackBridge chose this wiring automatically: check it."
   static let wiredSo = "It is wired so"
-  /// Phase H: beside the line of guessed channels: they are right as they are.
+  /// Beside the line of guessed channels: they are right as they are.
   static let channelsChecked = "Channels checked"
   /// The Add a module menu's generic entry: the interface's own jacks.
   static let ownJacks = "Its own jacks (DC-coupled)…"
@@ -77,36 +77,36 @@ enum HardwareText {
     }
     return "Check these against your interface's ADAT channel numbers."
   }
-  /// Phase H: under an ES-3 on an ES-8's ADAT out: its guessed channels and how to check them (an ES-8 has 16 USB
+  /// Under an ES-3 on an ES-8's ADAT out: its guessed channels and how to check them (an ES-8 has 16 USB
   /// outputs, eight of them its own jacks; Expert Sleepers' pages do not number the rest).
   static let es8AdatOutLine = "An ES-8's outputs 9–16 should be its ADAT out (after its own eight jacks). Check with a test level "
     + "(Rack, the jack, Test level)."
-  /// Phase H: under an ES-6 on an ES-8: its lightpipe output into the ES-8's ADAT input (12 USB inputs, four of them its
+  /// Under an ES-6 on an ES-8: its lightpipe output into the ES-8's ADAT input (12 USB inputs, four of them its
   /// own jacks; not numbered by Expert Sleepers either).
   static let es8AdatInLine = "Its lightpipe output goes into the ES-8's ADAT input, which should be the ES-8's inputs 5–12 (after its "
     + "own four). Check: patch a steady voltage into its in 1 and look at RackBridge Input."
-  /// Phase H, Task 5: under a module whose channels are a bank its interface names ADAT.
+  /// Under a module whose channels are a bank its interface names ADAT.
   static func namedAdatLine(_ interface: String) -> String {
     "These are the channels \(interface) names ADAT (from its channel names). Check them: a test level on an output, a steady "
       + "voltage on an input (RackBridge Input shows it)."
   }
-  /// Phase H: under a standalone ES-8 on another ES-8's ADAT port.
+  /// Under a standalone ES-8 on another ES-8's ADAT port.
   static let es8StandaloneLine = "On an ES-8's ADAT port: its outputs should be that ES-8's outputs 9–16 and its inputs the first four "
     + "of that ES-8's inputs 5–12. Check with a test level (Rack, the jack, Test level)."
-  /// Phase H: under an ES-6 on any other interface.
+  /// Under an ES-6 on any other interface.
   static func es6AdatInLine(_ interface: String) -> String {
     "Its lightpipe output goes into an ADAT input of \(interface): these are its next free inputs. Check which inputs your interface "
       + "gives its ADAT input (its manual lists them)."
   }
   /// The captions under a base module's channel fields in its Edit form: an ES-8 over ADAT, the interface's own channels,
   /// then the check line while the channels are the editor's guess (`HardwareDraft.guessed`: added or reconnected in this
-  /// draft, not edited since); an ES-3 or ES-6 (Phase H), for a guess the check line (on an ES-8 on USB, the ES-8's likely
+  /// draft, not edited since); an ES-3 or ES-6, for a guess the check line (on an ES-8 on USB, the ES-8's likely
   /// ADAT channels), else which channels it uses; the others, when to touch the fields.
   static func channelCaptions(for m: DraftModule, in d: HardwareDraft, detected: [DetectedDevice] = []) -> [String] {
     let interface = d.devices.first { $0.id == m.device }?.name ?? "the interface"
     let guessed = d.guessed.contains(m.id)
-    let onEs8 = m.adatPort != nil   // Phase H: recorded on an ES-8's ADAT port
-    // Task 5: a guess taken from the banks the interface names ADAT says so.
+    let onEs8 = m.adatPort != nil   // Recorded on an ES-8's ADAT port
+    // A guess taken from the banks the interface names ADAT says so.
     let named = !onEs8 && d.onNamedAdatChannels(m.id, detected: detected)
     switch m.type {
     case "es8" where m.link == "adat" && onEs8:
@@ -122,8 +122,8 @@ enum HardwareText {
     default: return [channelsLine]
     }
   }
-  /// Review round 1: under an ES-5's Pair in its Edit form: the pair is how the ES-5 is connected, which no software
-  /// sees (on an ES-3 its jumper, factory outputs 7/8: docs/plans/2026-11-06-m7-module-chains.md §3), and what the
+  /// Under an ES-5's Pair in its Edit form: the pair is how the ES-5 is connected, which no software
+  /// sees (on an ES-3 its jumper, factory outputs 7/8), and what the
   /// host's outputs then carry (the engine's table: the pair's first output, both with an expander on header 4–6).
   static func pairLine(host: String, hostType: String, pair: Int) -> String {
     let how = hostType == "es3" ? " (on an ES-3 the ES-5's jumper picks the pair; factory: outputs 7 and 8)" : ""
@@ -133,7 +133,7 @@ enum HardwareText {
   /// Review round 1: under an ES-5's data channels on an ES-9 (the engine's kDefaultEs9Es5Channels, its USB channels 7/8).
   static let es9DataLine = "The ES-9's channels that carry the ES-5's data: 7 and 8 on an ES-9 alone, moved up with it inside an "
     + "aggregate device whose first channels are another interface's."
-  /// Phase H: the lines under a module's fields in its Edit form, after the sentence of what it uses: a base module's
+  /// The lines under a module's fields in its Edit form, after the sentence of what it uses: a base module's
   /// channel captions (a generic interface's are in its own form), an ES-5's pair line on an ES-8 or ES-3 or its data line
   /// on an ES-9; none for an expander.
   static func formCaptions(for m: DraftModule, in d: HardwareDraft, detected: [DetectedDevice] = []) -> [String] {
@@ -145,7 +145,7 @@ enum HardwareText {
     }
     return m.dataChannels == nil ? [] : [es9DataLine]
   }
-  /// Phase H: the lines under a module's Connected to (and an ES-6's Lightpipe to): the migration's request to confirm
+  /// The lines under a module's Connected to (and an ES-6's Lightpipe to): the migration's request to confirm
   /// the wiring it chose (`wiringToConfirm`); for an interface's own ADAT port, that RackBridge cannot see one.
   static func connectionCaptions(for m: DraftModule, in d: HardwareDraft) -> [String] {
     var out: [String] = []
@@ -166,7 +166,7 @@ enum HardwareText {
   static let startEmpty = "Start this interface empty"
   /// "Start this interface empty"'s confirmation button.
   static let removeModules = "Remove these modules"
-  /// The interface row's removal (Phase G: in the Audio interface section, beside Change…).
+  /// The interface row's removal (in the Audio interface section, beside Change…).
   static let removeInterface = "Remove interface"
 }
 
@@ -212,9 +212,9 @@ enum HardwareInfo {
   ]
 }
 
-/// Edit setup while the setup's interface is not connected (design §2.4: the first use, whose default setup names an
+/// Edit setup while the setup's interface is not connected (the first use, whose default setup names an
 /// interface that is not here, and an unplugged cable alike; the offline notice's own predicate, `RackProblem.offline`)
-/// or the setup has none (`RackProblem.noInterface`, review round 1 of phase E): three numbered lines over the Audio
+/// or the setup has none (`RackProblem.noInterface`): three numbered lines over the Audio
 /// interface section, naming the controls the page has (Change… on the interface's row; the section's Add when the draft
 /// has no interface record). None otherwise: they go as soon as the interface plays, or when another problem takes
 /// precedence (refused, lost). No new state: the draft is the one Edit setup edits.
@@ -227,7 +227,7 @@ enum SetupSteps {
     let live = "Under \(HardwareTitle.livePlaysOn), choose the interface Live plays on."
     let apply = " Then press Apply setup."
     // The lines follow the page's sections: Audio interface, Live plays on, Modules; Apply setup last.
-    // No interface record in the draft (Phase G: a new install's setup): the lines stand inside the Audio interface
+    // No interface record in the draft (a new install's setup): the lines stand inside the Audio interface
     // section over the connected interfaces' Add rows; Modules appears once one is added.
     if draft.devices.isEmpty {
       // With no interface detected (the section then shows no Add row, only `HardwareText.noneConnected`), there is
@@ -238,7 +238,7 @@ enum SetupSteps {
               "3. After adding the interface, add its modules under \(HardwareTitle.modules). Each opens with what it is "
                 + "connected to and the channels it uses: change them if yours differ." + apply]
     }
-    // Phase G: an interface added to a setup that had none (a new install): Live plays on and its modules remain.
+    // An interface added to a setup that had none (a new install): Live plays on and its modules remain.
     if case .noInterface? = RackProblem(s), let d = draft.devices.first {
       return ["1. " + live,
               "2. Under \(HardwareTitle.modules), add each module connected to \(d.name.isEmpty ? d.id : d.name). Each opens with "

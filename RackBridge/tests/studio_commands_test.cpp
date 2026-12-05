@@ -1,4 +1,4 @@
-// M7 Task 18: the Hardware page's commands' pure parts (studio_commands.h). Compiled into the route commands' binary
+// The Hardware page's commands' pure parts (studio_commands.h). Compiled into the route commands' binary
 // (run_route_commands.sh; doctest's main is route_commands_test.cpp's).
 #include "doctest/doctest.h"
 #include "studio_commands.h"
@@ -9,7 +9,7 @@ using namespace rackbridge::plugin::studio;
 
 namespace {
 
-// The studio M6's file migrates to (v9.12 Step 2b): the ES-8 on USB on the Clarett's ADAT channels, the ES-5.
+// The studio v0.1's file migrates to: the ES-8 on USB on the Clarett's ADAT channels, the ES-5.
 json m6Studio() {
   return json::parse(R"({
     "devices": [ { "id": "dev1", "uid": "", "name": "ES-8" } ],
@@ -46,7 +46,7 @@ TEST_CASE("studio commands: checkStudio's answer: the reader's error, studioErro
   auto a = parseCheckStudio(json::parse(R"({"cmd":"checkStudio","serial":7,"studio":{"devices":[],"modules":[]}})"), e);
   REQUIRE(a);
   CHECK(a->serial == 7);
-  CHECK(checkStudioError(a->studio, {}) == "");   // Phase G: no device, no module: the first-run setup, valid
+  CHECK(checkStudioError(a->studio, {}) == "");   // No device, no module: the first-run setup, valid
   CHECK(checkStudioError(R"({"devices":[{"id":"dev1","uid":"u","name":"ES-8"}],"liveDevice":{"uid":"","name":"","channel":1},"modules":[]})", {}) ==
         "Live's device has neither a UID nor a name");   // an explicit empty Live record beside a device: refused, as before
   CHECK_FALSE(parseCheckStudio(json::parse(R"({"serial":-1,"studio":{}})"), e));
@@ -54,7 +54,7 @@ TEST_CASE("studio commands: checkStudio's answer: the reader's error, studioErro
   CHECK_FALSE(parseCheckStudio(json::parse(R"({"serial":1,"studio":3})"), e));
   CHECK(e == "checkStudio: \"studio\" must be an object");
   CHECK(checkStudioError(R"({"devices":[],"modules":[{"id":"x","type":"esx8md"}]})", {}) == "modules[0]: unknown type 'esx8md'");
-  // M6's map: refused with the cause and the remedy on a plain ES-8 detected; an aggregate's counts start it; an absent
+  // v0.1's map: refused with the cause and the remedy on a plain ES-8 detected; an aggregate's counts start it; an absent
   // device is checked against 1-256 only.
   const std::string m6 = m6Studio().dump();
   CHECK(checkStudioError(m6, {kPlainEs8}) ==
@@ -64,7 +64,7 @@ TEST_CASE("studio commands: checkStudio's answer: the reader's error, studioErro
   CHECK(checkStudioError(m6, {}) == "");
 }
 
-TEST_CASE("studio commands (v9.12): the USB channels repair against another module on those channels: the clash, red") {
+TEST_CASE("studio commands: the USB channels repair against another module on those channels: the clash, red") {
   // HardwareDraft.applyUsbChannelsRepair assigns exactly outs 1-8 and ins 1-4; a generic interface already on outputs
   // 1-8 (or inputs 1-4) of the ES-8's device is the ownership pass's text, before the device facts.
   json s = m6Studio();
@@ -116,7 +116,7 @@ TEST_CASE("studio commands: the confirmation when instances hold ports of a modu
                           Held{"es8.out2", Claim{2, "Lead", "cv", "cv 1"}}}) ==
         "removes es3: Bass (pitch 1), Lead (cv 2) lose their ports");
   CHECK(lossText(*after, {Held{"generic.out2", Claim{3, "Pad", "cv", "cv 3"}}}) == "removes generic.out2: Pad (cv 3) loses its port");
-  // Phase G review round 1: an ES-5 added on the ES-8 reserves its output 7; an output set to channel 0 is not mapped.
+  // An ES-5 added on the ES-8 reserves its output 7; an output set to channel 0 is not mapped.
   const std::optional<Studio> withEs5 = studioFromJson(R"({"devices":[{"id":"dev1","uid":"U","name":"ES-8"}],
     "modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","outs":[0,2,3,4,5,6,7,8],"ins":[1,2,3,4]},
                {"id":"es5","type":"es5","label":"ES-5","host":"es8","pair":4}]})", e);
@@ -157,7 +157,7 @@ TEST_CASE("studio commands: the recovery draft's snapshot value, and the studio 
   CHECK(json::parse(shownStudioJson(c))["modules"].empty());
 }
 
-TEST_CASE("studio commands, Gate F fixes (H6, Note 6): the recovery's input trims on Apply, filtered to the applied studio's inputs") {
+TEST_CASE("studio commands,  the recovery's input trims on Apply, filtered to the applied studio's inputs") {
   StudioConfig current;   // the refused file's own trims stay, whatever the applied studio holds
   InputTrim own;
   own.deviceUid = "ES9-UID";
@@ -189,7 +189,7 @@ TEST_CASE("studio commands, Gate F fixes (H6, Note 6): the recovery's input trim
   CHECK(findInputTrim(back, "CL-UID", "es8.in1")->date == "2026-11-03");
   CHECK(findInputTrim(back, "CL-UID", "es8.in4") != nullptr);
   CHECK(findInputTrim(back, "ES9-UID", "es9.in11") != nullptr);
-  // T18-2's intent: a recovered trim whose port the edited draft no longer has (its ES-8 replaced by an ES-3) is not
+  // the intent: a recovered trim whose port the edited draft no longer has (its ES-8 replaced by an ES-3) is not
   // carried; the refused file's own stay as they are.
   StudioModule es3;
   es3.id = "es3";
@@ -204,7 +204,7 @@ TEST_CASE("studio commands, Gate F fixes (H6, Note 6): the recovery's input trim
   REQUIRE(findInputTrim(back, "CL-UID", "es8.in1") != nullptr);
   CHECK(findInputTrim(back, "CL-UID", "es8.in1")->gain == doctest::Approx(9.0));
   CHECK(findInputTrim(back, "CL-UID", "es8.in4") == nullptr);
-  // Review of the Gate F fixes #1: a recovered trim is merged by device UID and port, not judged against a default
+  // A recovered trim is merged by device UID and port, not judged against a default
   // studio: a generic interface's input at 20 V keeps its gain of 25 (it fits 20 V, not the default 10 V).
   StudioModule gen;
   gen.id = "generic";
@@ -226,7 +226,7 @@ TEST_CASE("studio commands, Gate F fixes (H6, Note 6): the recovery's input trim
   CHECK(findInputTrim(back, "CL-UID", "generic.in1")->gain == doctest::Approx(25.0));
 }
 
-TEST_CASE("studio commands (T18-7, T18-8): an ES-8 moved onto its catalogue jacks keeps them; the clash is the check's") {
+TEST_CASE("studio commands: an ES-8 moved onto its catalogue jacks keeps them; the clash is the check's") {
   // HardwareDraft.moveEs8 from topology A (ES-8 on USB, ES-3 on 9-16, the ES-5) to ADAT behind the Clarett: the ES-8 on
   // the Clarett's ADAT outs 11-18, the ES-3 still on 9-16: the ES-3 cannot ride the ES-8's ADAT out then.
   const json adat = json::parse(R"({

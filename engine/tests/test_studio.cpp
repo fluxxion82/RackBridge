@@ -25,7 +25,7 @@ StudioModule hosted(const char* id, ModuleType t, const char* label, const char*
   else m.header = pairOrHeader;
   return m;
 }
-// Topology A (design §3): ES-8 on USB with an ES-3 on its ADAT out, an ES-5 on the ES-8 and two expanders.
+// Topology A: ES-8 on USB with an ES-3 on its ADAT out, an ES-5 on the ES-8 and two expanders.
 Studio topologyA() {
   Studio s;
   s.devices.push_back({"dev1", "AppleUSBAudioEngine:Expert Sleepers:ES-8:1", "ES-8"});
@@ -58,7 +58,7 @@ TEST_CASE("catalogue: every type, its jacks and its rates") {
     CHECK(int(t.type) == i);
     CHECK(moduleTypeFromId(t.id) == t.type);
   }
-  CHECK_FALSE(moduleTypeFromId("esx8md").has_value());   // not supported (design §1)
+  CHECK_FALSE(moduleTypeFromId("esx8md").has_value());   // not supported
   CHECK(moduleRateAllowed(ModuleType::Es8, Es8Link::Usb, 96000.0));
   CHECK_FALSE(moduleRateAllowed(ModuleType::Es8, Es8Link::Adat, 96000.0));
   CHECK(moduleRateAllowed(ModuleType::Es9, Es8Link::Usb, 88200.0));
@@ -74,7 +74,7 @@ TEST_CASE("catalogue: default channels") {
   CHECK(usb.outs[0] == 1);
   CHECK(usb.outs[7] == 8);
   CHECK(usb.ins[3] == 4);
-  CHECK_FALSE(defaultChannels(ModuleType::Es8, Es8Link::Adat).found);   // Phase G: no interface's ADAT channels assumed
+  CHECK_FALSE(defaultChannels(ModuleType::Es8, Es8Link::Adat).found);   // No interface's ADAT channels assumed
   const DefaultChannels es9 = defaultChannels(ModuleType::Es9, Es8Link::Usb);
   CHECK(es9.outs[0] == 9);
   CHECK(es9.ins[13] == 14);
@@ -94,11 +94,11 @@ TEST_CASE("catalogue: the NTX-8CV, generic interfaces, volts at full scale and t
   CHECK_FALSE(ntx.verified);
   const ModuleTypeInfo& g = moduleTypeInfo(ModuleType::Generic);
   CHECK(std::string(g.id) == "generic");
-  CHECK(g.voltsFs == 0.0);   // the user's (design §4.5)
+  CHECK(g.voltsFs == 0.0);   // the user's
   CHECK_FALSE(g.verified);
   CHECK(moduleRateAllowed(ModuleType::Ntx8Cv, Es8Link::Usb, 96000.0));
   CHECK(moduleRateAllowed(ModuleType::Generic, Es8Link::Usb, 88200.0));
-  // Verified on a rig (design §4.3): ES-8, ES-3, ES-5; not ES-9, ES-6, ESX-8GT, ESX-8CV.
+  // Verified on a rig: ES-8, ES-3, ES-5; not ES-9, ES-6, ESX-8GT, ESX-8CV.
   CHECK(moduleTypeInfo(ModuleType::Es8).verified);
   CHECK(moduleTypeInfo(ModuleType::Es3).verified);
   CHECK(moduleTypeInfo(ModuleType::Es5).verified);
@@ -145,7 +145,7 @@ TEST_CASE("studio: a generic interface and an NTX-8CV") {
   CHECK(studioError(s) == "");
   CHECK(moduleInputs(m) == 2);
   CHECK(moduleInVolts(m) == 5.0);
-  CHECK_FALSE(moduleInputsDc(m));   // AC-coupled unless the user says DC (design §4.5)
+  CHECK_FALSE(moduleInputsDc(m));   // AC-coupled unless the user says DC
   m.inDc = true;
   CHECK(moduleInputsDc(m));
   CHECK(moduleInputsDc(s.modules[0]));
@@ -167,7 +167,7 @@ TEST_CASE("studio: a generic interface and an NTX-8CV") {
   s.modules[1].outVolts = 0.0;
   s.modules[1].inDc = true;
   CHECK(studioError(s) == "ES-3: only an interface takes volts and a DC flag");
-  // Level ports only: no ES-5 on it, no ESX through it, its channels are not an ES-5's (design §4.5).
+  // Level ports only: no ES-5 on it, no ESX through it, its channels are not an ES-5's.
   s = topologyA();
   StudioModule same = base("generic", ModuleType::Generic, "Clarett lines", {17, 18}, {}, "dev1");
   same.outVolts = 6.0;
@@ -187,7 +187,7 @@ TEST_CASE("studio: a generic interface and an NTX-8CV") {
   c.modules.push_back(g);
   c.modules[0].device = "dev1";
   c.modules.push_back(base("es6", ModuleType::Es6, "ES-6", {}, {11, 12, 13, 14, 15, 16}));
-  CHECK(studioError(c) == "ES-6 needs the ES-8 or ES-3 whose header it is on");   // Phase H: the header recorded
+  CHECK(studioError(c) == "ES-6 needs the ES-8 or ES-3 whose header it is on");   // The header recorded
   c.modules.back().host = c.modules[0].id;
   CHECK(studioError(c) == "ES-6 connects to the header of an ES-8 or ES-3, not " + c.modules[0].label);
   // Ids stop at generic-9 (a port name stays within 15 characters: generic-9.out32).
@@ -307,7 +307,7 @@ TEST_CASE("studio: channel ownership, the ES-5 alias and inputs") {
   // Inputs: one module per channel; at most 24 per device.
   s = topologyA();
   StudioModule es6 = base("es6", ModuleType::Es6, "ES-6", {}, {1, 5, 6, 7, 8, 9});
-  es6.host = "es8";   // Phase H: on the ES-8's header
+  es6.host = "es8";   // On the ES-8's header
   s.modules.push_back(es6);
   CHECK(studioError(s) == "device input 1 is read twice (ES-8 in 1 and ES-6 in 1)");
   s.modules.back().ins = {5, 6, 7, 8, 9, 10};
@@ -339,7 +339,7 @@ TEST_CASE("studio: hosts and headers") {
   s = topologyA();
   s.modules.push_back(hosted("es5-2", ModuleType::Es5, "ES-5 2", "es8", 2));
   CHECK(studioError(s) == "ES-8 already hosts ES-5");
-  s.modules.back().host = "es3";   // one on the ES-3 too (design §3): allowed
+  s.modules.back().host = "es3";   // one on the ES-3 too: allowed
   CHECK(studioError(s) == "");
   s = topologyA();
   s.modules[4].header = 2;
@@ -449,9 +449,9 @@ TEST_CASE("studio: the editor's v0.1 view") {
   CHECK(v2View(Studio{}, {}).deviceName == "");
 }
 
-// ---- review fix batch A ---------------------------------------------------------------------------------------------
+// ---- Batch A ---------------------------------------------------------------------------------------------
 
-TEST_CASE("studio review fixes: the rules run in ordered passes over the whole studio (Decision 2, Codex A6)") {
+TEST_CASE("studio: the rules run in ordered passes over the whole studio") {
   // Module 0 breaks a placement rule, module 1 an id rule: the module pass comes first, whichever module is first.
   Studio s = topologyA();
   s.modules[0].host = "es3";
@@ -464,7 +464,7 @@ TEST_CASE("studio review fixes: the rules run in ordered passes over the whole s
   CHECK(studioError(s) == "ESX-8CV sits on a host, not on a device's channels");
   // A limit (inputs per device) after channel ownership, whichever module comes first.
   s = topologyA();
-  // Phase H: one ES-6 per ES-8 or ES-3 header, so the third input module is an interface of its own.
+  // One ES-6 per ES-8 or ES-3 header, so the third input module is an interface of its own.
   s.modules.push_back(base("es6", ModuleType::Es6, "ES-6", {}, {9, 10, 11, 12, 13, 14, 15, 16}));
   s.modules.back().es7 = true;
   s.modules.back().host = "es8";
@@ -486,7 +486,7 @@ TEST_CASE("studio review fixes: the rules run in ordered passes over the whole s
   CHECK(studioError(s, facts) == "ES-8 over ADAT needs 44.1 or 48 kHz");
 }
 
-TEST_CASE("studio review fixes: rate texts follow each module's own rule (Codex A7, Opus Phase A #8)") {
+TEST_CASE("studio: rate texts follow each module's own rule") {
   Studio s = topologyA();
   s.modules.erase(s.modules.begin() + 1, s.modules.end());   // the ES-8 on USB alone
   CHECK(studioError(s, {{"dev1", "U", 16, 12, 32000.0}}) == "ES-8 needs 44.1, 48, 88.2 or 96 kHz");
@@ -503,7 +503,7 @@ TEST_CASE("studio review fixes: rate texts follow each module's own rule (Codex 
   CHECK(studioError(n, {{"dev1", "ES9-UID", 16, 16, 96000.0}}) == "");
 }
 
-TEST_CASE("studio review fixes: labels are not blank and carry no control characters (Opus Phase A #10)") {
+TEST_CASE("studio: labels are not blank and carry no control characters") {
   Studio s = topologyA();
   for (const char* bad : {" ", "   "}) {
     s.modules[1].label = bad;
@@ -515,11 +515,11 @@ TEST_CASE("studio review fixes: labels are not blank and carry no control charac
   }
   s.modules[1].label = "Bass ES-3";
   CHECK(studioError(s) == "");
-  s.modules[1].label = "e\xcc\x81t\xc3\xa9";   // "e" + a combining acute: 4 code points (Task 18 counts unicodeScalars)
+  s.modules[1].label = "e\xcc\x81t\xc3\xa9";   // "e" + a combining acute: 4 code points (the editor counts unicodeScalars)
   CHECK(studioError(s) == "");
 }
 
-TEST_CASE("studio review fixes: two jacks of one module may read one input channel; two modules may not (Opus Tasks 7-9 #7)") {
+TEST_CASE("studio: two jacks of one module may read one input channel; two modules may not") {
   LegacyKeys k = v01Keys();
   k.ins = {{13, 13, 15, 16}};   // v0.1 accepted it
   CHECK(studioError(migratedStudio(k)) == "");
@@ -531,7 +531,7 @@ TEST_CASE("studio review fixes: two jacks of one module may read one input chann
   CHECK(studioError(s) == "device input 1 is read twice (ES-8 in 1 and ES-6 in 6)");
 }
 
-TEST_CASE("studio review fixes: a studio device declaring the UID another resolved to is the same device (Opus Phase A #9)") {
+TEST_CASE("studio: a studio device declaring the UID another resolved to is the same device") {
   Studio s = topologyA();
   s.devices[0].uid = "U";
   s.devices.push_back({"dev2", "", "ES-8"});
@@ -541,14 +541,14 @@ TEST_CASE("studio review fixes: a studio device declaring the UID another resolv
   CHECK(studioError(s, {{"dev2", "V", 16, 12, 48000.0}}) == "");
 }
 
-TEST_CASE("studio review fixes: the v0.1 view's ES-5 is the one on es8 pair 4 only (Opus Phase A #4)") {
+TEST_CASE("studio: the v0.1 view's ES-5 is the one on es8 pair 4 only") {
   Studio s = topologyA();
   CHECK(v2View(s, {}).es5Enabled);
   s.modules[2].pair = 2;
   CHECK_FALSE(v2View(s, {}).es5Enabled);
 }
 
-TEST_CASE("studio review fixes: each rule refuses with its text (Opus Phase A #3)") {
+TEST_CASE("studio: each rule refuses with its text") {
   struct Case { const char* text; void (*mutate)(Studio&); };
   Studio es9;
   es9.devices.push_back({"dev1", "ES9-UID", "ES-9"});

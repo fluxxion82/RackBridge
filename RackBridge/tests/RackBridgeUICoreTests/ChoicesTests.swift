@@ -3,7 +3,7 @@ import XCTest
 
 final class ChoicesTests: XCTestCase {
   func testListsMatchThePlugInsNames() {
-    XCTAssertEqual(Choices.roles.map(\.id), ["clock", "voice", "cv", "mixer"])   // M4: config.cpp roleName
+    XCTAssertEqual(Choices.roles.map(\.id), ["clock", "voice", "cv", "mixer"])   // Config.cpp roleName
     XCTAssertEqual(Choices.roles.map(\.title), ["Clock", "Voice", "CV", "Mixer"])
     XCTAssertEqual(Choices.pitchModes.map(\.id), ["calibrated", "raw"])          // config.cpp pitchModeName
     XCTAssertEqual(Choices.voiceModes.map(\.id), ["mono", "poly"])

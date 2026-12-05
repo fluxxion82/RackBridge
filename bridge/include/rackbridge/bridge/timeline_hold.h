@@ -1,11 +1,11 @@
 #pragma once
-// M7 Task 12a (design §8.3, Decision 28): one block's place on Live's timeline and the suspension it implies,
+// One block's place on Live's timeline and the suspension it implies,
 // host-independent so the bridge's tests drive the plug-in's sequence (RackBridge.mm's ProcessBlock calls
 // timelineBlock() once per block, invalidates a calibration when `offline`, then performTimelineAction()).
 //  - A foreign engine (its device is not Live's) places the block with the frame lock (live_timeline.h). Locked: the
 //    block is stamped with lock.cycle and lock.liveSample. Unlocked: the block is held, exactly as an offline render's
 //    (gates low, CVs hold, nothing queued, the producers forget their notes), and the gate suspends.
-//  - The lift after a timeline hold owes no frames (an offline render's 0.25 s is for Live's freeze, M6 L14) but waits
+//  - The lift after a timeline hold owes no frames (an offline render's 0.25 s is for Live's freeze) but waits
 //    until the io thread has handled the hold's suspension (the gate's sequence echoed, io_core.h): the stop, the
 //    silence and the routes' fade have run, and nothing pushed before the hold is left, before any recovery command.
 //  - From the hold's opening to its lift every block is `offline` for the producers and the assembler, relocked or not:
@@ -30,8 +30,8 @@ struct TimelineBlock {
   bool offline{false};           // renderedOffline || held || a hold awaiting its lift: the producers' and the assembler's `offline`
   SuspensionGate::Action action{SuspensionGate::Action::None};
   uint32_t holdSequence{0};      // held: the gate's hold sequence, published after the suspension (performTimelineAction)
-  bool holding{false};           // M7 Task 12b: offline for a timeline hold, not a render (the producers follow the notes)
-  bool endsHold{false};          // M7 Task 12b: this block's Lift ends a timeline hold (the held notes sound again)
+  bool holding{false};           // Offline for a timeline hold, not a render (the producers follow the notes)
+  bool endsHold{false};          // This block's Lift ends a timeline hold (the held notes sound again)
 };
 
 // read: the newest Live record read this block (nullptr: no read or a failed one); liftFrames:
@@ -73,7 +73,7 @@ struct TimelineLossTally {
 
 // Which side of Live's IOProc the timing tap's runs on, from cycle ownership (render thread): when a newer record
 // arrives, the blocks whose host time lies in the window it closes, [previous record's start, its start), are that
-// window's cycle's (Decision 27's rule, exact while `inNow` is the actual wake); a block of it that had read that cycle's
+// window's cycle's (exact while `inNow` is the actual wake); a block of it that had read that cycle's
 // own record counts `before` (the tap ran first), one that had read an older record `after`. Catch-up cycles, whose
 // starts follow each other by far less than a period, are classified like any other. At most kPending blocks wait for
 // their window (more, from loop splits, are not counted); a new generation starts afresh.
@@ -110,7 +110,7 @@ private:
   uint64_t last_{0};   // the newest record's start
 };
 
-// M7 Task 12b: a gap in the instance's own blocks (Live's device activator, an AU bypass, a stall): host time between two
+// A gap in the instance's own blocks (Live's device activator, an AU bypass, a stall): host time between two
 // ProcessBlock calls above blockGapNanos() = max(50 ms, 8 host blocks). The voice producer then forgets the notes it holds
 // (a note-off may have been lost meanwhile), so nothing re-sounds at the next lift. Render thread.
 inline int64_t blockGapNanos(int hostBlockFrames, double sampleRate) noexcept RB_NONBLOCKING {
@@ -129,7 +129,7 @@ struct BlockGap {
 
 // Performs the gate's action on the instance's slot as ProcessBlock does (Core: Bridge or IoCore): a suspension (for a
 // held block suspendTimeline(), which publishes the hold's sequence with it, so the io thread keeps the clock running
-// through a short hold, Task 12c); a lift, then the re-suspension of an instance found inactive (suspension_gate.h).
+// through a short hold); a lift, then the re-suspension of an instance found inactive (suspension_gate.h).
 // Returns true on a lift.
 template <class Core>
 inline bool performTimelineAction(Core& core, uint32_t id, const SuspensionGate& gate, const TimelineBlock& t) {
@@ -151,8 +151,8 @@ inline bool performTimelineAction(Core& core, uint32_t id, const SuspensionGate&
   return false;
 }
 
-// M7 Task 15a fixes 5: this instance's timeline as ONE coherent record for main (the snapshot and the host line). The
-// evaluator reconciles held, locks, losses and the reasons per snapshot interval (Gate D), so they must come from one
+// This instance's timeline as ONE coherent record for main (the snapshot and the host line). The
+// evaluator reconciles held, locks, losses and the reasons per snapshot interval, so they must come from one
 // block, never from separate atomics read across a loss. Written once per real-time block by the render thread that owns
 // the FrameLock: held, the last unlock and FrameLock's counters, the loss tally (reasons, last loss), the tap-order
 // tally, and the timing tap's counters (breaks, generation, gaps) as they stood in the LiveCycle record this block read

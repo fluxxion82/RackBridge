@@ -62,7 +62,7 @@ TEST_CASE("calibration worker: stop cancels a run in progress and waits for it")
 }
 
 TEST_CASE("calibration worker: stop returns while the sink waits on main, as soon as the sink sees the cancel") {
-  // Phase C's sink blocks the worker until main has pushed the level; main may be the thread inside stop(). The
+  // The sink blocks the worker until main has pushed the level; main may be the thread inside stop(). The
   // LevelSink contract (set() returns false promptly once cancelled) is what bounds stop() then.
   struct BlockingSink final : LevelSink {
     std::atomic<bool> entered{false};

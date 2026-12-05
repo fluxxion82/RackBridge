@@ -16,12 +16,12 @@ BINARY_NAME = RackBridgeInput
 // HEADER AND LIBRARY SEARCH PATHS
 // iPlug2's project-level HEADER_SEARCH_PATHS has no $(inherited), so extra include paths go here. The engine's headers
 // and nlohmann (config.json, input trims); the engine's sources compile in through the synchronized "engine" folder.
-// M7 Task 19a: the bridge's headers for direct capture; of bridge/src only capture_hub.mm and input_capture.mm compile
+// The bridge's headers for direct capture; of bridge/src only capture_hub.mm and input_capture.mm compile
 // in (two file references per target, not the whole folder: the rest of the bridge is RackBridge's).
 EXTRA_INC_PATHS = $(IGRAPHICS_INC_PATHS) $(PROJECT_DIR)/../../engine/include $(PROJECT_DIR)/../../engine/third_party $(PROJECT_DIR)/../../bridge/include
 EXTRA_LIB_PATHS = $(IGRAPHICS_LIB_PATHS)
 // CoreAudio: property reads (the configured device's UID) and, for a port that is not on Live's device, the capture
-// hub's input-only IOProc (design §9.3); AVFoundation: the hub reads Live's microphone authorization (no dialog). A port
+// hub's input-only IOProc; AVFoundation: the hub reads Live's microphone authorization (no dialog). A port
 // on Live's device still never opens anything.
 EXTRA_LNK_FLAGS = -framework Metal -framework MetalKit -framework OpenGL -framework CoreAudio -framework AVFoundation
 

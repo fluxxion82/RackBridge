@@ -1,4 +1,4 @@
-// rb_hil: the hardware test host (docs/plans/2026-10-28-hil-rig.md, Phase A). Loads the installed RackBridge.vst3
+// rb_hil: the hardware test host. Loads the installed RackBridge.vst3
 // like tests/vst3_smoke.cpp, configures it only through what a host can reach (state envelopes, host parameters,
 // MIDI) and prints JSON lines on stdout.
 //
@@ -10,11 +10,11 @@
 // A --hardware run ends through its teardown (the plug-in stopped, the device settings restored) on "stop", on stdin at
 // EOF (the parent runner gone), on SIGINT, SIGTERM or SIGHUP, on a fault and at its timeout; only SIGKILL skips it.
 //
-// M7 Task 15a, --hardware: the host is Live. It plays on the studio's Live device (config.json's liveDevice: by UID, else
+// --hardware: the host is Live. It plays on the studio's Live device (config.json's liveDevice: by UID, else
 // the name rule with exactly one match; an empty record means module es8's device), never on the v2 deviceName, at that
 // device's own rate and buffer; RackBridge's engine runs on its own device at its own. Its IOProc writes zeros plus a 50 ms
 // full-scale pulse at every quarter note of its transport on channel --click-out of Live's device (default
-// liveDevice.channel; 0: no click), from the exact frame of the beat inside the block (hil_case.h Click). For Gate D's
+// liveDevice.channel; 0: no click), from the exact frame of the beat inside the block (hil_case.h Click). For the timing
 // runs, --engine-buffer and --live-buffer set this process's IO buffer size on the engine's and Live's device and
 // --device-rate both devices' nominal rate, before the plug-in loads (read back; a mismatch is a setup failure). On a
 // foreign timeline readiness needs the FrameLock locked (hil_case.h readiness), and a hold after ready is recorded in the
@@ -58,7 +58,7 @@ namespace {
 enum Exit { kOk = 0, kCheckFailed = 1, kUsage = 2, kRefused = 3, kSetupFailed = 4, kLoadFailed = 5 };
 
 int gChecks = 0;
-// M7 Task 15a fixes (Codex gate 13): the device settings applyDeviceSettings changed, put back when rb_hil ends.
+// The device settings applyDeviceSettings changed, put back when rb_hil ends.
 SettingsRestore gRestore;
 
 // The event stream: the original stdout, line-buffered. main() points fd 1 at stderr before anything loads, so the
@@ -103,7 +103,7 @@ struct Options {
   double autoHoldMs = 1000;
   double readyTimeoutS = 10;
   double timeoutS = 300;
-  int clickOut = -1;                // M7 Task 15a: -1 = liveDevice.channel, 0 = no click
+  int clickOut = -1;                // -1 = liveDevice.channel, 0 = no click
   int engineBuffer = 0, liveBuffer = 0;   // 0 = as the device is
   double deviceRate = 0;
 };
@@ -321,7 +321,7 @@ struct Host {
   std::atomic<int64_t> maxLateNs{0};
   std::atomic<uint64_t> firstNs{0}, lastNs{0};
   std::atomic<int64_t> lastFrames{0};
-  // M7 Task 15a: the transport the last process() saw (the block's start), for the click (block path only).
+  // The transport the last process() saw (the block's start), for the click (block path only).
   double blockPpq = 0, blockTempo = 120;
   bool blockPlaying = false;
 
@@ -377,7 +377,7 @@ struct Host {
     recs.push(makeRec(t, index, blk, offset, tNs, sample, extra));
   }
 
-  // This block's events and parameter changes from the timeline (plan, Task 3 Step 4).
+  // This block's events and parameter changes from the timeline (plan).
   void assemble(uint64_t tNs, int frames, int64_t blk) {
     events.clear();
     changes.clear();
@@ -485,13 +485,13 @@ struct Host {
     data.processContext = &ctx;
     data.inputEvents = &events;
     data.inputParameterChanges = &changes;
-    blockPpq = ctx.projectTimeMusic;   // M7 Task 15a: the click follows the ppq the plug-in is handed
+    blockPpq = ctx.projectTimeMusic;   // The click follows the ppq the plug-in is handed
     blockTempo = ctx.tempo;
     blockPlaying = playing;
     const uint64_t t0 = monoNs();
     p.processor->process(data);
     const int64_t took = int64_t(monoNs() - t0);
-    // Transport time advances on every block, whatever the timeline does (plan, Task 2 Step 1).
+    // Transport time advances on every block, whatever the timeline does (plan).
     ctx.projectTimeSamples += frames;
     ctx.continousTimeSamples += frames;
     ctx.projectTimeMusic += frames / rate * tempo / 60.0;
@@ -566,7 +566,7 @@ struct DeviceProc {
   uint32_t seenOverloads = 0;     // io thread
   bool havePrev = false;          // io thread
   double expectSample = 0;        // io thread
-  // M7 Task 15a: the click on channel clickOut (1-based; 0 = none) of the device's output buffers; mono scratch sized
+  // The click on channel clickOut (1-based; 0 = none) of the device's output buffers; mono scratch sized
   // before the start (no allocation on the io thread).
   int clickOut = 0;
   Click click;
@@ -631,7 +631,7 @@ struct DeviceProc {
     }
     const int64_t took = h.processBlock(tNs, frames);
     if (took > h.maxLateNs.load(std::memory_order_relaxed)) h.maxLateNs.store(took, std::memory_order_relaxed);
-    self.writeOutput(outData, frames);   // M7 Task 15a: zeros plus the click (it wrote nothing before)
+    self.writeOutput(outData, frames);   // Zeros plus the click (it wrote nothing before)
     return noErr;
   }
 
@@ -706,7 +706,7 @@ struct LogTail {
   }
 };
 
-// The snapshot event: hil_case.h snapshotEvent (M7 Task 15a: moved there, tested in hil_case_test.cpp).
+// The snapshot event: hil_case.h snapshotEvent (moved there, tested in hil_case_test.cpp).
 
 // The values the settle rule compares between two snapshots.
 struct SettleKey {
@@ -795,12 +795,12 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   h.hardware = hw;
   DeviceProc dp(h);
   std::string liveName;
-  // M7 Task 22: the case's studio (the scratch config.json run.py seeded, which the plug-in's bridge loads too): the
+  // The case's studio (the scratch config.json run.py seeded, which the plug-in's bridge loads too): the
   // expected claims and the inputs decision resolve against it, for its instances' device, as the bridge's resolver does.
   const auto cfg = rackbridge::bridge::ConfigStore(rackbridge::bridge::ConfigStore::defaultDir()).load();
   const rackbridge::StudioPortResolver casePorts(cfg.studio, rackbridge::defaultInstanceDevice(cfg.studio));
   if (hw) {
-    // M7 Task 15a: the host is Live: it plays on the studio's Live device at that device's own rate and buffer.
+    // The host is Live: it plays on the studio's Live device at that device's own rate and buffer.
     std::vector<AudioDeviceID> ids;
     std::vector<rackbridge::NamedDevice> named;
     if (!outputDevicesNamed(ids, named)) return fail(kSetupFailed, "cannot list the output devices");
@@ -820,7 +820,7 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
     h.block = int(buf);
     h.maxBlock = int(std::clamp<double>(std::max<double>(buf, range.mMaximum), buf, 1 << 16));
     dp.clickOut = o.clickOut >= 0 ? o.clickOut : std::max(1, cfg.studio.liveDevice.channel);
-    // Task 15a fixes (Codex gate 12): the click is the reference the alignment measures against.
+    // The click is the reference the alignment measures against.
     if (const std::string e = clickChannelError(dp.clickOut, cfg.studio); !e.empty()) return fail(kUsage, e);
     dp.click.prepare(h.rate);
     dp.clickBuf.assign(size_t(h.maxBlock), 0.0f);
@@ -873,7 +873,7 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   log.begin();
   json hello{{"ev", "hello"}, {"t_ns", monoNs()}, {"pid", ::getpid()}, {"label", label}, {"mode", hw ? "hardware" : "self-test"},
              {"bundle", o.bundle}, {"case", cs.name}, {"rate", h.rate}, {"block", h.block}, {"maxBlock", h.maxBlock}};
-  if (hw) {   // M7 Task 15a: the host plays on Live's device; the click's channel (0: none)
+  if (hw) {   // The host plays on Live's device; the click's channel (0: none)
     hello["liveDevice"] = liveName;
     hello["clickOut"] = dp.clickOut;
   }
@@ -909,13 +909,13 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
     releaseAtNs = 0;
   };
 
-  // Read-back (Task 4): the claims we want, the settle rule, ready, faults.
+  // Read-back: the claims we want, the settle rule, ready, faults.
   std::vector<Claim> want, refusedClaims;
   {
     std::string cerr;
     want = expectedClaims(*payload, casePorts, refusedClaims, cerr);
   }
-  // M4: a case whose routes read an ES-8 input is ready only once the inputs are on: after the microphone answer and
+  // A case whose routes read an ES-8 input is ready only once the inputs are on: after the microphone answer and
   // the duplex restart's new generation (the settle rule then needs two passing snapshots of that generation). While
   // the prompt is up the timeouts pause: the run waits for the answer, however long it takes.
   bool wantInputs = readsInputs(*payload, casePorts);
@@ -936,7 +936,7 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   uint64_t lastTail = 0;
 
   auto onSnapshot = [&](const json& snap, uint64_t start) {
-    // M7 Task 15c (GD-3): a moved engine generation is reported with the restart attempt that explains it.
+    // A moved engine generation is reported with the restart attempt that explains it.
     if (lastSnap.is_object()) {
       const json rs = restartEvent(lastSnap, snap, monoNs());
       if (!rs.is_null()) emit(rs);
@@ -966,9 +966,9 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
       const json rb = readySnap.value("bridge", json::object());
       if (hw && bridge.value("state", "") != "running") what = "bridge.state is " + bridge.value("state", std::string("?"));
       else if (bridge.value("generation", -1.0) != rb.value("generation", -1.0))
-        what = "generation changed (" + restartText(snap) + ")";   // Task 15c (GD-3): the attempt that explains it
+        what = "generation changed (" + restartText(snap) + ")";   // The attempt that explains it
       else if (hw && bridge.value("renderOrder", "") != readyOrder) what = "render order changed to " + bridge.value("renderOrder", std::string("?"));
-      // M7 Task 15a: a hold of the foreign timeline after ready (a genuine break, a stale tap) is in the snapshots for the
+      // A hold of the foreign timeline after ready (a genuine break, a stale tap) is in the snapshots for the
       // timing case's evaluator; it does not end the run.
       else if (!inSettle && !rd.ready && rd.why.rfind(kTimelineHeld, 0) != 0) what = rd.why;
       if (!what.empty()) {
@@ -987,7 +987,7 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
       readySnap = snap;
       readyOrder = bridge.value("renderOrder", "");
       const double sr = bridge.value("sampleRate", 0.0);
-      // M7 Task 15a: a foreign engine runs at its own device's rate, not necessarily Live's.
+      // A foreign engine runs at its own device's rate, not necessarily Live's.
       const bool foreign = bridge.value("foreign", false);
       const bool mismatch = hw && !foreign && sr != h.rate;
       emit(json{{"ev", "ready"}, {"t_ns", monoNs()}, {"generation", bridge.value("generation", 0)}, {"sampleRate", sr},
@@ -1114,7 +1114,7 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
         if (holdIdx >= 0 && cs.timeline[size_t(holdIdx)].kind == Kind::Mark && cs.timeline[size_t(holdIdx)].label == label2) release(holdIdx);
       }
     }
-    // M7 Task 15a fixes 8: a parent-controlled hardware run whose parent is gone (stdin at EOF: the runner exited or was
+    // A parent-controlled hardware run whose parent is gone (stdin at EOF: the runner exited or was
     // killed) ends like "stop", through the normal teardown and main()'s restoration of the device settings.
     if (hw && !in.open) finished = true;
     if (ready && !h.go.load() && (o.autoMode || goReceived)) h.go.store(true, std::memory_order_release);
@@ -1175,7 +1175,7 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
                          {"lateAnchors", counter(lastSnap, "bridge", "lateAnchors") - counter(readySnap, "bridge", "lateAnchors")},
                          {"dropped", counter(lastSnap, "bridge", "dropped") - counter(readySnap, "bridge", "dropped")},
                          {"pushFailures", counter(lastSnap, "bridge", "pushFailures") - counter(readySnap, "bridge", "pushFailures")},
-                         {"cuts", counter(lastSnap, "bridge", "cuts") - counter(readySnap, "bridge", "cuts")},   // M7 Task 15a
+                         {"cuts", counter(lastSnap, "bridge", "cuts") - counter(readySnap, "bridge", "cuts")},
                          {"cutFenced", counter(lastSnap, "bridge", "cutFenced") - counter(readySnap, "bridge", "cutFenced")},
                          {"overflow", counter(lastSnap, "producer", "overflow") - counter(readySnap, "producer", "overflow")},
                          {"overloads", counter(lastSnap, "bridge", "overloads") - counter(readySnap, "bridge", "overloads")}};
@@ -1259,8 +1259,8 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   return kOk;
 }
 
-// M7 Task 15a: Gate D's configurations. Before the plug-in (and with it the bridge) loads: the nominal rate of the engine's
-// device (module es8's: RackBridge's one device in M7) and of Live's device, then this process's IO buffer size on each
+// the configurations. Before the plug-in (and with it the bridge) loads: the nominal rate of the engine's
+// device (module es8's: RackBridge's one device) and of Live's device, then this process's IO buffer size on each
 // (a per-process HAL setting: the bridge opens the engine's device and its timing tap Live's at it, the host's IOProc
 // Live's). Read back; -1 when done, else the exit code.
 int applyDeviceSettings(const Options& o) {
@@ -1276,7 +1276,7 @@ int applyDeviceSettings(const Options& o) {
   const int ei = liveDeviceIndex(engineOnly, named, err);
   if (ei < 0) return fail(kSetupFailed, "the engine's device: " + err);
   const AudioDeviceID live = ids[size_t(li)], engine = ids[size_t(ei)];
-  // Task 15a fixes (Codex gate 13): each device's settings as found, registered for restoration before it changes; main()
+  // Each device's settings as found, registered for restoration before it changes; main()
   // restores them at the end, after a failed setup too, and reports a restoration that failed.
   const auto remember = [&](AudioDeviceID d, bool rate, bool buffer) {
     const std::string n = deviceName(d);
@@ -1340,11 +1340,11 @@ int run(const Options& o) {
     CHECK_RUN(objectList(kAudioObjectUnknown, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, none) != noErr && none.empty());
     CHECK_RUN(disableInputStreams(kAudioObjectUnknown, nullptr) != noErr);
   }
-  // Task 15a fixes 2 (Codex 10): the handlers before any device setting changes, so an interrupted setup returns through
+  // The handlers before any device setting changes, so an interrupted setup returns through
   // main()'s restoration instead of ending the process.
   ::signal(SIGINT, onSignal);
   ::signal(SIGTERM, onSignal);
-  ::signal(SIGHUP, onSignal);   // Task 15a fixes 8: a closed terminal too ends the run through its teardown
+  ::signal(SIGHUP, onSignal);   // A closed terminal too ends the run through its teardown
   ::signal(SIGPIPE, SIG_IGN);
   if (o.mode == Options::Hardware && (o.engineBuffer || o.liveBuffer || o.deviceRate > 0)) {
     if (int e = applyDeviceSettings(o); e >= 0) return e;
@@ -1384,7 +1384,7 @@ int main(int argc, char** argv) {
   if (int e = parseArgs(argc, argv, o); e >= 0) return e;
   @autoreleasepool {
     int code = run(o);
-    // M7 Task 15a fixes (Codex gate 13): the devices as found, whatever happened; a failed restoration is reported and
+    // The devices as found, whatever happened; a failed restoration is reported and
     // fails the run.
     if (!gRestore.empty()) {
       const std::vector<std::string> failed = gRestore.restoreAll();

@@ -1,4 +1,4 @@
-// The input trim run (design §7) against a fake loopback: the reference level the sink commanded `delay` seconds
+// The input trim run against a fake loopback: the reference level the sink commanded `delay` seconds
 // earlier reaches the input as (V - offset) / gain plus noise, in 512-frame cycles of raw statistics. The fake clock
 // only moves when the trimmer sleeps.
 #include "doctest/doctest.h"
@@ -289,7 +289,7 @@ TEST_CASE("input trimmer: a source lost while its records still arrive never yie
   CHECK(burst->sink.levels.size() == 1);
 }
 
-TEST_CASE("input trimmer (M7 Task 17a): a 5 V input's run sends half the levels and fits within its own bounds") {
+TEST_CASE("input trimmer: a 5 V input's run sends half the levels and fits within its own bounds") {
   FakeClock clock;
   FakeSink sink{clock};
   FakeLoopback loop{clock, sink};

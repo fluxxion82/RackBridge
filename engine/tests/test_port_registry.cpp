@@ -7,7 +7,7 @@ static const PortId kOut7{V01Port::Es8Out, 7};
 static const PortId kGate1{V01Port::Es5Gate, 1};
 
 TEST_CASE("a free port can be claimed once") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   CHECK(reg.claim(kGate1, Claim{1, "Clock", "clock", "clock"}) == ClaimResult::Ok);
   CHECK(reg.claim(kGate1, Claim{2, "Drums", "triggers", "gate 1"}) == ClaimResult::Taken);
   REQUIRE(reg.owner(kGate1).has_value());
@@ -16,7 +16,7 @@ TEST_CASE("a free port can be claimed once") {
 }
 
 TEST_CASE("re-claiming your own port is fine and release frees it") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   CHECK(reg.claim(kOut1, Claim{1, "A", "cv", "cv 1"}) == ClaimResult::Ok);
   CHECK(reg.claim(kOut1, Claim{1, "A", "cv", "cv 1"}) == ClaimResult::Ok);
   reg.release(kOut1, 1);
@@ -25,7 +25,7 @@ TEST_CASE("re-claiming your own port is fine and release frees it") {
 }
 
 TEST_CASE("releaseAll drops every port of an instance") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   reg.claim(kOut1, Claim{1, "A", "cv", "cv 1"});
   reg.claim(kGate1, Claim{1, "A", "cv", "gate"});
   reg.releaseAll(1);
@@ -34,7 +34,7 @@ TEST_CASE("releaseAll drops every port of an instance") {
 }
 
 TEST_CASE("reserved ports cannot be claimed and say why") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   reg.reserve(kOut7, "ES-5 data");
   CHECK(reg.claim(kOut7, Claim{1, "A", "cv", "cv 1"}) == ClaimResult::Reserved);
   CHECK(reg.reservedReason(kOut7) == "ES-5 data");
@@ -43,7 +43,7 @@ TEST_CASE("reserved ports cannot be claimed and say why") {
 }
 
 TEST_CASE("snapshot lists all sixteen ports in order with owners") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   reg.claim(kGate1, Claim{1, "Clock", "clock", "clock"});
   const auto s = reg.snapshot();
   REQUIRE(s.size() == 16);
@@ -54,13 +54,13 @@ TEST_CASE("snapshot lists all sixteen ports in order with owners") {
 }
 
 TEST_CASE("instance id 0 cannot claim") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   CHECK(reg.claim(kOut1, Claim{0, "x", "cv", "cv 1"}) == ClaimResult::Invalid);
   CHECK_FALSE(reg.owner(kOut1).has_value());
 }
 
 TEST_CASE("reserve evicts and returns the claim") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   reg.claim(kOut7, Claim{3, "Lead", "voice", "pitch 1"});
   const auto evicted = reg.reserve(kOut7, "ES-5 data");
   REQUIRE(evicted.has_value());
@@ -73,19 +73,19 @@ TEST_CASE("reserve evicts and returns the claim") {
 }
 
 TEST_CASE("reserve on an unclaimed or invalid port returns nothing") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   CHECK_FALSE(reg.reserve(kOut7, "ES-5 data").has_value());
   CHECK_FALSE(reg.reserve(PortId{V01Port::Es8Out, 9}, "x").has_value());
 }
 
 TEST_CASE("invalid ports are rejected") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   CHECK(reg.claim(PortId{V01Port::Es8Out, 9}, Claim{1, "A", "cv", "x"}) == ClaimResult::Invalid);
   CHECK(reg.claim(PortId{V01Port::Es5Gate, 0}, Claim{1, "A", "cv", "x"}) == ClaimResult::Invalid);
 }
 
 TEST_CASE("releaseAll and release only touch the named instance") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   reg.claim(kOut1, Claim{1, "A", "cv", "cv 1"});
   reg.claim(kOut7, Claim{2, "B", "cv", "cv 7"});
   reg.releaseAll(1);
@@ -99,20 +99,20 @@ TEST_CASE("releaseAll and release only touch the named instance") {
 }
 
 TEST_CASE("a second claim by the same instance relabels") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   reg.claim(kOut1, Claim{1, "A", "cv", "cv 1"});
   reg.claim(kOut1, Claim{1, "Renamed", "cv", "cv 1"});
   CHECK(reg.owner(kOut1)->label == "Renamed");
 }
 
 TEST_CASE("snapshot shows the reservation reason") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   reg.reserve(kOut7, "ES-5 data");
   CHECK(reg.snapshot()[6].reserved == "ES-5 data");
 }
 
 TEST_CASE("revision counts every claim and release that changes the registry") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   CHECK(reg.revision() == 0);
   CHECK(reg.claim(kOut1, Claim{1, "A", "cv", "cv 1"}) == ClaimResult::Ok);
   CHECK(reg.revision() == 1);
@@ -133,7 +133,7 @@ TEST_CASE("revision counts every claim and release that changes the registry") {
 }
 
 TEST_CASE("revision counts releaseAll only when it drops something") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   reg.claim(kOut1, Claim{1, "A", "cv", "cv 1"});
   reg.claim(kGate1, Claim{1, "A", "cv", "gate"});
   CHECK(reg.revision() == 2);
@@ -146,7 +146,7 @@ TEST_CASE("revision counts releaseAll only when it drops something") {
 }
 
 TEST_CASE("revision counts reserve and unreserve that change the registry") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   reg.reserve(kOut7, "ES-5 data");
   CHECK(reg.revision() == 1);
   reg.reserve(kOut7, "ES-5 data");  // same reservation again
@@ -164,7 +164,7 @@ TEST_CASE("revision counts reserve and unreserve that change the registry") {
 }
 
 TEST_CASE("a holder moving to another port bumps the revision a waiting instance sees") {
-  PortRegistry reg(16);   // M7: v0.1's sixteen ports (the migrated studio's table)
+  PortRegistry reg(16);   // v0.1's sixteen ports (the migrated studio's table)
   CHECK(reg.claim(kGate1, Claim{1, "A", "clock", "clock"}) == ClaimResult::Ok);
   CHECK(reg.claim(kGate1, Claim{2, "B", "clock", "clock"}) == ClaimResult::Taken);
   const uint64_t seenByB = reg.revision();

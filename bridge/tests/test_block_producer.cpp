@@ -360,7 +360,7 @@ TEST_CASE("block producer: the Transport runs only while playing and active, eve
   t = find(out = p.process(in), CommandType::Transport);
   REQUIRE(t);
   CHECK(t->running == 0);
-  CHECK(t->flags == kTransportHold);   // M5: Live did not stop: the generators keep their hold
+  CHECK(t->flags == kTransportHold);   // Live did not stop: the generators keep their hold
 
   in.playing = false;   // deactivated and Live stopped: the host's stop
   t = find(out = p.process(in), CommandType::Transport);
@@ -481,7 +481,7 @@ TEST_CASE("block producer end to end: a loop-split pair anchors at the cycle's o
 }
 
 TEST_CASE("block producer end to end: buffer growth 256 -> 512 while the epoch still says 256: a split lands at 0 and 300") {
-  // The review's case: the device runs 512-frame cycles, the host maximum is 512, and the epoch still reports 256
+  // The case: the device runs 512-frame cycles, the host maximum is 512, and the epoch still reports 256
   // (the main thread republishes it after the buffer-size listener). Sizes would stamp the split 0, 0, and a start
   // and stop in one cycle would cancel out; the cycle identity stamps 0, 300.
   for (const int trim : {0, 37}) {
@@ -509,7 +509,7 @@ TEST_CASE("block producer end to end: buffer growth 256 -> 512 while the epoch s
 }
 
 TEST_CASE("block producer end to end: growth 256 -> 512 with a host maximum of 256: two blocks land at 0 and 256") {
-  // The review's composed case: 256-frame cycles with the epoch republished to 256 and a host maximum of 256; the
+  // The composed case: 256-frame cycles with the epoch republished to 256 and a host maximum of 256; the
   // device grows to 512 and Live renders that cycle as two 256-frame blocks reading the same identity, a start in
   // the first and a stop in the second. Bounded by max(host maximum, the epoch's 256) the guard stamped both 0 and
   // the start and stop cancelled at one sample; bounded by the device maximum they land at 0 and 256.
@@ -601,7 +601,7 @@ TEST_CASE("block producer end to end: before-host order, the stamp of the curren
   CHECK(r.io->counters().unanchored == 0);
 }
 
-TEST_CASE("block producer end to end (M5): a deactivation's stops keep the generators' hold; Live's own stop ends it") {
+TEST_CASE("block producer end to end: a deactivation's stops keep the generators' hold; Live's own stop ends it") {
   for (const bool liveStops : {false, true}) {
     CAPTURE(liveStops);
     Rig r;
@@ -658,7 +658,7 @@ TEST_CASE("block producer end to end (M5): a deactivation's stops keep the gener
   }
 }
 
-TEST_CASE("M7: a foreign engine's blocks carry cycle offset 0 whatever the cycle identity says") {
+TEST_CASE("a foreign engine's blocks carry cycle offset 0 whatever the cycle identity says") {
   BlockProducer p;
   BlockInput in;
   in.instanceId = 17;

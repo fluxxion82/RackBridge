@@ -1,4 +1,4 @@
-// M5 generators through the Renderer: golden timelines with synthetic transport, inputs and gates (design §6, §7, §10).
+// Generators through the Renderer: golden timelines with synthetic transport, inputs and gates.
 #include "doctest/doctest.h"
 #include "rackbridge/v01_shape.h"
 #include "rackbridge/renderer.h"
@@ -234,7 +234,7 @@ TEST_CASE("generators: an Input envelope follows its trimmed input with the hyst
   t.onCycle = [&](int64_t s) { t.held = s >= 5120 ? 0b100 : 0; };   // a trim run takes in 3 from 5120
   t.cycles(28);
   CHECK(t.at(1, 1023) == 0.f);
-  CHECK(t.at(1, 1024 + 23 + 47) == doctest::Approx(1.0));   // 10 V at the attack's end (M6: counted after 24 frames)
+  CHECK(t.at(1, 1024 + 23 + 47) == doctest::Approx(1.0));   // 10 V at the attack's end (counted after 24 frames)
   CHECK(t.at(1, 2047) == doctest::Approx(0.5));         // the sustain level
   CHECK(t.at(1, 3071) == doctest::Approx(0.5));         // 1.85 V: still above 2.0 - 0.2
   CHECK(t.at(1, 3072 + 23 + 47) == 0.f);                // 1.7 V for 24 frames: released over 1 ms
@@ -242,7 +242,7 @@ TEST_CASE("generators: an Input envelope follows its trimmed input with the hyst
   CHECK(t.at(1, 5120 + 47) == 0.f);                     // held by the trim run: low, released
 }
 
-TEST_CASE("generators: a Loop envelope onto a CV slot sweeps it 0-100 % at amount 1 (design §3)") {
+TEST_CASE("generators: a Loop envelope onto a CV slot sweeps it 0-100 % at amount 1") {
   Timeline t;
   RouteBank b;
   b.cv[0].out = 1;   // ES-8 out 2
@@ -576,7 +576,7 @@ TEST_CASE("generators: modValues reads the last rendered frame; a Gate envelope 
   CHECK_FALSE(t.r->modValues(kId).live);
 }
 
-TEST_CASE("generators: modValues carries each LFO's output phase and each envelope's stage and position (M6)") {
+TEST_CASE("generators: modValues carries each LFO's output phase and each envelope's stage and position") {
   Timeline t;
   RouteBank b = mixer(RouteSource::Lfo1);
   b.mod.lfo[0].shape = LfoShape::SawUp;
@@ -590,7 +590,7 @@ TEST_CASE("generators: modValues carries each LFO's output phase and each envelo
   const Renderer::ModValues v = t.r->modValues(kId);
   CHECK(v.lfoPhase[0] == doctest::Approx(1023.0 / 512 + 0.25 - 2.0));
   CHECK(v.lfoPhase[1] == doctest::Approx(1023.0 / 48000));   // LFO 2: 1 Hz from phase 0
-  CHECK(v.lfoRate[0] == doctest::Approx(93.75));               // cycles per second (Codex plan round 1 #6)
+  CHECK(v.lfoRate[0] == doctest::Approx(93.75));               // cycles per second
   CHECK(v.lfoRate[1] == doctest::Approx(1.0));
   // Env 1 as a pure run of the same settings: the stage and the linear position at frame 1023.
   EnvState e;
@@ -602,7 +602,7 @@ TEST_CASE("generators: modValues carries each LFO's output phase and each envelo
   CHECK(v.env[0] == doctest::Approx(10.0 * e.u));
 }
 
-TEST_CASE("renderer: outputVolts gives each ES-8 output's last frame in volts, its trim undone (M6: output readouts)") {
+TEST_CASE("renderer: outputVolts gives each ES-8 output's last frame in volts, its trim undone (output readouts)") {
   Timeline t;
   HardwareMap m;
   for (int i = 0; i < 7; ++i) m.es8OutChannel[size_t(i)] = i;
@@ -632,7 +632,7 @@ TEST_CASE("renderer: outputVolts gives each ES-8 output's last frame in volts, i
   CHECK(v[2] == 0.f);
   CHECK(std::isnan(v[6]));                            // the ES-5 word: no volts
   CHECK(std::isnan(v[7]));                            // not mapped
-  // Codex gate 2 #3: a silenced render writes zeros, and the volts say so (the trim undone, as for any sample); the ES-5
+  // A silenced render writes zeros, and the volts say so (the trim undone, as for any sample); the ES-5
   // word's output and an unmapped one still read none. A reset forgets them: nothing rendered since.
   t.r->setSilenced(true);
   t.cycles(1);
@@ -646,7 +646,7 @@ TEST_CASE("renderer: outputVolts gives each ES-8 output's last frame in volts, i
   for (float x : t.r->outputVolts()) CHECK(std::isnan(x));
 }
 
-TEST_CASE("renderer: a level port's own volts at full scale (Decision 56): gained after the trim, clamped and clipped there") {
+TEST_CASE("renderer: a level port's own volts at full scale: gained after the trim, clamped and clipped there") {
   // Out 3 is a 5 V generic output (gain 2), out 4 an 8.5 V one with a trim; outs 1 and 2 are 10 V (gain exactly 1).
   HardwareMap m;
   for (int i = 0; i < 8; ++i) m.es8OutChannel[size_t(i)] = i;
@@ -693,7 +693,7 @@ TEST_CASE("renderer: a level port's own volts at full scale (Decision 56): gaine
   CHECK(v[0] == doctest::Approx(3.0).epsilon(1e-5));
 }
 
-TEST_CASE("generators: the Trigger command holds a Gate envelope's every voice copy high; a Silence or a recall drops it (M6)") {
+TEST_CASE("generators: the Trigger command holds a Gate envelope's every voice copy high; a Silence or a recall drops it") {
   Timeline t;
   RouteBank b = voices();
   b.routes[0] = route(1, RouteDest::VoiceAux, 0, RouteSource::Env1);   // all voices onto their Aux (outs 5 and 6)
@@ -777,7 +777,7 @@ TEST_CASE("generators: the io core's stop (kTransportHold) keeps the last tempo;
   CHECK(double(t.at(1, 10000) - t.at(1, 8300)) == doctest::Approx(1700.0 / 32000).epsilon(1e-4));  // the host's stop: 90
 }
 
-TEST_CASE("generators: resetOnTransport ticked while Live is stopped resets at the very first start (M6 Phase 0, L6)") {
+TEST_CASE("generators: resetOnTransport ticked while Live is stopped resets at the very first start") {
   // L6 step 1 recorded one Play out of five without a reset. The snapshots log of that run shows the engine's LFO phase
   // restarting at every Play with Start ticked (the one in doubt fell 24 ms after a natural wrap), and the scope's start
   // marker (CH1's first rising beat edge) came about a second after Live's start on that Play. This pins the engine side:
@@ -868,7 +868,7 @@ TEST_CASE("generators: a running Transport still pending at a suspension keeps t
   }
 }
 
-// ---- Phase B fixes (batch B) ----
+// ---- ----
 namespace {
 // A free saw LFO 1 (a 512-frame cycle, the output is the phase - 0.5) that restarts on a transport start, onto out 1.
 RouteBank resettingSaw() {
@@ -904,7 +904,7 @@ double saw(int64_t frames) { return double(frames % 512) / 512.0 - 0.5; }   // r
 }  // namespace
 
 TEST_CASE("generators: a liveness expiry keeps Live's running state: expiry, holds, then the lift is not a start") {
-  // docs/plans/2026-11-03-m4-fixes.md, "Notes for M5" 1-2: the process watchdog suspends a slot Live stopped calling only
+  // The process watchdog suspends a slot Live stopped calling only
   // after the liveness window has expired, so the expiry must not clear Live's running state.
   for (const bool hostStop : {false, true}) {
     CAPTURE(hostStop);

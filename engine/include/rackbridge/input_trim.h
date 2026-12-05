@@ -1,5 +1,5 @@
 #pragma once
-// M4 input trim by loopback (design §7), the pure part: the steps a run sends, the window statistics it averages,
+// Input trim by loopback, the pure part: the steps a run sends, the window statistics it averages,
 // the least-squares fit V = gain x sample + offset and the checks that accept or refuse it. Runs on the trim run's
 // worker (the bridge's InputTrimmer) and in tests; allocates nothing, but it is worker code, not io code.
 #include <array>
@@ -42,7 +42,7 @@ struct InputTrimFit {
   double offset{0.0};
 };
 
-// M7 Task 17a (Decision 56): the run's levels (kTrimFitVolts, kTrimCheckVolts) scaled to the narrower of the input and
+// The run's levels (kTrimFitVolts, kTrimCheckVolts) scaled to the narrower of the input and
 // the reference: min(1, min(inputVolts, referenceVolts) / 10), 1 for two Expert Sleepers ports (today's levels). The
 // scaled levels are what the reference is sent and what TrimPoint::volts and the checks carry.
 inline double trimLevelScale(double inputVolts, double referenceVolts) {
@@ -60,7 +60,7 @@ double trimResidual(const InputTrimFit& fit, const TrimPoint& check);
 // The trimmed value of a raw sample.
 inline double trimmedVolts(const InputTrimFit& fit, double sample) { return fit.gain * sample + fit.offset; }
 
-// Decision 56: what an input port is read with: its stored trim when that fits the port (inputTrimFits: gain within
+// What an input port is read with: its stored trim when that fits the port (inputTrimFits: gain within
 // voltsFs / 2 .. x 2), else untrimmed at the port's own volts at full scale (kUntrimmedGain on an Expert Sleepers input).
 struct AppliedInputTrim {
   double gain{kUntrimmedGain};

@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M5: the Modulators section's model (UI/Core/ModulatorModels.swift) and EditorCore's setModulator against the
+/// The Modulators section's model (UI/Core/ModulatorModels.swift) and EditorCore's setModulator against the
 /// plug-in's rules (route_commands.h setModulator, modulators.h).
 final class ModulatorModelsTests: XCTestCase {
   private let now = Date(timeIntervalSinceReferenceDate: 7_000)
@@ -11,7 +11,7 @@ final class ModulatorModelsTests: XCTestCase {
     s.instanceId = 3
     s.instance.role = role
     s.bridge.state = .running
-    s.useMigratedStudio()   // Task 17b: route sources and envelope inputs by the device's input ports
+    s.useMigratedStudio()   // Route sources and envelope inputs by the device's input ports
     return s
   }
 
@@ -41,7 +41,7 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertFalse(l1.widthShown, "a triangle has no width")
     XCTAssertTrue(l2.free)
     XCTAssertTrue(l2.resetOnNoteEnabled)
-    // M6: the values ride with the rows for the panels (M5's bars are gone, review B2).
+    // The values ride with the rows for the panels (the bars are gone).
     XCTAssertEqual(l2.volts, 7.25)
     let e1 = m.envs[0], e2 = m.envs[1]
     XCTAssertEqual(e1.volts, 6)
@@ -54,7 +54,7 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertNil(e1.note)
   }
 
-  /// M6 (design §7, §9, review A2, C2): the collapsed line's summary, where each generator goes, the role's title, the
+  /// The collapsed line's summary, where each generator goes, the role's title, the
   /// section's rule, the Trigger button and the role's default ticks.
   func testTheCollapsedLinesAndTheSectionsRule() throws {
     let m = ModulatorsSection(try Fixture.snapshot(Fixture.modulators))
@@ -73,7 +73,7 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertEqual(m.envs[0].sustainHelp, "60 % of the peak (6.0 V).")
     XCTAssertEqual(ModulatorChoices.polarities.map(\.title), ["Bipolar ±5 V", "Unipolar 0–10 V"])
     XCTAssertEqual(ModulatorChoices.polarities.map { ModulatorChoices.polarityLabels[$0.id] }, ["±5 V", "0–10 V"],
-                   "fix E: the menu's label is the range alone, for every polarity")
+                   "the menu's label is the range alone, for every polarity")
     var s = snapshot("cv")
     s.instance.cv.mod.env[0].trigger = "grid"
     s.instance.cv.mod.env[0].division = "1/16"
@@ -120,7 +120,7 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertTrue(ModulatorsSection.footerText.contains("4/4"), "the help says bars count four beats")
   }
 
-  /// Codex gate D 4: a field's typed draft commits when its view goes (onDisappear), possibly after a state load has
+  /// A field's typed draft commits when its view goes (onDisappear), possibly after a state load has
   /// changed the role or the instance under it. The row's origin (the role and instance it was drawn for) rides with
   /// the edit, and a commit whose origin is no longer the snapshot's is discarded instead of editing the new role's
   /// generator of the same index.
@@ -194,7 +194,7 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertTrue(c.addRoute(RouteFields(source: "env1", dest: "aux", index: 3), now: now).isEmpty, "voice 3 is not active")
     XCTAssertTrue(c.editRoute(id: 4, RouteFields(source: "lfo1"), now: now).isEmpty, "LFO 1 already")
     XCTAssertEqual(sent(c.editRoute(id: 4, RouteFields(source: "es8.in1"), now: now)), .editRoute(id: 4, RouteFields(source: "es8.in1")))
-    // Vibrato (design §3): amounts of 0.01-0.05 go out as typed and compare at the float the plug-in keeps.
+    // Vibrato: amounts of 0.01-0.05 go out as typed and compare at the float the plug-in keeps.
     XCTAssertEqual(sent(c.editRoute(id: 4, RouteFields(amount: 0.015), now: now)), .editRoute(id: 4, RouteFields(amount: 0.015)))
     XCTAssertTrue(c.editRoute(id: 4, RouteFields(amount: 0.02), now: now).isEmpty)
     XCTAssertEqual(sent(c.setPort(Signal.aux(1), "es8.out5", now: now)), .setPort("aux1", "es8.out5"))
@@ -210,7 +210,7 @@ final class ModulatorModelsTests: XCTestCase {
                    .addRoute(RouteFields(source: "env1", dest: "cvLevel", index: 1)))
   }
 
-  /// T17b-5: an Input envelope's menu model: the instance device's inputs in table order, an unmapped or AC-coupled one
+  /// An Input envelope's menu model: the instance device's inputs in table order, an unmapped or AC-coupled one
   /// greyed (its reason in the title), the current input appended disabled with the studio's reason when the menu lacks
   /// it, `inputUnresolved` set only then.
   func testTheEnvelopesInputMenu() {
@@ -238,7 +238,7 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertNil(row.inputUnresolved)
   }
 
-  /// T17b-5: a route whose source the studio cannot resolve is marked (red in the row) with its reason as the note.
+  /// A route whose source the studio cannot resolve is marked (red in the row) with its reason as the note.
   func testARouteRowsUnresolvedSource() {
     var s = snapshot("cv")
     s.instance.cv.routes = [RouteSettings(id: 1, source: "es9.in3", dest: "cvLevel", index: 1, on: true, amount: 1)]
@@ -249,7 +249,7 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertTrue(row.unresolved)
     XCTAssertEqual(row.note, "es9.in3: not in this setup")
     XCTAssertFalse(RouteRow(RouteSettings(id: 2, source: "es8.in1", dest: "cvLevel", index: 1, on: true, amount: 1), s).unresolved)
-    // T17b-2: the row's menu names the studio's reason for a current source it lacks.
+    // The row's menu names the studio's reason for a current source it lacks.
     XCTAssertEqual(ModSection.rowSources([], current: "es9.in3", s).map(\.choice.title), ["es9.in3 — not in this setup"])
   }
 }

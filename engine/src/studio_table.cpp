@@ -56,7 +56,7 @@ StudioTable::StudioTable(const Studio& s) {
       inputs_.push_back(in);
     }
   }
-  // The alias (design §4.2): an ES-5's data channels replace its host's level outputs there; the right one only while
+  // The alias: an ES-5's data channels replace its host's level outputs there; the right one only while
   // a header 4-6 is in use.
   for (const StudioModule& m : s.modules) {
     if (m.type != ModuleType::Es5) continue;
@@ -109,7 +109,7 @@ std::vector<int> StudioTable::deviceInputs(std::string_view device) const {
 
 int StudioTable::deviceInputIndex(std::string_view name, std::string_view device) const {
   const TableInput* in = input(inputOrdinal(name));
-  return in && in->device == device && in->available ? in->index : -1;   // review round 1: an unmapped input does not resolve
+  return in && in->device == device && in->available ? in->index : -1;   // An unmapped input does not resolve
 }
 
 StudioPortResolver::StudioPortResolver(const Studio& studio, std::string device) : table_(studio), device_(std::move(device)) {
@@ -129,7 +129,7 @@ std::optional<PortId> StudioPortResolver::output(const std::string& name, std::s
     }
     reason = "on " + where + "; this instance plays on " + here;
   } else if (!t->available) reason = kNotMappedReason;
-  else if (o >= kMaxPorts) reason = "at most " + std::to_string(kMaxPorts) + " output ports";   // review fix (Opus Task 6 #3)
+  else if (o >= kMaxPorts) reason = "at most " + std::to_string(kMaxPorts) + " output ports";   // Fix
   if (!reason.empty()) {
     if (why) *why = reason;
     return std::nullopt;
@@ -151,7 +151,7 @@ std::string StudioPortResolver::inputReason(const std::string& name) const {
     return "on " + where + "; this instance plays on " + here;
   }
   if (t->available) return {};
-  return std::string(t->dc ? kNotMappedReason : kAcCoupledReason);   // Decision 56: a generic interface's AC input
+  return std::string(t->dc ? kNotMappedReason : kAcCoupledReason);   // A generic interface's AC input
 }
 
 bool StudioPortResolver::carriesLevels(PortId p) const {
@@ -168,7 +168,7 @@ std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::st
   for (size_t mi = 0; mi < s.modules.size(); ++mi) {
     const StudioModule& m = s.modules[mi];
     if (m.type != ModuleType::Es5 || moduleDevice(s, m) != device) continue;
-    if (out.es5Count >= kMaxModules) {   // review fix (Opus Task 6 #4): a refused studio may hold more
+    if (out.es5Count >= kMaxModules) {   // A refused studio may hold more
       out = DeviceOutputTable{};
       return "at most " + std::to_string(kMaxModules) + " modules";
     }
@@ -178,7 +178,7 @@ std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::st
     e.rightUsed = es5RightUsed(s, m);
     e.right = e.rightUsed ? int16_t(data[1] - 1) : int16_t(-1);
     e.header[0] = HeaderKind::Gates;   // the ES-5's own jacks
-    for (int h = 2; h <= 6; ++h)        // design §7.2: an ESX-8GT's gates, an ESX-8CV's multiplexer byte
+    for (int h = 2; h <= 6; ++h)        // An ESX-8GT's gates, an ESX-8CV's multiplexer byte
       if (const StudioModule* x = moduleOnHeader(s, m.id, h)) e.header[size_t(h - 1)] = x->type == ModuleType::Esx8Gt ? HeaderKind::Gates : HeaderKind::Cv;
     out.es5[size_t(out.es5Count++)] = e;
     es5Modules.push_back(int(mi));
@@ -212,7 +212,7 @@ std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::st
   }
   for (int ord : table.deviceInputs(device)) {
     if (out.inputs >= kMaxDeviceInputs) {
-      out = DeviceOutputTable{};   // review fix (Opus Tasks 4-5 #6): "out then holds no port"
+      out = DeviceOutputTable{};   // "out then holds no port"
       return "at most " + std::to_string(kMaxDeviceInputs) + " inputs on one device";
     }
     const TableInput& in = table.inputs()[size_t(ord)];

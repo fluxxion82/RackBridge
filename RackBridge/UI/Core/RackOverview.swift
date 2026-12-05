@@ -69,7 +69,7 @@ struct RackOverview: Equatable {
 
   /// "ES-8 · playing", "UltraLite-mk5 · not connected".
   let interfaces: [String]
-  /// Phase E (design §2.2): while the rack does not play (`RackProblem`, the header's notice's own predicate), the line
+  /// While the rack does not play (`RackProblem`, the header's notice's own predicate), the line
   /// and the button at the top of the overview that lead to the fix, to the same place as the notice's.
   struct Recovery: Equatable {
     /// The refused setup's reason in Edit setup's words; otherwise the notice's text.
@@ -144,7 +144,7 @@ struct RackOverview: Equatable {
   }
 
   /// The overview's recovery for `p`: the notice's place and text; for a refused setup its reason and Start from a
-  /// working setup (design §2.2), for a lost interface Restart audio (as the notice).
+  /// working setup, for a lost interface Restart audio (as the notice).
   static func recovery(_ p: RackProblem) -> Recovery {
     let n = p.notice(rack: true)
     let action = p.place.map(Notice.Action.show) ?? .restartAudio

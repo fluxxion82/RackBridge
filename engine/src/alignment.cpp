@@ -66,7 +66,7 @@ int64_t commandLeadNanos(int64_t commonDelay, int64_t jackLive, int64_t jackDev,
 int liveBlocksHeld(const DeviceLatency& dev, const DeviceLatency& live, int64_t commonDelay) {
   if (!usable(dev.rate) || !usable(live.rate) || live.bufferFrames == 0) return INT_MAX;
   const double block = double(live.bufferFrames) * scalarOf(live.rateScalar) / live.rate;
-  // Phase D fixes (T13-1): Live's own output lead, from rendering a block to its last sample's output time.
+  // Live's own output lead, from rendering a block to its last sample's output time.
   const double liveLead = (2.0 * double(live.bufferFrames) * scalarOf(live.rateScalar) + double(live.safetyOffset)) / live.rate;
   const double held = double(dev.bufferFrames) * scalarOf(dev.rateScalar) / dev.rate + double(commonDelay) / 1e9 + liveLead;
   const double n = std::ceil(held / block - 1e-9);   // an exact multiple is not one more block

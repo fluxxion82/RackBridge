@@ -1,6 +1,6 @@
 #pragma once
-// M7 Task 12e (tests only): the re-sound after a timeline hold is switched off in production (kResoundAtLift,
-// voice_producer.h, pending Task 12f); Task 12b's tests turn it on for the producer they drive, so its code keeps running.
+// Tests only: the re-sound after a timeline hold is switched off in production (kResoundAtLift,
+// voice_producer.h); the tests turn it on for the producer they drive, so its code keeps running.
 #include "rackbridge/bridge/block_assembler.h"
 #include "rackbridge/bridge/voice_producer.h"
 

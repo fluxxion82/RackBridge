@@ -27,29 +27,29 @@ enum ECtrlTags
   kCtrlTagMeter,
   kCtrlTagStatus,
   kCtrlTagWarning,
-  kCtrlTagInputTabs,    // M7: the "Input" parameter's tabs, hidden while the port is another module's
-  kCtrlTagFromPicker,   // M7: "Input: from the picker" in the tabs' place
-  kCtrlTagPicker,       // M7: the port picker
-  kCtrlTagDirect,       // M7 Task 19a: a direct port's line (why it plays 0 V, else the drift counts)
+  kCtrlTagInputTabs,    // The "Input" parameter's tabs, hidden while the port is another module's
+  kCtrlTagFromPicker,   // "Input: from the picker" in the tabs' place
+  kCtrlTagPicker,       // The port picker
+  kCtrlTagDirect,       // A direct port's line (why it plays 0 V, else the drift counts)
   kCtrlTagSource        // the status line's second row: where the samples come from ("direct from ES-8, ~16 ms")
 };
 
 using namespace iplug;
 using namespace igraphics;
 
-// RackBridge Input (M4 design §6, M7 design §9.2, §9.3): an audio effect that applies a stored input trim to the audio
+// RackBridge Input: an audio effect that applies a stored input trim to the audio
 // Live hands it and outputs the calibrated volts / 10 (+1 V = 0.1). It reads the studio and the trims from the shared
 // config.json and never talks to the bridge. A port on Live's device never opens one (Live's audio track does the
-// input); a port on another device is captured directly from it (design §9.3, Decision 55: the image's CaptureHub, one
+// input); a port on another device is captured directly from it (the image's CaptureHub, one
 // input-only IOProc per device, a ring each instance reads with its own drift controller): CV and gates whose high and
 // low phases last at least 2 samples, ~N ms behind, 0 V in a bounce. The plug-in shows no microphone dialog of its own
-// (the hub reads Live's authorization; macOS may prompt for Live). M7: the input is a port of the studio ("es9.in11"),
-// saved in the state chunk (Decision 41); the "Input" parameter keeps meaning es8.in1..4.
-// Threads (Decision 52): main (constructor, OnIdle, the editor), any host thread (SerializeState, UnserializeState: AU's
+// (the hub reads Live's authorization; macOS may prompt for Live). The input is a port of the studio ("es9.in11"),
+// saved in the state chunk; the "Input" parameter keeps meaning es8.in1..4.
+// Threads: main (constructor, OnIdle, the editor), any host thread (SerializeState, UnserializeState: AU's
 // SetState runs on the host's state thread), render (ProcessBlock, and OnParamChange in VST3 and AU). Every writer of the
 // selection takes mStateMutex and publishes the processing snapshots through mCell; render reads the cell (no lock, no
 // string) and OnParamChange stores the requested es8 index only (mRequestedEs8), which render applies at once while the
-// port is an es8 input and the next writer folds into mInputPort. Direct capture (Task 19a): only main acquires a hub
+// port is an es8 input and the next writer folds into mInputPort. Direct capture: only main acquires a hub
 // reference, and only after a real-time block played the direct port (mDemand, 19a-R1: nothing at construction, a
 // state load, a scan or auval; released after kDirectUnused without one); a writer off main publishes a direct port
 // without a ring (0 V, main acquires at its next tick);
@@ -71,7 +71,7 @@ private:
   // Main. Reads config.json when its modification time changed (or `force`) and the output devices CoreAudio lists
   // (skipped with RACKBRIDGE_NO_DEVICE) at every poll, then installs both and republishes under mStateMutex.
   void LoadConfig(bool force);
-  // Under mStateMutex: the effective port's and the four es8 snapshots, published to render. Task 19a: first the source
+  // Under mStateMutex: the effective port's and the four es8 snapshots, published to render. First the source
   // rule (mSource) and the hub reference's transition (reconcileDirect: main acquires before it publishes), then the
   // publication, then the old reference released once the render pins drained (else kept in mPendingRelease).
   void PublishLocked();
@@ -85,12 +85,12 @@ private:
   // notification), as RackBridge's MarkStateDirty.
   void MarkStateDirty();
 
-  // ---- every non-render writer, under mStateMutex (Decision 52) ----
+  // ---- every non-render writer, under mStateMutex ----
   // `mutable`: SerializeState is const in iPlug2 and takes it too.
   mutable std::mutex mStateMutex;               // every non-render writer; guards mInputPort
-  std::optional<std::string> mInputPort;        // under mStateMutex; nullopt: the parameter decides (v0.1, new)
+  std::optional<std::string> mInputPort;        // under mStateMutex; nullopt: the parameter decides (new)
   // under mStateMutex: the last config.json read; before one reads (missing, broken or unreadable at the first load),
-  // the first-run setup (Phase G: no input port), never v0.1's studio
+  // the first-run setup (no input port), never v0.1's studio
   rackbridge::StudioConfig mConfig{rackbridge::firstRunConfig()};
   rackbridge::StudioTable mTable;               // under mStateMutex: effectTable(mConfig) (none when refused)
   std::vector<rackbridge::NamedDevice> mPresent;   // under mStateMutex: main's last device list (writers off main use it)

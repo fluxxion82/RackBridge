@@ -1,5 +1,5 @@
 #pragma once
-// M7 Task 18 (design §11.1, Decisions 39, 40): the Hardware page's commands, their pure parts: checkStudio's facts and
+// The Hardware page's commands, their pure parts: checkStudio's facts and
 // answer, setStudio's payload and its confirmation text, draftFromMigrated's snapshot value. Header-only, main thread
 // (allocates); RackBridge.mm calls them, tests/studio_commands_test.cpp tests them (run_route_commands.sh). The rules
 // themselves are the engine's (studioFromJson, studioError, studioApplied): nothing here validates a studio on its own.
@@ -28,7 +28,7 @@ struct Detected {
 
 // The facts studioError checks a draft against: every studio device the detected devices resolve, by the bridge's rule
 // (bridge.mm resolveStudioDevice: by UID; a record without one by the name rule, exactly one match). An absent device
-// gives none (its channels are checked against 1-256 only, Decision 1), so a draft naming a device that is not connected
+// gives none (its channels are checked against 1-256 only), so a draft naming a device that is not connected
 // passes and its row reads "offline".
 inline std::vector<DeviceFacts> presentFacts(const Studio& s, const std::vector<Detected>& detected) {
   std::vector<DeviceFacts> out;
@@ -138,7 +138,7 @@ struct Held {
 
 // The ports `held` that `after` no longer has, or no longer lets them hold: "" when none; else the confirmation setStudio
 // needs, "removes es3: Bass (pitch 1), Lead (cv 2) lose their ports" (a dropped module by its id; a port gone from a module
-// that stays, a generic interface with fewer jacks, by its name; Phase G review round 1: a port `after` reserves, an
+// that stays, a generic interface with fewer jacks, by its name; a port `after` reserves, an
 // ES-5's data on its host's output or an output on channel 0, by its name and why: "removes es8.out7 (ES-5 data): …").
 inline std::string lossText(const Studio& after, const std::vector<Held>& held) {
   const StudioTable table(after);
@@ -165,7 +165,7 @@ inline std::string lossText(const Studio& after, const std::vector<Held>& held) 
   return text + (holders.size() == 1 ? " loses its port" : " lose their ports");
 }
 
-// draftFromMigrated's value for the snapshot's studio.recovery (v8, F4; Codex item 87): the draft's studio and the output
+// draftFromMigrated's value for the snapshot's studio.recovery: the draft's studio and the output
 // trims withMigratedStudio made from the backup's v2 arrays (not the refused config's), which the page's Apply sends back.
 inline std::string recoveryJson(const StudioConfig& draft) {
   nlohmann::json o;
@@ -176,22 +176,22 @@ inline std::string recoveryJson(const StudioConfig& draft) {
   return o.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
-// Gate F fixes (H6, Note 6): the input trims the refused studio's recovery saves on Apply: the current config's own (the
+// The input trims the refused studio's recovery saves on Apply: the current config's own (the
 // refused file's, as setConfig keeps them) with the recovery draft's (`recovered`: ConfigStore::migratedDraft's, the
 // backup's trims as the migration keeps them, by input port and device UID) put over them, each only while `applied` has
-// its input port (T18-2's rule for the recovered output trims: nothing the edited draft cannot hold). The defaults-only
+// its input port (the rule for the recovered output trims: nothing the edited draft cannot hold). The defaults-only
 // recovery has no file, so its draft adds nothing to the current trims.
 inline std::vector<InputTrim> recoveredInputTrims(const StudioConfig& current, const std::vector<InputTrim>& recovered,
                                                   const Studio& applied) {
   std::vector<InputTrim> out = current.inputTrims;
   const StudioTable table(applied);
-  for (const InputTrim& t : recovered)   // review #1: by (device UID, input port), never judged against another studio
+  for (const InputTrim& t : recovered)   // #1: by (device UID, input port), never judged against another studio
     if (table.inputOrdinal(t.inputPort) >= 0) storeInputTrim(out, t);
   return out;
 }
 
-// The studio the snapshot shows as `studio.json` (Task 16: studioJson(config.studio)). Task 18: a studio the reader
-// refused for a reason other than studioError keeps its keys as written in studioAsRead (Codex A1): the page shows that,
+// The studio the snapshot shows as `studio.json` (studioJson(config.studio)). A studio the reader
+// refused for a reason other than studioError keeps its keys as written in studioAsRead: the page shows that,
 // as read (a text that is not a JSON object, a config.json that does not parse, shows an empty studio, never the
 // defaults the refused config holds in `studio`).
 inline std::string shownStudioJson(const StudioConfig& c) {

@@ -13,7 +13,7 @@ struct PortPicker: View {
 }
 
 /// The bare port menu of one signal id (`Signal`), for rows that hold several (the Voice page): None, then the
-/// instance device's outputs in sections by module (Task 17b: `PortTable.grouped`), each level port with its range
+/// instance device's outputs in sections by module (`PortTable.grouped`), each level port with its range
 /// ("ES-3 out 2 · ±10 V"), an ESX-8CV output in a gate picker marked "slow". Ports this instance may not claim are listed
 /// disabled with the reason (taken by another instance, reserved, held by this instance for another signal); gates are
 /// left out for a signal that carries a level (`Signal.continuous`: pitch, velocity, mod, CV, Aux need a level). A
@@ -46,7 +46,7 @@ struct PortMenu: View {
     .accessibilityValue(current)
   }
 
-  /// T17b-1, T18-8: the closed menu's label no wider than `fitting` ("ES-5 gate 8": a Voice row holds two menus, so an
+  /// The closed menu's label no wider than `fitting` ("ES-5 gate 8": a Voice row holds two menus, so an
   /// ES-8 and ES-5 pair keep their labels and two long ones still fit 420 pt): a longer label (a generic interface's 24
   /// code points, an ESX-8CV's) loses its module's middle and keeps its jack; the items and VoiceOver keep the full label.
   static func shortened(_ label: String, fitting: String = "ES-5 gate 8") -> String {

@@ -1,10 +1,10 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Hardware page 0.2.1 (step 5b): which fields are "custom" (not the ordinary value), from the draft and the effective
+/// Hardware page 0.2.1: which fields are "custom" (not the ordinary value), from the draft and the effective
 /// trims and buffers; Advanced opens by itself once when the page appears (and after Revert or a completed Apply) if
-/// its own field is (Phase G: Live's channel only; a module's channels and an ES-5's pair moved to its Edit form, a trim
-/// and a buffer to Audio and timing in phase D).
+/// its own field is (Live's channel only; a module's channels and an ES-5's pair moved to its Edit form, a trim
+/// and a buffer to Audio and timing).
 final class HardwareCustomTests: XCTestCase {
   /// Topology A (snapshot-studio-a: the ES-8 on USB, the ES-3, the ES-5, a MOTU with a generic interface), its config's
   /// trim and buffer cleared: nothing custom.
@@ -74,7 +74,7 @@ final class HardwareCustomTests: XCTestCase {
   }
 
   /// The USB defaults are ordinary, the ES-3 after the ES-8 on USB too: each module is compared with the draft's own
-  /// default computed without it. Phase G: an ES-8 over ADAT has no default to be custom against, behind any interface.
+  /// default computed without it. An ES-8 over ADAT has no default to be custom against, behind any interface.
   func testTheUsbDefaultsAndTheModuleLeftOut() {
     var clarett = HardwareDraft()
     clarett.devices = [DraftDevice(id: "dev1", uid: "cl", name: "Clarett 8Pre")]
@@ -91,14 +91,14 @@ final class HardwareCustomTests: XCTestCase {
     XCTAssertTrue(usb.customChannels().isEmpty, "an ES-8 on USB at 1–8 / 1–4 and the ES-3 at 9–16")
     usb.setFirstChannel("es8", inputs: true, first: 5)
     XCTAssertEqual(usb.customChannels(), ["es8"])
-    // The M6 file: an ES-8 on USB with the Clarett's channels.
+    // The v0.1 file: an ES-8 on USB with the Clarett's channels.
     var m6 = HardwareDraft()
     m6.devices = [DraftDevice(id: "dev1", uid: "", name: "ES-8")]
     m6.modules = [DraftModule(id: "es8", type: "es8", label: "ES-8", device: "dev1", link: "usb", outs: Array(11...18), ins: Array(13...16))]
     XCTAssertEqual(m6.customChannels(), ["es8"])
   }
 
-  /// Phase D: a custom trim or buffer is marked (on its interface's row) but no longer opens Advanced.
+  /// A custom trim or buffer is marked (on its interface's row) but no longer opens Advanced.
   func testATrimOrABufferNoLongerOpensAdvanced() throws {
     var s = try plain()
     s.config.deviceTrimMs = ["dev1": -0.45]
@@ -114,7 +114,7 @@ final class HardwareCustomTests: XCTestCase {
     XCTAssertTrue(q.custom(s).advanced)
     var r = page(s)
     r.edit { $0.setPair("es5", 2); $0.setFirstChannel("es8", inputs: true, first: 5) }
-    XCTAssertFalse(r.custom(s).advanced, "Phase G: a pair or channels are in the module's Edit form")
+    XCTAssertFalse(r.custom(s).advanced, "a pair or channels are in the module's Edit form")
     XCTAssertTrue(r.custom(s).module("es5"))
   }
 

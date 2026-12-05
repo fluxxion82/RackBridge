@@ -1,5 +1,5 @@
 #pragma once
-// M7 (design §4.2, §6.4): the studio's bounds, in a header the io-thread code can include (no allocation, no std::map).
+// The studio's bounds, in a header the io-thread code can include (no allocation, no std::map).
 namespace rackbridge {
 
 inline constexpr int kMaxDevices = 4;

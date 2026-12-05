@@ -1,14 +1,14 @@
 import Foundation
 
-// Schema 4 (M4): the routes in the instance state, the Mixer role, the ES-8 inputs, the routes' clip lights and the
+// Schema 4: the routes in the instance state, the Mixer role, the ES-8 inputs, the routes' clip lights and the
 // input trim run, as `rackbridge::plugin::snapshotJson()` writes them (RackBridge/snapshot_json.h). Lenient like the rest
-// of the snapshot (Snapshot.swift): a missing or wrong-typed key falls back to the plug-in's default. Schema 5 (M5): the
+// of the snapshot (Snapshot.swift): a missing or wrong-typed key falls back to the plug-in's default. Schema 5: the
 // generator sources and the Aux destination in the routes, the Mixer's generators, their live values in `mod`.
 
 /// A route as the instance state keeps it (`instance.voice.routes`, `instance.cv.routes`, `instance.mixer.routes`).
 struct RouteSettings: Codable, Equatable, Identifiable {
   var id: Int = 0
-  /// An input port by name ("es8.in1", M7: any input port, "es9.in3"); schema 5: "lfo1", "lfo2", "env1", "env2".
+  /// An input port by name ("es8.in1", any input port, "es9.in3"); schema 5: "lfo1", "lfo2", "env1", "env2".
   var source: String = "es8.in1"
   /// "pitch", "fine", "aux" (schema 5), "cvLevel" or "mixer".
   var dest: String = "pitch"
@@ -62,7 +62,7 @@ struct InputsStatus: Codable, Equatable {
   var on: Bool = false
   /// Why the latch is on and the device reads none (`BridgeStatus::inputError`).
   var error: String? = nil
-  /// Schema 7 (T15-1): while the inputs are read, the first one the device could not carry and why
+  /// Schema 7: while the inputs are read, the first one the device could not carry and why
   /// (`BridgeStatus::inputSkipped`, "ES-8 in 2: device input 100 does not exist").
   var skipped: String? = nil
   /// This instance's notice: "Inputs need microphone access" while its permission was refused (Retry asks again).
@@ -81,7 +81,7 @@ struct InputsStatus: Codable, Equatable {
   /// The port at device-local index `i` (0-based), or nil.
   func port(_ i: Int) -> InputPortStatus? { ports.indices.contains(i) ? ports[i] : nil }
 
-  /// Task 17b: the port named `name` (the device-local index is its position: T16-3), or nil.
+  /// The port named `name` (the device-local index is its position:), or nil.
   func port(named name: String) -> InputPortStatus? { ports.first { $0.name == name } }
 }
 
@@ -144,7 +144,7 @@ struct ModStatus: Codable, Equatable {
   /// Schema 5: LFO 1, LFO 2, Env 1, Env 2 in volts at the io thread's last cycle (a Gate envelope: its highest voice);
   /// nil when the bridge has none (no bank: the Clock role, no slot, the device stopped). Always 4 when set.
   var values: [Double]? = nil
-  /// Schema 6 (M6): from the same publication as `values`, nil with it. LFO 1, LFO 2: the output phase (0...1, the
+  /// Schema 6: from the same publication as `values`, nil with it. LFO 1, LFO 2: the output phase (0...1, the
   /// offset included); Env 1, Env 2: the linear position u (0...1; the volts are 10 × the curve at u). Always 4 when set.
   var phases: [Double]? = nil
   /// Schema 6: Env 1 and Env 2's stage ("idle", "attack", "decay", "sustain", "release"; another name reads "idle").

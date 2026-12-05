@@ -39,7 +39,7 @@ using namespace iplug;
 
 // One instance plays one role. Clock: Live's transport, tempo and position go to the bridge's clock generator, which
 // drives the chosen ES-5 gates / ES-8 outputs on the io thread. Voice: MIDI notes to pitch, gate, velocity and mod
-// CV. CV: eight host parameters to levels. Mixer (M4): ES-8 outputs that carry the sum of their routes. Voice, CV and
+// CV. CV: eight host parameters to levels. Mixer: ES-8 outputs that carry the sum of their routes. Voice, CV and
 // Mixer add routes from the ES-8 inputs (route_commands.h). Threads and the rules each method follows: RackBridge.mm.
 class RackBridge final : public Plugin
 {
@@ -51,7 +51,7 @@ public:
   void OnReset() override;                 // any thread (VST3: setupProcessing, setProcessing(false)): flags a config resend
   void OnActivate(bool active) override;   // main: host (de)activated us -> bridge suspension
 #if defined VST3_API
-  // M4 fixes (R19), diagnostics only: counts the host's calls for the log's host line, then runs iPlug2's (which calls
+  // Diagnostics only: counts the host's calls for the log's host line, then runs iPlug2's (which calls
   // OnReset on false). Whatever thread the host calls it on.
   Steinberg::tresult PLUGIN_API setProcessing(Steinberg::TBool state) override;
 #endif
@@ -78,7 +78,7 @@ private:
   // mRetired check): CloseWindow and OpenWindow's reopen. No second retired check, so a reopen always releases the
   // old controller and drops its delegate before it replaces mViewController (the destructor waits for that entry).
   void CloseEditor();
-  // Version 1 (M1): two parameter doubles (rate, pulse width). Version 2: all kNumParams.
+  // Version 1: two parameter doubles (rate, pulse width). Version 2: all kNumParams.
   static constexpr uint8_t kStateVersion = 2;
   // The parameter doubles a chunk of this version carries: 2 for version 1, kNumParams for 2, -1 for an unknown one.
   static int ParamsInChunk(uint8_t version);
@@ -106,7 +106,7 @@ private:
   std::string HandleCommand(const std::string& json);
   // Under mStateMutex: the mState field a setPort signal id names (clock, run, reset, pitch1-4, gate1-4, velocity,
   // mod, cv1-8), whatever the active role; nullptr for any other id.
-  rackbridge::PortRef* PortSlot(const std::string& signal);   // M7: the state's name for that signal
+  rackbridge::PortRef* PortSlot(const std::string& signal);   // The state's name for that signal
   void OnMain(std::function<void()> fn);         // runs fn on the main thread; dropped once the plug-in is gone
   // Main: the table's sidecar, read once and cached in mSidecars (cleared wherever mTables is); nullptr for an
   // imported table, a missing one or one whose sidecar does not parse.
@@ -115,7 +115,7 @@ private:
   // ---- shared between threads ----
   std::atomic<uint32_t> mInstanceId{0};   // 0 before attach, after a failed attach and once the destructor began
   std::atomic<int> mInFlight{0};          // ProcessBlocks inside the bridge path; the destructor waits for 0
-  // OnIdle and OnMessage against the AUv2's off-main disposal (M3): iPlug2's timer runs until ~IPlugAPIBase stops it,
+  // OnIdle and OnMessage against the AUv2's off-main disposal: iPlug2's timer runs until ~IPlugAPIBase stops it,
   // after our destructor, and an editor still open sends on main until its delegate is dropped. A tick or a message
   // counts itself in mIdleTicks, then returns at once when mRetired is set; the destructor sets it, then waits for the
   // count (mInFlight's pattern, bounded). One that starts after that wait touches only these two, which live as long as
@@ -127,7 +127,7 @@ private:
   // The label follows the host's track name (VST3 and AU) while true; persisted next to mState in the state payload.
   // An explicit non-empty setLabel clears it, an empty setLabel sets it again.
   bool mLabelFollowsTrack{true};
-  // Fix H3: the editor's size, kept with the set ("editorSize" in the state JSON). Both halves in one word
+  // The editor's size, kept with the set ("editorSize" in the state JSON). Both halves in one word
   // (route_commands.h packEditorSize), so a save never pairs a new width with an old height: written by
   // OnParentWindowResize (main) and a state load (any thread), read by SerializeState (any thread). iPlug2's own width
   // and height (GetEditorWidth, which the VST3 view's getSize reports before the host attaches it) follow it on main only
@@ -157,7 +157,7 @@ private:
   bool mDisposing{false};
   std::atomic<int> mLastBlockFrames{0};   // render writes (relaxed) the last nFrames; the snapshot reads it
   std::atomic<int> mLastCycleOffset{0};   // render writes (relaxed) the last block's cycle offset; the snapshot reads it
-  // M4 fixes (R19): ProcessBlock's real-time and offline block counts (nFrames > 0; relaxed), read by the process
+  // ProcessBlock's real-time and offline block counts (nFrames > 0; relaxed), read by the process
   // watchdog (OnIdle) and the log's host line, and the host's lifecycle calls, counted for that line (relaxed).
   std::atomic<uint64_t> mRealtimeBlocks{0};
   std::atomic<uint64_t> mOfflineBlocks{0};
@@ -176,7 +176,7 @@ private:
   // moved to another port without leaving. Our own ApplyPorts never changes it after this record.
   uint64_t mAppliedRegistryRevision{0};
   std::string mCommandError;               // why the last command was refused; "" after a valid one (snapshot: null)
-  // M7 Task 18 (the Hardware page; main thread): the last checkStudio's {serial, error} (snapshot studio.check), and the
+  // The Hardware page (main thread): the last checkStudio's {serial, error} (snapshot studio.check), and the
   // recovery draft draftFromMigrated made (snapshot studio.recovery, shown only while config.json's studio is refused).
   std::optional<std::pair<uint32_t, std::string>> mStudioCheck;
   std::optional<std::string> mRecovery;
@@ -193,7 +193,7 @@ private:
   SteadyClock::time_point mLastSnapshotPush{};
   SteadyClock::time_point mLastStatusPoll{};
   SteadyClock::time_point mLastLog{};
-  rackbridge::bridge::ProcessWatchdog mWatchdog;   // M4 fixes (R19): the host stopped calling process() (OnIdle)
+  rackbridge::bridge::ProcessWatchdog mWatchdog;   // The host stopped calling process() (OnIdle)
 #if defined AU_API
   // The AUv2 editor close (OnMessage, kMsgTagEditorDetached): OpenWindow numbers each open; a queued close carries
   // the number of the open it is for and does nothing once another open began; mCloseQueuedFor is the open whose
@@ -217,24 +217,24 @@ private:
   bool PushLease(const std::vector<Held>& covered, uint32_t gen);   // main: SetLease with mClaimRevision + 1, recorded in mLease; false on a full ring
   bool LeaseCurrent(const std::vector<Held>& wanted);   // main: mLease.current() with the wants the caller captured, under mStateMutex, in the scope that read what it publishes
   // The Calibrate page's test level (testLevel, PushTestLevel; the wants carry mTestOut from here): the armed output
-  // ("" off; M7 Task 17a: by name), its volts, and whether the push is still owed. Under mStateMutex like mState: the AU's
+  // ("" off; by name), its volts, and whether the push is still owed. Under mStateMutex like mState: the AU's
   // state thread disarms it on a role change (UnserializeState).
   std::string mTestOut;
   double mTestVolts{0};
   bool mTestDirty{false};
   std::map<std::string, std::array<float, rackbridge::kTableNotes>> mTables;   // filled tables by name; cleared by import/delete/rescan
   std::map<std::string, std::string> mTableErrors;   // tables that failed to load, by name -> the error; cleared wherever mTables is
-  // M4: the input trim run's reference output (signal "reference"; M7 Task 17a: by name), "" when none: set by TakeTrim,
+  // The input trim run's reference output (signal "reference"; by name), "" when none: set by TakeTrim,
   // cleared by EndTrim. Under mStateMutex like the test level (WantedPorts reads both).
   std::string mTrimRef;
   // Under mStateMutex; pure (wants.h): the active role's (signal, port) wants and the refusals.
   rackbridge::plugin::Wants WantedPorts() const { return rackbridge::plugin::wantedPorts(mState, Ports(), mTestOut, mTrimRef); }
-  // M7: how this instance resolves the state's port names on the current studio (main thread): the bridge's resolver of
+  // How this instance resolves the state's port names on the current studio (main thread): the bridge's resolver of
   // the studio epoch mPortsEpoch, refreshed by OnIdle when the epoch moves (then a ports pass runs).
   const rackbridge::StudioPortResolver& Ports() const { return *mPorts; }
   std::shared_ptr<const rackbridge::StudioPortResolver> mPorts;
   uint32_t mPortsEpoch{0};
-  // M7: v0.1's ES-8 output n (the editor's wire numbers 1..8) as this studio's port, if it has one.
+  // v0.1's ES-8 output n (the editor's wire numbers 1..8) as this studio's port, if it has one.
   std::optional<rackbridge::PortId> Es8Out(int n) const { return Ports().output("es8.out" + std::to_string(n)); }
   std::optional<rackbridge::PortId> Claimed(const std::string& signal) const;    // main: from mLease.claimed()
   bool PushRoleSettings();                      // main: builds RoleSettings from mState + mLease.claimed() + mTables, pushes it
@@ -242,7 +242,7 @@ private:
   // output and the lease is current for the wants captured with it; false only when the ring refused the push.
   bool PushTestLevel();
 
-  // ---- the calibration panel (M3 design §5 and §7; main thread unless a comment says otherwise) ----
+  // ---- the calibration panel (main thread unless a comment says otherwise) ----
   // One panel per instance, open for one voice. The run's pieces: the hold (Bridge::tryBeginCalibration), the mute
   // (RoleSettings::Voice::calibrating, pushed by PushRoleSettings under a grant of its own: CalibrationFence), the
   // capture (Bridge::inputCapture(), started by StartListening), the Calibrator with its CaptureSource and
@@ -258,14 +258,14 @@ private:
     rackbridge::PortId port{};               // the pitch port the run drives: Claimed("pitch<voice>") at open
     uint32_t generation{0};                  // the bridge generation at open; a level is never pushed under another
     uint32_t clientInvalidations{0};         // Bridge::clientInvalidations() at open: Save's commit point compares it
-    uint64_t epoch{0};                       // mCalEpoch when TakeCalibration took the voice (design §13)
+    uint64_t epoch{0};                       // mCalEpoch when TakeCalibration took the voice
     uint64_t session{0};                     // advanced by every open, listen start and abort: a stale hop compares it
     bool held{false};                        // this instance holds Bridge::calibrating (and so may run the capture)
     bool muted{false};                       // PushRoleSettings sets calibrating on the voice; part of the grant
-    // M4 (Codex round 1 #10): the voice's pitch output is held at the open (Bridge::setOutputHeld: its routes fade out);
+    // The voice's pitch output is held at the open (Bridge::setOutputHeld: its routes fade out);
     // the mute (muted, a new grant) waits for the io thread's acknowledgement, and every calibration level waits for the mute.
     bool muteOwed{false};
-    std::optional<rackbridge::PortId> routeHeldOut;   // the output held (mCal.port), none: nothing held (M7: a port)
+    std::optional<rackbridge::PortId> routeHeldOut;   // the output held (mCal.port), none: nothing held (a port)
     uint32_t routeHold{0};                   // its ticket
     bool aborted{false};                     // the snapshot's phase reads "aborted" (error says why)
     bool asking{false};                      // requestAccessForMediaType: is pending
@@ -291,7 +291,7 @@ private:
   rackbridge::bridge::SteadyClock mCalClock;
   // Declared after the calibrator, sink and source: destroyed before them (its destructor stops the loop).
   rackbridge::bridge::CalibrationWorker mCalWorker;
-  // The invalidation epoch (design §13), per instance: every event that may end a run bumps it, with its reason
+  // The invalidation epoch, per instance: every event that may end a run bumps it, with its reason
   // (InvalidateCalibration, lock-free, any thread): a role, voice-port or voice-count edit, at the edit (setRole,
   // setPort, setVoice: main, under mStateMutex), a pass whose claims change the role or the voice ports, the Test claim
   // excluded (ApplyPorts, main), every state load (UnserializeState, under mStateMutex: the AU's state thread), a new
@@ -305,7 +305,7 @@ private:
   std::string mAppliedRole;                  // ApplyPorts (main): the role its last pass applied
   bool mNoDevice{false};                     // RACKBRIDGE_NO_DEVICE at construction: openCalibration says "device disabled"
   std::optional<std::string> mShownTable;    // selectCalibration: the library table whose curve the Calibrate page shows
-  // Main (and the AUv2's off-main disposal, under the lifeline mutex). Every end of a panel or a run (design §7):
+  // Main (and the AUv2's off-main disposal, under the lifeline mutex). Every end of a panel or a run:
   // drop the run's levels still on the control ring (Bridge::invalidateCalibrationLevels), stop the worker and the
   // capture, clear the mute and push the settings, give the hold back, then either close the panel (reason "", close
   // true: closeCalibration, Save, Discard, CloseWindow, a new open) or keep it showing "aborted" with `reason` (a
@@ -314,7 +314,7 @@ private:
   bool CalibrationSweeping() const;          // main: an accepted Start not yet seen ending (plugin::cal::sweepActive)
   void CheckCalibrationRun();                // main: aborts when the role or the voice's pitch port changed
   void RequestMicrophoneThenListen(const std::string& uid, int channel);   // main: AVCaptureDevice, then StartListening
-  // Main. The end checks of design §8 and §13, wherever the run is acted on (OnIdle, every calibration command, the
+  // Main. The end checks, wherever the run is acted on (OnIdle, every calibration command, the
   // permission's answer, the worker's end, each level's publication; Save repeats the epoch's and the device's
   // under mStateMutex): a new generation, the role or the voice's pitch port changed, the epoch moved since
   // TakeCalibration (its reason: an offline render, a deactivation, a state load, a role or port edit, even one undone
@@ -341,7 +341,7 @@ private:
   bool FlushCalibrationLevel();              // main (and OnIdle): the owed level as a raw SetCv; false on a full ring
   void FillCalibrationSnapshot(rackbridge::plugin::SnapshotData& d, const rackbridge::bridge::BridgeStatus& st);   // main
 
-  // ---- M4: the routes and the inputs (design §3, §4, §8; main thread unless a comment says otherwise) ----
+  // ---- The routes and the inputs (main thread unless a comment says otherwise) ----
   // Main. The bank for the settings the render thread holds (route_commands.h buildBank: mLastSettings of the grant in
   // force, the active role's routes, the Mixer's claims), published (Bridge::publishRoutes) when it differs from the
   // last one the io core took or a recall is owed. Held while a ports pass or a settings push is owed, the lease in
@@ -350,13 +350,13 @@ private:
   // OnIdle retries; Stale (a generation change between the reads): the new generation's pass publishes. Always true
   // but for a refused push (Busy, Full).
   bool PushRoutes();
-  std::string HostLine(const char* tag, SteadyClock::time_point now);   // M4 fixes (R19): the snapshots log's host line
+  std::string HostLine(const char* tag, SteadyClock::time_point now);   // The snapshots log's host line
   // Main (OnIdle, before the generation is read). The inputs' enable decision (route_commands.h inputsStep): the
   // first route that reads an input, the Device page's switch on, the instance rendering in real time: the
   // microphone's status, then Bridge::setInputsEnabled(true) (a restart: every instance sees the new generation), the
   // prompt (RequestMicrophoneForInputs), or the refusal's notice until Retry.
   void ServiceInputs();
-  // Main. requestAccessForMediaType: for the inputs; the answer hops to main under the lifeline (mInputsSession, as M3's
+  // Main. requestAccessForMediaType: for the inputs; the answer hops to main under the lifeline (mInputsSession, as the calibration's
   // permission hop): granted, the next ServiceInputs enables; refused, the notice.
   void RequestMicrophoneForInputs();
   // Main (OnIdle's status poll). The meters and clip counts (Bridge::readInputs), this instance's route clips
@@ -367,34 +367,34 @@ private:
                           const rackbridge::StudioConfig& cfg);   // main
   // Schema 7 (studio.unresolved): the state's names this instance's resolver cannot place, with why. Main, under mStateMutex.
   std::vector<std::pair<std::string, std::string>> UnresolvedNames() const;
-  // M7 Task 18: the CoreAudio devices present, as the Hardware page's checks see them (studio_commands.h).
+  // The CoreAudio devices present, as the Hardware page's checks see them (studio_commands.h).
   static std::vector<rackbridge::plugin::studio::Detected> DetectedDevices();
   double ClipNow() const { return std::chrono::duration<double>(SteadyClock::now() - mClipEpoch).count(); }
   bool mRoutesDirty{false};                          // a route edit, a new grant or new settings: a bank is owed
   // A state load (UnserializeState, any thread) or a preset counts one; the next bank published carries resetState
-  // (design §3: every route restarts its slew and quantizer and fades in) and records the count it served.
+  // and records the count it served.
   std::atomic<uint32_t> mRoutesRecalls{0};
   rackbridge::plugin::routes::RecallBook mRecalls;   // the count the last pushed bank served (read with its routes)
   rackbridge::RouteBank mPublishedBank{};            // the last bank the io core took (Pushed): the compare, the clip ids
   bool mHavePublishedBank{false};
-  uint32_t mPublishedSeq{0};                          // M6: its sequence (Bridge::publishRoutes): the fading routes wait on it
+  uint32_t mPublishedSeq{0};                          // Its sequence (Bridge::publishRoutes): the fading routes wait on it
   int mBankDropped{0};                               // buildBank's count for the last bank built (snapshot mod.dropped)
-  // M6 (owner decision 5): removed routes the bank keeps, switched off, while they fade (main: HandleCommand, PushRoutes,
+  // Removed routes the bank keeps, switched off, while they fade (main: HandleCommand, PushRoutes,
   // OnIdle; a recall's bank clears them).
   rackbridge::plugin::routes::FadingRoutes mFading;
-  // M6 (owner decision 8): the editor's Trigger buttons (bit n: Env n+1) with the state-load count they were pressed
+  // The editor's Trigger buttons (bit n: Env n+1) with the state-load count they were pressed
   // under, main; PushTrigger sends the whole mask as a ModTrigger on the control ring, and OnIdle retries a refused push
-  // (mTriggerDirty). A state load lets them go (TriggerButtons::mask; Codex plan round 1 #4).
+  // (mTriggerDirty). A state load lets them go (TriggerButtons::mask).
   rackbridge::plugin::routes::TriggerButtons mTrigger;
   bool mTriggerDirty{false};
   bool PushTrigger();
-  // M6 (owner decision 9): tells the host the instance state changed (VST3 IComponentHandler2::setDirty; AUv2 the
+  // Tells the host the instance state changed (VST3 IComponentHandler2::setDirty; AUv2 the
   // PresentPreset notification). Main, after a command that moved the saved state (SavedState before and after it).
   void MarkStateDirty();
   // Main: plugin::routes::savedState and the load count under mStateMutex; `lastLoad` (if given): mLastLoadSaved.
   rackbridge::plugin::routes::SavedStamp SavedState(std::string* lastLoad = nullptr) const;
   uint32_t mRestoreSerial{0};   // under mStateMutex: the last restoreModulation's serial, applied or refused (snapshot restoreSerial)
-  std::string mLastLoadSaved;   // under mStateMutex: the saved state the last state load left (Codex plan round 2 #6)
+  std::string mLastLoadSaved;   // under mStateMutex: the saved state the last state load left
   bool mInputsAsking{false};                         // the inputs' microphone prompt is up
   bool mInputsDenied{false};                         // refused: the notice "Inputs need microphone access" until Retry
   bool mInputsRequested{false};                      // requestInputs (Retry, Turn on): wanted until the latch is on
@@ -405,14 +405,14 @@ private:
   rackbridge::plugin::routes::ClipHold mClips;
   SteadyClock::time_point mClipEpoch{SteadyClock::now()};
 
-  // ---- M4: the input trim run (design §7; main thread, and the AUv2's off-main disposal under the lifeline mutex) ----
-  // One run per instance, under the process-wide hold M3's calibration takes (Bridge::tryBeginCalibration, voice 0):
+  // ---- The input trim run (main thread, and the AUv2's off-main disposal under the lifeline mutex) ----
+  // One run per instance, under the process-wide hold the calibration takes (Bridge::tryBeginCalibration, voice 0):
   // a trim refuses while a calibration runs anywhere and the reverse. TakeTrim takes the hold and the input
   // (Bridge::holdInput, the run's identity: routes reading it fade to zero) and wants the reference output (mTrimRef); ServiceTrim (OnIdle)
   // starts the InputTrimmer on mTrimWorker once the reference is claimed under a reported grant and the io thread
   // acknowledged the hold's fade; its sink asks main for each level (PushTrimLevel, FlushTrimLevel: a trimmed SetCv,
   // kSetCvCalibration's stamps); OnTrimOver commits the result (Bridge::saveInputTrim under mStateMutex, the take's
-  // tokens compared: M3's save protocol) or shows the refusal. EndTrim is the one function every end converges on; it
+  // tokens compared: the calibration's save protocol) or shows the refusal. EndTrim is the one function every end converges on; it
   // drops the reference and hands the input's release to the bridge (Bridge::releaseInputWhenClear: the bridge keeps
   // the input and the measurement hold until the reference's 0 V made the round trip); ServiceTrimRelease reports the
   // reference gone once its shrink is granted (route_commands.h trimHoldStep); the destructor's detach confirms it
@@ -420,10 +420,10 @@ private:
   struct TrimPanel
   {
     int input{0};                   // the device's input 1..4 the run measures (inputPort's device-local index + 1); 0: no run shown
-    std::string inputPort;          // M7 Task 17a: the input and the reference output by name (TakeTrim)
+    std::string inputPort;          // The input and the reference output by name (TakeTrim)
     std::string referencePort;
     uint32_t generation{0};         // the bridge generation at the take: a level is never pushed under another
-    uint64_t epoch{0};              // mCalEpoch at the take (M3's invalidation epoch: a state load, an export, a
+    uint64_t epoch{0};              // mCalEpoch at the take (the calibration's invalidation epoch: a state load, an export, a
                                     // deactivation, a role or port change, a new generation end the run)
     uint64_t session{0};            // advanced by every take and end: a stale hop compares it
     uint32_t clientInvalidations{0};   // Bridge::clientInvalidations() at the take, before the facts: the commit compares it
@@ -438,7 +438,7 @@ private:
     bool levelOwed{false};
   };
   TrimPanel mTrim;
-  // The run's hold identity (route_commands.h TrimHold, Codex round 3 #1): the take's token, kept apart from
+  // The run's hold identity (route_commands.h TrimHold): the take's token, kept apart from
   // mTrim.session, until the run's reference is reported gone (Bridge::inputSourceGone). The release is the bridge's.
   rackbridge::plugin::routes::TrimHold<rackbridge::bridge::Bridge> mTrimHold;
   std::shared_ptr<CalibrationLink> mTrimLink;
@@ -465,10 +465,10 @@ private:
   // ---- render thread only ----
   rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and identity, the ClockConfig last sent (block_producer.h)
   rackbridge::bridge::BlockAssembler mAssembler;   // the settings consumer, this block's MIDI, both role producers (block_assembler.h)
-  // M7 phase D (design §8.3): this instance's place on Live's timeline while its engine is foreign (Bridge::timeline());
+  // This instance's place on Live's timeline while its engine is foreign (Bridge::timeline());
   // reset by an offline block and a reset. Read by main only through the two atomics below (the snapshot).
   rackbridge::FrameLock mFrameLock;
-  // M7 Task 15a fixes 5: the timeline as one coherent record (bridge/timeline_hold.h TimelineRecord): the render thread
+  // The timeline as one coherent record (bridge/timeline_hold.h TimelineRecord): the render thread
   // builds it each block (mTimelineRec, render thread only) and publishes it under mTimelineRecord's sequence lock; main
   // reads it with TimelineRecordLock::read and keeps the last good one (mTimelineSeen, main only) when a read meets a
   // publication in flight. Its fields: held, the last unlock, locks, losses, the most blocks per cycle (FrameLock), the
@@ -487,10 +487,10 @@ private:
   // or `SendMidiMsgsFromUI` (the reviewer greps for a call: `grep -rnE 'SendMidiMsgs?FromUI[[:space:]]*\(' RackBridge/`
   // prints nothing). A fixed ring instead of iPlug2's IMidiQueue (which allocates); a full ring counts.
   rackbridge::bridge::MidiRing mMidiRing;
-  std::atomic<uint64_t> mMidiEpoch{0};   // M7 Task 12b: bumped by each event ProcessMidiMsg drops (its only writer; never wraps)
-  rackbridge::bridge::BlockGap mBlockGap;            // M7 Task 12b: render thread
-  rackbridge::ClockTally mHostClockTally{};          // M7 Task 12d: main: the last coherent clock tally read
-  // M7 Task 15c (GD-3): main: the engine generation the last host line saw (its restart= names the attempt when it moves)
+  std::atomic<uint64_t> mMidiEpoch{0};   // Bumped by each event ProcessMidiMsg drops (its only writer; never wraps)
+  rackbridge::bridge::BlockGap mBlockGap;            // Render thread
+  rackbridge::ClockTally mHostClockTally{};          // Main: the last coherent clock tally read
+  // Main: the engine generation the last host line saw (its restart= names the attempt when it moves)
   uint32_t mHostGeneration{0};
   bool mHostGenerationSeen{false};
   // Settings: producer PushRoleSettings (main), consumer the assembler in ProcessBlock. Three usable entries; a

@@ -84,7 +84,7 @@ bool normaliseRequest(CalibrationRequest& r, std::string& error) {
     error = "the output's volts at full scale are not known";
     return false;
   }
-  // Decision 56: a sweep stays within 90 % of the port's full scale (9 V on a 10 V port, as before).
+  // A sweep stays within 90 % of the port's full scale (9 V on a 10 V port, as before).
   const double top = std::min(Calibrator::kMaxVolts, 0.9 * r.portVolts);
   if (2.0 * top < Calibrator::kMinSpanVolts) { error = "this output's range is too small to calibrate"; return false; }
   r.lo = std::clamp(r.lo, -top, top);
@@ -216,7 +216,7 @@ Calibrator::Step Calibrator::measureAt(double volts, double expectedHz) {
   const double settle = std::max({kMinSettleSeconds, kSettleLatencies * latency, latency + DcBlocker::kPreRollSeconds});
   if (!skipTo(origin + uint64_t(std::llround(settle * rate)))) return s;
   if (!(expectedHz > 0.0)) {
-    // No prediction: a 200 ms probe gives the coarse frequency the windows are sized from (design §3.1, 5.); a probe
+    // No prediction: a 200 ms probe gives the coarse frequency the windows are sized from (5.); a probe
     // that finds nothing (silent, or under 10 Hz) leaves 1 s windows.
     const size_t probe = size_t(std::llround(kListenWindowSeconds * rate));
     const uint32_t before = source_.overruns();
@@ -307,7 +307,7 @@ void Calibrator::listenTick() {
     progress_.peak = r.peak;
     progress_.clarity = r.clarity;
     progress_.hz = r.ok() ? r.hz : 0.0;
-    // Clipping only for a tone that was measured (design §8: the sweep is allowed, flagged): a clipped window that
+    // Clipping only for a tone that was measured (flagged): a clipped window that
     // is not a steady tone reads unsteady, and Start stays off.
     progress_.listen = r.failure == PitchFailure::Silent ? ListenState::Silent
                        : !r.ok()                         ? ListenState::Unsteady
@@ -359,7 +359,7 @@ void Calibrator::scoutTick() {
     }
     return;
   }
-  // The pass is done: an unstable step (no two windows agreed) is measured once more (design §4.2), one per tick.
+  // The pass is done: an unstable step (no two windows agreed) is measured once more, one per tick.
   while (scoutRetry_ < scout_.size() && (scout_[scoutRetry_].ok || scout_[scoutRetry_].reason != AbsentReason::Unstable))
     ++scoutRetry_;
   if (scoutRetry_ < scout_.size()) {
@@ -459,7 +459,7 @@ bool Calibrator::fineStep(double volts, bool retry) {
   return true;
 }
 
-// References bound the drift through the run's end (design §4.2, §8): the first sets the baseline, every later one
+// References bound the drift through the run's end: the first sets the baseline, every later one
 // is checked against it. Nothing is skipped: a reference that cannot be measured leaves the drift after the last
 // good one unbounded, so the run aborts.
 bool Calibrator::referenceTick() {

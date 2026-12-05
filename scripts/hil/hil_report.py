@@ -1,4 +1,4 @@
-"""hil-report.json and hil-report.md (docs/plans/2026-10-28-hil-rig.md, Task 5 Step 8). Python 3.9, stdlib only."""
+"""hil-report.json and hil-report.md. Python 3.9, stdlib only."""
 
 import json
 import os

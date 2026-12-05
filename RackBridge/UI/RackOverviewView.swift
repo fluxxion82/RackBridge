@@ -12,7 +12,7 @@ struct RackOverviewView: View {
     Form {
       Section {
         if let r = o.recovery {
-          // Phase E (design §2.2): while the rack does not play, what leads to the fix, at the top: the header's notice's
+          // While the rack does not play, what leads to the fix, at the top: the header's notice's
           // place (Start from a working setup also asks for the recovery draft when this editor holds none).
           VStack(alignment: .leading, spacing: 6) {
             Label(r.text, systemImage: r.level == .error ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
@@ -62,7 +62,7 @@ struct RackOverviewView: View {
     .formStyle(.grouped)
   }
 
-  /// The rows under the cards (design §2.2): Edit setup, Audio and timing, Diagnostics.
+  /// The rows under the cards: Edit setup, Audio and timing, Diagnostics.
   static let rows: [(place: Place, line: String)] = [
     (.setup(focus: nil), "The audio interface, its modules and the interface Live plays on."),
     (.audio(focus: nil), "Timing trims, buffers, the inputs and Restart audio."),

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A host parameter on a slider with a readout, with the drag as one gesture (iPlug2 begin/send/end); a change
 /// outside a drag (the readout, the stepper, the keyboard, accessibility) is a gesture of its own
-/// (`RackBridgeState.setParam`). Exact values (M4 fixes): type a value into the readout (its unit optional; Return or
+/// (`RackBridgeState.setParam`). Exact values: type a value into the readout (its unit optional; Return or
 /// leaving the field applies it, text that is not a number restores it), click the stepper for one step, or press
 /// ↑ / ↓ in the readout (Shift: ten steps; held, they repeat). A step while typing steps from the typed value.
 /// `ParamReadout` and `ParamDraft` (UI/Core) hold the text, the parsing and the draft's rules.
@@ -35,7 +35,7 @@ struct ParamSlider: View {
           .monospacedDigit()
           .multilineTextAlignment(.trailing)
           .frame(width: 72)
-          // M6 (review B3): a draft is tinted, as NumericFieldView's; orange is for warnings. An overlay (fix A): a
+          // A draft is tinted, as NumericFieldView's; orange is for warnings. An overlay a
           // rounded-border field paints its own fill over a background.
           .overlay(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(draft == nil ? 0 : 0.18))
             .allowsHitTesting(false))

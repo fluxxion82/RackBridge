@@ -1,5 +1,5 @@
 #pragma once
-// The Voice role's per-block producer (design §4): one block's MIDI events in, commands out, stamped like
+// The Voice role's per-block producer: one block's MIDI events in, commands out, stamped like
 // BlockProducer's (instanceId, generation, hostNanos, cycleOffset + the event's offset). Pure: no callbacks, no
 // allocation, no locks; noexcept RB_NONBLOCKING, verified with -Werror=function-effects. Thread: one per plug-in
 // instance's render thread; the caller owns the RoleSettings copy and the MidiBlock it passes.
@@ -8,7 +8,7 @@
 //  1. instanceId 0, generation 0, offline, no settings, or settings of another generation (main has not re-pushed
 //     them since the bridge restarted): nothing may be pushed (the io thread drops it, or silences the slot). Every
 //     voice is forgotten without commands and a resync is pending. What was high is lowered by others: the io thread
-//     silences a suspended slot, the assembler pushes a Silence on the first block after one (Task 10), and a new
+//     silences a suspended slot, the assembler pushes a Silence on the first block after one, and a new
 //     generation starts from a reset renderer; nothing from before is remembered, so a port that changed hands
 //     meanwhile is never touched.
 //  2. A resync (pending, resetPending, a new generation, a new settings serial; except a hand-over, see "Calibrating
@@ -40,7 +40,7 @@
 //     events are dropped and counted in overflow (the notes they carried are lost; the editor shows the count). The
 //     reserve is the most one event may need, so no event is cut in half: 4 in Poly, 2 * Voices + 1 in Mono (at
 //     least 4: a unison note is a pitch and a gate per voice plus one velocity, 9 on four voices).
-// A timeline hold (M7 Task 12b): the caller calls follow() before every process(), with `held` true for a block held
+// A timeline hold: the caller calls follow() before every process(), with `held` true for a block held
 // for Live's timeline (offline for everything else). While it was playing on these settings before the hold (no resync
 // pending, the same generation and serial, Role Voice) the producer then keeps its notes and follows the block's MIDI
 // (note ons and offs, bend, the mod value, all-notes-off) exactly as it would play it, but pushes nothing, and
@@ -59,7 +59,7 @@
 // after the discontinuity re-sounds at the lift); outside a hold 1. applies.
 // A render-offline block (Live's freeze or an export), an engine restart or a new generation during the hold forget as
 // in 1.: nothing re-sounds.
-// Calibrating voices (M3, RoleSettings::Voice::calibrating, Role Voice only): main sets the flag while the
+// Calibrating voices (RoleSettings::Voice::calibrating, Role Voice only): main sets the flag while the
 // calibrator pushes raw levels on that voice's pitch port from the control ring. While it is set the producer emits
 // nothing for that voice: no pitch, no gate, and no velocity for a note the allocator gave it (the note is dropped;
 // the other voices play as usual, and a bend or a trim change re-sends only their pitches).
@@ -69,7 +69,7 @@
 // allocator and the held notes stay. It is decided on the voicing and the revision, and each voice against the flag
 // this producer last acted on, so settings the assembler coalesced (a mute and its end drained before one block: the
 // flags read as before, the revision is new) need no history. The same settings under a new serial alone (no grant,
-// nothing dropped) stay M2's resync. A calibrating voice, its flag new or set already, gets one SetGate 0 on its gate
+// nothing dropped) stay the plain resync. A calibrating voice, its flag new or set already, gets one SetGate 0 on its gate
 // port; a voice whose flag just cleared gets its pitch at its note (the allocator's, 60 if it never sounded), so the
 // port leaves the calibrator's last level at once, and its gate high if the allocator still has it sounding (a key
 // held through the run), else low; every other active voice gets its pitch and its gate (high or low, as last
@@ -99,7 +99,7 @@ struct MidiEvent {
   uint8_t status{0};
   uint8_t data1{0};
   uint8_t data2{0};
-  uint64_t epoch{0};   // M7 Task 12b: the plug-in's MIDI epoch when it was queued (every dropped event starts a new one)
+  uint64_t epoch{0};   // The plug-in's MIDI epoch when it was queued (every dropped event starts a new one)
 };
 
 struct MidiBlock {
@@ -117,10 +117,10 @@ struct VoiceBlockInput {
   bool resetPending{false};
   const RoleSettings* settings{nullptr};   // the newest the render thread popped; null before the first
   const MidiBlock* midi{nullptr};          // this block's events, offsets in [0, nFrames); null = none
-  bool resound{false};                     // M7 Task 12b: the lift that ends a timeline hold: held notes sound again
-  bool forget{false};                      // M7 Task 12b: with resound: the notes from before this block are forgotten
-  bool lossy{false};                       // M7 Task 12e: this block's MIDI batch was truncated or reordered (the assembler's)
-  // Phase D fixes C, D: with resetPending, the assembler's every resync (a lift, a recovery after a refused push or a cut,
+  bool resound{false};                     // The lift that ends a timeline hold: held notes sound again
+  bool forget{false};                      // With resound: the notes from before this block are forgotten
+  bool lossy{false};                       // This block's MIDI batch was truncated or reordered (the assembler's)
+  // With resetPending, the assembler's every resync (a lift, a recovery after a refused push or a cut,
   // dropped MIDI, a host reset): what this producer emitted may have been discarded although it recorded it, so the
   // resync states every configured voice's gate low (a port these settings made a gate may still hold a CV level).
   bool restate{false};
@@ -153,9 +153,9 @@ void sortByOffset(MidiBlock& block) noexcept RB_NONBLOCKING;
 // VoiceProducer::process() then hands over without a resync ("Calibrating voices" above).
 bool handOver(const RoleSettings& from, const RoleSettings& to) noexcept RB_NONBLOCKING;
 
-// M7 Task 12e: the re-sound after a timeline hold (Task 12b) is switched off pending Task 12f, which re-sounds only when
-// nothing can have been lost (the plan's Task 12f lists the open stuck-note findings). Off, a timeline hold forgets the
-// notes as on the Task 12a tree: follow() follows nothing, a held block forgets the notes, and the lift's single emission
+// The re-sound after a timeline hold is switched off pending, which re-sounds only when
+// nothing can have been lost (the stuck-note findings are still open). Off, a timeline hold forgets the
+// notes as without the re-sound: follow() follows nothing, a held block forgets the notes, and the lift's single emission
 // path states only what its own block's MIDI leaves sounding. The one switch; tests turn it on for a producer through
 // VoiceProducerTestAccess (tests only, no production setter). Whatever the switch, a lift block whose MIDI batch was
 // truncated or reordered (VoiceBlockInput::lossy) creates no sounding state: it forgets the notes and takes nothing from
@@ -165,7 +165,7 @@ inline constexpr bool kResoundAtLift = false;
 class VoiceProducer {
 public:
   VoiceBlockOutput process(const VoiceBlockInput& in) noexcept RB_NONBLOCKING;
-  // M7 Task 12b: before every process(): held, a block held for Live's timeline (in.offline true): follow its MIDI
+  // Before every process(): held, a block held for Live's timeline (in.offline true): follow its MIDI
   // without pushing, and keep the notes through process() (see above). False: nothing.
   void follow(const VoiceBlockInput& in, bool held) noexcept RB_NONBLOCKING;
   // Sounding notes, not pairs: 1 in Mono while a note sounds, even when Voices > 1 plays it on every pair (unison).
@@ -174,7 +174,7 @@ public:
 private:
   Command stamped(const VoiceBlockInput& in, int offset, CommandType t, PortId port) const noexcept RB_NONBLOCKING;
   void emit(VoiceBlockOutput& out, const Command& c) noexcept RB_NONBLOCKING;
-  int cap_{VoiceBlockOutput::kMaxCommands};   // this block's VoiceBlockInput::maxCommands, clamped (review round 1)
+  int cap_{VoiceBlockOutput::kMaxCommands};   // this block's VoiceBlockInput::maxCommands, clamped
   void pitch(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, int voice) noexcept RB_NONBLOCKING;
   void gate(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, int voice, bool on, bool retrigger) noexcept RB_NONBLOCKING;
   void velocity(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, uint8_t vel) noexcept RB_NONBLOCKING;
@@ -183,11 +183,11 @@ private:
   void gateOffAll(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset) noexcept RB_NONBLOCKING;
   void calibrationHandover(VoiceBlockOutput& out, const VoiceBlockInput& in) noexcept RB_NONBLOCKING;   // handOver()
   void event(VoiceBlockOutput& out, const VoiceBlockInput& in, const MidiEvent& m) noexcept RB_NONBLOCKING;   // follow()'s 4.
-  void resoundHeld(VoiceBlockOutput& out, const VoiceBlockInput& in) noexcept RB_NONBLOCKING;   // Task 12b's lift
+  void resoundHeld(VoiceBlockOutput& out, const VoiceBlockInput& in) noexcept RB_NONBLOCKING;   // the lift
   bool sameVoicing(const VoiceBlockInput& in) const noexcept RB_NONBLOCKING;   // playing on these settings, no resync due
   static bool names(const RoleSettings& s, PortId p) noexcept RB_NONBLOCKING;   // a Voice port of these settings
   void forget() noexcept RB_NONBLOCKING;   // no commands: nothing is remembered (see 1. above)
-  void adopt(const VoiceBlockInput& in) noexcept RB_NONBLOCKING;   // Task 12b's lift: new settings taken, emitting nothing
+  void adopt(const VoiceBlockInput& in) noexcept RB_NONBLOCKING;   // New settings taken, emitting nothing
 
   VoiceAllocator alloc_;
   bool pending_{true};                     // a resync is due before the next commands
@@ -207,9 +207,9 @@ private:
   int lastVelocity_{-1};                   // the last note's velocity (-1: none since a role or generation change);
                                            // calibrationHandover() states it again
   bool haveLast_{false};
-  bool holding_{false};                    // M7 Task 12b: this block is a followed timeline hold (forget() keeps the notes)
-  bool tracking_{false};                   // M7 Task 12b: followed since the hold opened (a resound may come at its lift)
-  bool resoundAtLift_{kResoundAtLift};     // M7 Task 12e: the switch, per producer (tests: VoiceProducerTestAccess)
+  bool holding_{false};                    // This block is a followed timeline hold (forget() keeps the notes)
+  bool tracking_{false};                   // Followed since the hold opened (a resound may come at its lift)
+  bool resoundAtLift_{kResoundAtLift};     // The switch, per producer (tests: VoiceProducerTestAccess)
   friend struct VoiceProducerTestAccess;
 };
 

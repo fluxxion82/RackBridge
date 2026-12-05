@@ -50,7 +50,7 @@ struct EditorCore: Equatable {
     didSet { if let t = trimDraft { trimDraft = TrimMs.clamped(t) } }
   }
   /// When the calibration panel's listen state turned silent, while it stays silent; nil otherwise. The panel says
-  /// "No signal on …" after a second of it (design §8), not at the first silent 200 ms window.
+  /// "No signal on …" after a second of it, not at the first silent 200 ms window.
   private(set) var silentSince: Date?
   /// The input `silentSince` was measured on; a listen on another input starts the second again.
   private var silentInput: ListenInput?
@@ -61,24 +61,24 @@ struct EditorCore: Equatable {
   private var startSentAt: Date?
   static let startPendingWindow: TimeInterval = 2
   private var lastSerial = 0
-  /// M6 (design §6): the generators' positions with the time each snapshot brought them; the shape panels move on from
+  /// The generators' positions with the time each snapshot brought them; the shape panels move on from
   /// there between snapshots.
   private(set) var motion = ModulatorMotion()
-  /// M6 (design §10.2; round 3): the editor's own undo of modulator and route edits (Live's Undo sees host parameters
+  /// The editor's own undo of modulator and route edits (Live's Undo sees host parameters
   /// only): the modulation state before each edit (`EditHistory`).
   private(set) var history = EditHistory()
   /// The instance, role and state-load count the history belongs to; a snapshot with another clears it.
   private var historyScope: HistoryScope?
   /// After an undo or a redo: the state it asked for, the editor's view of the state until the snapshot that acknowledges
   /// its serial arrives (`Snapshot.restoreSerial`: that snapshot's state is what the plug-in applied, routes left out or
-  /// renumbered included; Codex plan round 3 #1), so a second ⌘Z right after the first captures the right state.
+  /// renumbered included), so a second ⌘Z right after the first captures the right state.
   /// `restoreWindow` is the fallback when no acknowledgement comes (a dropped message).
   private(set) var restoring: Restoring?
   static let restoreWindow: TimeInterval = 2
   /// The last restore serial sent; the next is past it and past the plug-in's (a reopened editor never reuses one).
   private var restoreSerial = 0
   /// The knob gesture (one drag, press to release) the edits being sent belong to, nil between drags: one gesture's
-  /// edits of one field are one undo step (Codex plan round 1 #8).
+  /// edits of one field are one undo step.
   private(set) var gesture: Int?
   private var gestures = 0
   /// Where the editor is (instance-and-rack §4.1): changed only by `go`, `setRole` and `settle`. Each editor opens on
@@ -102,7 +102,7 @@ struct EditorCore: Equatable {
     let state: ModulationState
     let serial: Int
     let at: Date
-    /// Fix E (review 17-18 #8): the history before the undo or redo moved it, and as it left it: a restore the plug-in
+    /// The history before the undo or redo moved it, and as it left it: a restore the plug-in
     /// refused puts the step back (when nothing moved the history since).
     var historyBefore = EditHistory()
     var historyAfter = EditHistory()
@@ -281,7 +281,7 @@ struct EditorCore: Equatable {
   }
 
   /// A restarting command; nothing when the config already holds these values, or for a port that is not a level or
-  /// Cv12 output of the studio (the plug-in refuses it: design §10).
+  /// Cv12 output of the studio (the plug-in refuses it).
   mutating func applyOutputTrim(port: String, scale: Double, offset: Double, now: Date) -> [Effect] {
     guard let s = snapshot, scale.isFinite, offset.isFinite,
           s.studio.ports.contains(where: { $0.name == port && ($0.kind == "level" || $0.kind == "cv12") }) else { return [] }
@@ -301,7 +301,7 @@ struct EditorCore: Equatable {
     return send(.setTrimMs(v), now: now)
   }
 
-  // MARK: - Calibration (M3)
+  // MARK: - Calibration
 
   /// Opens the panel for `voice`; nothing without a snapshot, when `VoiceCalibration.button` is disabled (the
   /// plug-in's `openRefusal`: not a Voice, voice not active, bridge stopped, no claimed pitch port, any voice
@@ -336,7 +336,7 @@ struct EditorCore: Equatable {
     return send(.setListenInput(uid: input.uid, channel: input.channel), now: now)
   }
 
-  /// Starts the sweep; nothing unless the panel listens to a steady (or clipping: design §8) tone, the microphone
+  /// Starts the sweep; nothing unless the panel listens to a steady (or clipping) tone, the microphone
   /// prompt is down (the plug-in refuses Start while it asks) and no Start is pending, or the settings have a
   /// problem (`CalibrationSettings.problem`). The name goes out trimmed (`CalibrationSettings.trimmedName`).
   mutating func startCalibration(name: String, a4: Double, lo: Double, hi: Double, now: Date) -> [Effect] {
@@ -386,11 +386,11 @@ struct EditorCore: Equatable {
     return send(.selectCalibration(name), now: now)
   }
 
-  // MARK: - Routes and inputs (M4)
+  // MARK: - Routes and inputs
 
   /// Adds a route; nothing without a snapshot, without a source, destination and index, for a destination the active
   /// role does not offer (`RouteText.destinations`), past the plug-in's counts (8 per Voice or CV, 4 per Mixer output),
-  /// or (M5) for a Gate envelope outside a Voice (route_commands.h admit).
+  /// or for a Gate envelope outside a Voice (route_commands.h admit).
   mutating func addRoute(_ f: RouteFields, now: Date) -> [Effect] {
     guard let s = snapshot, s.instanceId != 0, let source = f.source, ModSection.isSource(source, s), let dest = f.dest,
           let index = f.index, RouteText.destinations(s).contains(RouteDestination(dest: dest, index: index)),
@@ -408,7 +408,7 @@ struct EditorCore: Equatable {
   /// plug-in does, compared at the float precision it keeps them in) are sent; nothing when none do, for an unknown
   /// id, or for a destination the role does not offer. `origin`: the role, slot and state-load count of the row the edit
   /// comes from; nothing when the snapshot no longer shows them (a draft committed after a state load: the same id
-  /// may name a loaded route, Codex plan round 1 #3).
+  /// may name a loaded route).
   mutating func editRoute(id: Int, _ f: RouteFields, origin: ModulatorOrigin? = nil, now: Date) -> [Effect] {
     guard let s = snapshot, let r = RouteText.routes(s).first(where: { $0.id == id }) else { return [] }
     if let origin, origin != ModulatorOrigin(s) { return [] }
@@ -439,19 +439,19 @@ struct EditorCore: Equatable {
     return sendRecorded(.editRoute(id: id, c), now: now)
   }
 
-  /// M5 (route_commands.h admit): a route source that is a Gate envelope while the role is not Voice (a hand-edited state).
+  /// Per route_commands.h admit: a route source that is a Gate envelope while the role is not Voice (a hand-edited state).
   private static func readsGateOutsideVoice(_ source: String, _ s: Snapshot) -> Bool {
     guard let e = RouteSourceId.env(source) else { return false }
     return s.instance.role != "voice" && RouteText.modulators(s).env[e - 1].trigger == "gate"
   }
 
-  // MARK: - Modulators (M5)
+  // MARK: - Modulators
 
   /// Edits LFO or Env `index` of the active role: only the kind's fields that differ from the snapshot's (numbers clamped
   /// as the plug-in clamps them, compared at the float precision it keeps; names checked against the plug-in's) are
   /// sent. Nothing without an instance slot, for the Clock role, for an index outside 1...2, for an unknown name or a
   /// non-finite number, for the Gate trigger outside a Voice (route_commands.h setModulator), for an envelope input that
-  /// is not a selectable input port of the instance's device (Task 17b, Codex item 89: `inputPort` by name, of
+  /// is not a selectable input port of the instance's device (`inputPort` by name, of
   /// `studio.ports`, available), or when nothing changes.
   /// `origin`: the role and slot of the row the edit comes from; nothing when the snapshot no longer shows them (a
   /// draft committed after a state load changed the role or the slot: it belongs to a generator no longer shown).
@@ -509,7 +509,7 @@ struct EditorCore: Equatable {
     return sendRecorded(.setModulator(kind: kind, index: index, c), now: now)
   }
 
-  /// M6 (design §10.1): an envelope's Trigger button (`index` 1...2). A press goes out for a Gate envelope in a Voice or an
+  /// An envelope's Trigger button (`index` 1...2). A press goes out for a Gate envelope in a Voice or an
   /// Input envelope of a Voice, CV or Mixer instance (the plug-in refuses the rest), and not while busy. A release always
   /// goes out, busy or not, whatever the trigger is now (cleanup, as closeCalibration: a button must never stay held; the
   /// plug-in never refuses a release).
@@ -528,7 +528,7 @@ struct EditorCore: Equatable {
     return sendRecorded(.removeRoute(id: id), now: now)
   }
 
-  /// Task 17b: Mixer slot `slot` (1...8) takes `port`, or empties (nil); nothing when the slot already holds it (or is
+  /// Mixer slot `slot` (1...8) takes `port`, or empties (nil); nothing when the slot already holds it (or is
   /// empty), for a slot outside 1...8, or for a port "Add output" does not offer (`MixerModel.addChoices`: the instance
   /// device's free level outputs; a reserved one, out 7 carrying the ES-5's data, is not among them).
   mutating func setMixerOutput(slot: Int, port: String?, now: Date) -> [Effect] {
@@ -592,7 +592,7 @@ struct EditorCore: Equatable {
   /// maintenance place straight into a calibration page (no view offers it, and a close followed at once by an open is
   /// refused by the plug-in while the ports settle: RackBridge.mm AbortCalibration and EndTrim mark them dirty,
   /// TakeCalibration refuses until they are clean). A jack opens nothing: from one jack to the next (Previous, Next) the
-  /// jack left is ended as any maintenance place and nothing is armed or started on the one entered (design §2.2). The
+  /// jack left is ended as any maintenance place and nothing is armed or started on the one entered. The
   /// calibration page of voice `n` sends `openCalibration(n)` and its request is `.requested`; when the panel is open for
   /// `n` already nothing is sent and the request is `.open`; when `VoiceCalibration.button` declines (the button is
   /// disabled: no pitch port, another instance calibrating …) nothing is sent and the place does not change. The adapter
@@ -608,7 +608,7 @@ struct EditorCore: Equatable {
     return effects
   }
 
-  /// Whether `go(to)` moves the editor (phase E: a notice's Show is enabled by it). Every refusal `go` documents: the
+  /// Whether `go(to)` moves the editor (a notice's Show is enabled by it). Every refusal `go` documents: the
   /// editor takes no input, `to` is the place shown or not a valid one, a calibration page entered straight from a
   /// maintenance place (a jack, another calibration page), a calibration page whose voice row's button is disabled, a
   /// jack the setup does not have.
@@ -620,10 +620,10 @@ struct EditorCore: Equatable {
     return true
   }
 
-  /// Phase E: whether a notice's Show for `to` does something: on the page it points to it scrolls to its row
+  /// Whether a notice's Show for `to` does something: on the page it points to it scrolls to its row
   /// (`Place.rowInPlace`), elsewhere it goes (`canGo`); never while the editor takes no input. So a Show leading from a
   /// calibration page or a jack straight into a calibration page is disabled, as `go` refuses it (no notice leads to
-  /// one: design §4.2).
+  /// one).
   func canShow(_ to: Place) -> Bool {
     editable && (place.rowInPlace(for: to) != nil || canGo(to))
   }
@@ -690,19 +690,19 @@ struct EditorCore: Equatable {
     return []
   }
 
-  // MARK: - Undo (M6)
+  // MARK: - Undo
 
   /// The modulation state the editor goes by: the one an undo or redo asked for until it is acknowledged, else the
   /// snapshot's.
   var modulationState: ModulationState? { restoring?.state ?? snapshot.map(ModulationState.init) }
 
-  /// The stamp an edit goes out with (Codex plan round 2 #1): the role and state-load count of the snapshot it was made
+  /// The stamp an edit goes out with: the role and state-load count of the snapshot it was made
   /// against.
   var editStamp: EditStamp? { snapshot.map { EditStamp(role: $0.instance.role, stateLoads: $0.stateLoads) } }
 
   /// ⌘Z: restores the state before the newest edit (`restoreModulation`); nothing while the editor takes no input (busy,
-  /// or a snapshot it could not read: fix E, Codex gate 5 #1; the history is kept) or with nothing to undo.
-  /// Fix H4: entries that would change nothing are skipped; when only such entries were left the stack is kept drained
+  /// or a snapshot it could not read; the history is kept) or with nothing to undo.
+  /// Entries that would change nothing are skipped; when only such entries were left the stack is kept drained
   /// (nothing sent), so the next ⌘Z with an empty history is the host's.
   mutating func undo(now: Date) -> [Effect] {
     guard editable, let current = modulationState, history.canUndo else { return [] }
@@ -725,12 +725,12 @@ struct EditorCore: Equatable {
     return restore(target, history: h, now: now)
   }
 
-  /// Fix E (review 17-18 #5): ⌘Z and ⇧⌘Z are the editor's while its history holds anything, done or undone; only an empty
+  /// ⌘Z and ⇧⌘Z are the editor's while its history holds anything, done or undone; only an empty
   /// one hands them to the host (Live's Undo). One key too many beeps instead of changing the set.
   var historyTakesKeys: Bool { history.canUndo || history.canRedo }
 
   /// ⌘Z (`redo` false) or ⇧⌘Z: what it sends, and whether the editor took the key (false: the host's). Judged on the
-  /// history the key found (fix H4, review m3): a key that only drained no-op entries is taken (it beeps: `taken` and
+  /// history the key found a key that only drained no-op entries is taken (it beeps: `taken` and
   /// nothing sent), and the next, with the history empty, is the host's.
   mutating func historyKey(redo: Bool, now: Date) -> (effects: [Effect], taken: Bool) {
     let held = historyTakesKeys
@@ -780,15 +780,15 @@ struct EditorCore: Equatable {
     }
     if let r = restoring, s.restoreSerial == r.serial || now.timeIntervalSince(r.at) > Self.restoreWindow {
       restoring = nil
-      // Fix E (review 17-18 #8): the acknowledging snapshot carries the restore's refusal: nothing was undone, so the step
+      // The acknowledging snapshot carries the restore's refusal: nothing was undone, so the step
       // goes back where it was (a partial restore, its left-out routes named, was applied and keeps the move). Fix H round 2
-      // (Codex gate H1, review m2): compared without the entries' `settled` marks, which a snapshot in between moves.
+      // Compared without the entries' `settled` marks, which a snapshot in between moves.
       if s.restoreSerial == r.serial, let why = s.commandError, EditorCore.restoreRefused(why),
          history.sameSteps(as: r.historyAfter) {
         history = r.historyBefore
       }
     }
-    history.settle()   // fix H4: the edits sent so far are in this snapshot (commands are handled before it is built)
+    history.settle()   // the edits sent so far are in this snapshot (commands are handled before it is built)
   }
 
   /// A `restoreModulation` refusal (not the note of one applied with routes left out: "route N left out: …").

@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// M6 (review D1): one numeric field's text and parsing, shared by the fields and the knobs' type-in.
+/// One numeric field's text and parsing, shared by the fields and the knobs' type-in.
 final class NumericFormatTests: XCTestCase {
   func testMillisecondsReadUnitSmartAndAcceptSeconds() {
     let f = NumericFormat.milliseconds
@@ -44,7 +44,7 @@ final class NumericFormatTests: XCTestCase {
     XCTAssertEqual(v.parse("2.5"), 2.5)
   }
 
-  /// Codex gate 1 #4, review 1-5 #9: a time or a rate reads at the three significant digits the log knob sends,
+  /// A time or a rate reads at the three significant digits the log knob sends,
   /// never fewer decimals than its range's padding.
   func testTimesAndRatesShowThreeSignificantDigits() {
     let ms = NumericFormat.milliseconds
@@ -78,7 +78,7 @@ final class NumericFormatTests: XCTestCase {
     XCTAssertEqual(st.text(1.2), "+1.20 st")
     XCTAssertEqual(st.text(-0.004), "0.00 st")
     XCTAssertEqual(st.text(-2), "-2.00 st")
-    XCTAssertEqual(st.text(12.34), "+12.3 st", "fable round 1 #14: one decimal from 10, so the readout stays narrow")
+    XCTAssertEqual(st.text(12.34), "+12.3 st", "one decimal from 10, so the readout stays narrow")
     XCTAssertEqual(st.text(9.99), "+9.99 st")
     XCTAssertEqual(NumericFormat.signed(unit: "%", decimals: 1).text(25), "+25.0 %", "a one-decimal unit keeps it")
     XCTAssertEqual(st.parse("+1.2 st"), 1.2)

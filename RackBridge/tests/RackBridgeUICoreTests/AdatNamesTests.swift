@@ -1,7 +1,7 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Phase H, Task 5 (optional): the channel names CoreAudio reports for each detected device reach the editor (the
+/// The channel names CoreAudio reports for each detected device reach the editor (the
 /// snapshot's `devices[].outputNames` / `inputNames`, each name at its channel's position), and a module on its
 /// interface's own ADAT port takes the first whole bank of eight channels the interface names ADAT, each jack at its
 /// position, with a line saying where they came from. Only a module just added, or whose connection just changed, takes

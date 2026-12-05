@@ -28,11 +28,11 @@ static const NSInteger kNoCtrlTag = -1;
 // velocityRange?, modSource?}, setTable {voice, name}, setCvSlot {slot, range?, slewMs?}, setOutputTrim {out, scale,
 // offset}, testLevel {out, volts|null; null disarms whatever output is armed, whatever out says}, importCalibration {path, name}, deleteCalibration {name}, rescanCalibrations,
 // openCalibration {voice}, setListenInput {deviceUID, channel}, startCalibration {name, a4, lo, hi}, cancelCalibration,
-// saveCalibration {use, name?|null}, closeCalibration, selectCalibration {name|null} (M3: RackBridge.mm, calibration_commands.h),
+// saveCalibration {use, name?|null}, closeCalibration, selectCalibration {name|null} (RackBridge.mm, calibration_commands.h),
 // addRoute {source, dest, index, mode?, quantize?, on?, amount?, offset?, slewMs?}, editRoute {id, any route field},
 // removeRoute {id}, setMixerOutput {out, on}, setInputs {enabled}, requestInputs, startInputTrim {input, reference},
-// cancelInputTrim, closeInputTrim (M4: route_commands.h),
-// setTrimMs {value}, restart; M7 Task 18 (the Hardware page; setDevice and setEs5 went): checkStudio {serial, studio},
+// cancelInputTrim, closeInputTrim (route_commands.h),
+// setTrimMs {value}, restart; the Hardware page (setDevice and setEs5 went): checkStudio {serial, studio},
 // setStudio {studio, deviceTrimMs?, deviceBufferFrames?, outputTrims?, confirm?}, draftFromMigrated (studio_commands.h).
 static const NSInteger kMsgTagCommand = 10;          // {"schema":1,"cmd":<one of the above>, ...}
 static const NSInteger kMsgTagRequestSnapshot = 11;  // no payload: asks for a fresh snapshot

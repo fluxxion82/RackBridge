@@ -150,8 +150,8 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.blockLine(s), "Live block – · device buffer – · last block 256 · offset 256")
   }
 
-  /// M7 (Task 16): Live on another device is supported (a foreign engine); differing rates are information, said only
-  /// while foreign. On Live's own device as the studio records it, a differing rate is no information but the Gate F
+  /// Live on another device is supported (a foreign engine); differing rates are information, said only
+  /// while foreign. On Live's own device as the studio records it, a differing rate is no information but the
   /// deduction that Live plays elsewhere (testLiveOnAnotherDeviceThanTheStudioSaysPointsToTheHardwarePage).
   func testSampleRateWarningRule() {
     var s = running()
@@ -173,7 +173,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertFalse(Notices.sampleRateMismatch(s))
   }
 
-  /// The Device page's timing lines while foreign (v8 review F9/F1, v9.1, v9.12; T16-1: Δ, the Live blocks held, the
+  /// The Device page's timing lines while foreign (Δ, the Live blocks held, the
   /// engine's buffer, the counters a user reports): nothing on Live's own device.
   func testTimingLines() {
     var b = BridgeStatus()
@@ -203,26 +203,26 @@ final class StatusTextTests: XCTestCase {
     t.lastLoss = "dropout"
     XCTAssertEqual(StatusText.timing(b, t)?.timeline,
                    "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: dropout")
-    t.reason = "no record"   // v9.1: the tap's first second after a start
+    t.reason = "no record"   // The tap's first second after a start
     XCTAssertEqual(StatusText.timing(b, t)?.timeline,
                    "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: waiting for Live's timeline")
-    b.liveError = "Live's device 'Clarett 8Pre': device lost; timing stopped"   // T16-1: the error has a line of its own
+    b.liveError = "Live's device 'Clarett 8Pre': device lost; timing stopped"   // The error has a line of its own
     XCTAssertEqual(StatusText.timing(b, t)?.timeline,
                    "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: Live's timing stopped")
     t.held = false
-    b.cuts = 1   // v9.12: the cut counters while either is above 0
+    b.cuts = 1   // The cut counters while either is above 0
     XCTAssertEqual(StatusText.timing(b, t)?.timeline,
                    "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · cut 1×, fenced 0×")
     b.cuts = 0
     b.cutFenced = 3
     XCTAssertEqual(StatusText.timing(b, t)?.timeline,
                    "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · cut 0×, fenced 3×")
-    // T16-1: the losses by reason with the last one, the corroborated breaks, the filters' outliers.
+    // The losses by reason with the last one, the corroborated breaks, the filters' outliers.
     t.losses = 3
     t.lossesBy.stale = 2
     t.lastLoss = "stale"
     t.liveBreaks = 2
-    b.cutRecord.events = 1   // Task 15c: the destination breaks (the cut record's eligible events) beside Live's
+    b.cutRecord.events = 1   // The destination breaks (the cut record's eligible events) beside Live's
     XCTAssertEqual(StatusText.timing(b, t)?.counters, "Losses: stale 2, dropout 1 (last stale) · Live breaks 2 · destination breaks 1")
     t.filter = TimelineStatus.Filter(liveReanchors: 1, liveOutliers: 37, deviceReanchors: 0, deviceOutliers: 4, liveLargeOutliers: 3)
     b.device = "ES-8"
@@ -242,11 +242,11 @@ final class StatusTextTests: XCTestCase {
                    [PanelLine(text: "Latency residual: ES-3: +0.4 ms against ES-8", tone: .secondary),
                     PanelLine(text: "ES-3 is on a drift-corrected sub-device", tone: .warning)])
     XCTAssertNil(StatusText.timing(try Fixture.snapshot(Fixture.running).bridge, TimelineStatus()))
-    XCTAssertEqual(StatusText.lastRestart(s.bridge), "last restart: buffer, ES-8, 128 -> 64; started")   // Task 15c (GD-3)
+    XCTAssertEqual(StatusText.lastRestart(s.bridge), "last restart: buffer, ES-8, 128 -> 64; started")
     XCTAssertNil(StatusText.lastRestart(try Fixture.snapshot(Fixture.running).bridge))
   }
 
-  /// Task 15c (GD-3): the last restart's line names its cause, device and fact, and how its start ended.
+  /// The last restart's line names its cause, device and fact, and how its start ended.
   func testLastRestartLine() {
     var b = BridgeStatus()
     XCTAssertNil(StatusText.lastRestart(b))
@@ -259,7 +259,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.lastRestart(b), "last restart: latency, ES-8, stream 2 latency 0 -> 12; started")
   }
 
-  /// T16-1: the Device page's "Live" row in every state: Live's device, its rate and buffer while the tap runs, the
+  /// The Device page's "Live" row in every state: Live's device, its rate and buffer while the tap runs, the
   /// host's rate otherwise; "–" when nothing is known.
   func testLiveRow() throws {
     var s = Snapshot()
@@ -278,7 +278,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.liveRow(try Fixture.snapshot(Fixture.running)), "Clarett 8Pre · 48 kHz")
   }
 
-  /// T16-1: residuals, the device's notices and Live's error, each a line, in any state (the error whenever it is set,
+  /// Residuals, the device's notices and Live's error, each a line, in any state (the error whenever it is set,
   /// not only while the timeline is held for want of a record); nothing when none is set.
   func testDeviceLines() throws {
     var b = BridgeStatus()
@@ -292,7 +292,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.deviceLines(try Fixture.snapshot(Fixture.running).bridge), [])
   }
 
-  /// v9.12 (T15-1): an input the device cannot carry, said under the meters while the inputs are read.
+  /// An input the device cannot carry, said under the meters while the inputs are read.
   func testInputsSkippedNote() {
     var i = InputsStatus()
     i.skipped = "ES-8 in 2: device input 100 does not exist"
@@ -319,7 +319,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertTrue(n.first!.text.contains("Press Restart audio"))
   }
 
-  /// Gate F fixes (M2, Note 1; review #4): only what cannot hold on one shared device says Live plays elsewhere: Live's
+  /// Only what cannot hold on one shared device says Live plays elsewhere: Live's
   /// rate against the engine device's (a device runs at one rate). Block sizes prove nothing (a host's maximum, a split
   /// block, an offline render's 4096): the render-order notice then keeps Restart audio and names the other cure.
   func testLiveOnAnotherDeviceThanTheStudioSaysPointsToTheHardwarePage() {
@@ -331,7 +331,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(n.first?.action, .restartAudio)
     XCTAssertEqual(n.first?.text, "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
                    + "audio, or, if Live plays on another interface, choose it in Rack › Edit setup › Live plays on.")
-    // M2: Live on the Clarett at 64, the ES-8 at 512, both at 48 kHz: block sizes are no evidence.
+    // Live on the Clarett at 64, the ES-8 at 512, both at 48 kHz: block sizes are no evidence.
     s.hostSampleRate = 48000
     s.bridge.sampleRate = 48000
     s.hostBlockSize = 64
@@ -434,7 +434,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.instanceLine(b), "Unknown state")
   }
 
-  /// Instance and Rack, phase A: the engine's and the plug-in's fixed texts that name a 0.2.1 page read as the place that
+  /// The engine's and the plug-in's fixed texts that name a 0.2.1 page read as the place that
   /// has it now, wherever `plain` shows them (the status line, the command notice, the refused frame).
   func testPlainNamesThePlacesNotThePages() {
     let usb = "ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's ADAT "

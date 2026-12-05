@@ -350,13 +350,13 @@ std::string snapshotJson(const SnapshotData& s)
   bj["restartRequested"] = b.restartRequested;
   bj["rewinds"] = b.rewinds;
   bj["registryRevision"] = b.registryRevision;
-  bj["foreign"] = b.foreign;   // Task 15a
+  bj["foreign"] = b.foreign;
   bj["commonDelayMs"] = b.commonDelayMs;
   bj["deltaMs"] = b.deltaMs;
   bj["liveBlocksHeld"] = b.liveBlocksHeld;
   bj["cuts"] = b.cuts;
   bj["cutFenced"] = b.cutFenced;
-  {   // Task 15c
+  {
     const SnapshotData::Bridge::CutRecord& r = b.cutRecord;
     bj["cutRecord"] = {{"eligibleCuts", r.eligibleCuts},
                        {"eligibleDiscards", r.eligibleDiscards},
@@ -381,7 +381,7 @@ std::string snapshotJson(const SnapshotData& s)
                        {"untrackedDiscards", r.untrackedDiscards}};
     bj["unanchored"] = b.unanchored;
   }
-  {   // Task 15c (GD-3)
+  {
     json rs = json::array();
     for (const SnapshotData::Bridge::Restart& r : b.restarts)
       rs.push_back({{"attempt", r.attempt},
@@ -408,7 +408,7 @@ std::string snapshotJson(const SnapshotData& s)
     bj["lastEviction"] = nullptr;
   j["bridge"] = std::move(bj);
 
-  const SnapshotData::Timeline& t = s.timeline;   // Task 15a
+  const SnapshotData::Timeline& t = s.timeline;
   j["timeline"] = {{"held", t.held},
                    {"reason", t.reason},
                    {"locks", t.locks},

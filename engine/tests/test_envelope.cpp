@@ -1,4 +1,4 @@
-// M5 envelopes, the pure part (design §5, §10): stages, curve, retrigger, every trigger kind, the hysteresis.
+// Envelopes, the pure part: stages, curve, retrigger, every trigger kind, the hysteresis.
 #include "doctest/doctest.h"
 #include "rackbridge/modulators.h"
 #include <algorithm>
@@ -182,7 +182,7 @@ TEST_CASE("envelope: Input fires above the threshold and releases 0.2 V below it
     if (f < 900) return input(1.1);
     return input(5.0, false);
   });
-  CHECK(v[122] == 0.0);    // M6: a level change counts after 24 frames (kEnvInputDebounceMs at 48 kHz)
+  CHECK(v[122] == 0.0);    // A level change counts after 24 frames (kEnvInputDebounceMs at 48 kHz)
   CHECK(v[123] > 0.0);
   CHECK(v[299] == 10.0);
   CHECK(v[499] == 10.0);   // 0.9 V: still above 1.0 - 0.2
@@ -201,8 +201,8 @@ TEST_CASE("envelope: Input fires above the threshold and releases 0.2 V below it
 }
 
 TEST_CASE("envelope: Input ignores a converter's ringing: a band-limited step to just above the release level holds") {
-  // M6 Phase 0, L9 step 4: ES-8 in 3 read +0.86 V after a step down from +1.92 V, the release level is 0.8 V, and the
-  // envelope released. The input's samples ring after a step (the ES-8's converters are linear-phase: the M5 run's input
+  // ES-8 in 3 read +0.86 V after a step down from +1.92 V, the release level is 0.8 V, and the
+  // envelope released. The input's samples ring after a step (the ES-8's converters are linear-phase: the earlier run's input
   // meter peaked at 2.092 V on a 0 -> 1.917 V step and at 2.013 V on a 0.86 -> 1.918 V step, 9 % of the step), so the
   // step down undershoots to about 0.76 V for a sample or two. The comparator must disagree for 0.5 ms
   // (kEnvInputDebounceMs, 24 frames at 48 kHz) before it counts.
@@ -244,14 +244,14 @@ TEST_CASE("envelope: Input's debounce: a level change counts after 0.5 ms; a 1 m
   CHECK(v[2022] == doctest::Approx(5.0));
   CHECK(v[2023] < 5.0);                       // 0.7 V for 0.5 ms: released
   CHECK(v[2999] == 0.0);
-  // A lost input reads low at once (design §9), with no debounce.
+  // A lost input reads low at once, with no debounce.
   const std::vector<double> w = run(e, 400, [](int f) { return f < 300 ? input(5.0) : input(5.0, false); });
   CHECK(w[299] == doctest::Approx(5.0));
   CHECK(w[300] < 5.0);
 }
 
 TEST_CASE("envelope: the Trigger button (manual) holds a Gate or an Input envelope high, whatever the gate or the input") {
-  // M6 (owner decision 8): pressed, a Gate envelope's gate and an Input envelope's level read high; released, low (the
+  // Pressed, a Gate envelope's gate and an Input envelope's level read high; released, low (the
   // gate or the input decide again).
   const EnvSettings g = adsr(EnvTrigger::Gate, 1.f, 1.f, 50.f, 1.f);   // 48 frames each way
   const auto manual = [](bool on, EnvInputs i = EnvInputs{}) {
@@ -596,7 +596,7 @@ TEST_CASE("envelope: a takeover by a high trigger during a release or from idle 
   CHECK(v[479] == doctest::Approx(5.0));
   CHECK(v[2999] == doctest::Approx(5.0));
   CHECK(maxStep(std::vector<double>(v.begin(), v.begin() + 3000), 10.0 * uR) <= 10.0 * (0.5 - uR) / 480 + 1e-9);
-  CHECK(v[3022] == doctest::Approx(5.0));                // M6: the fall counts after 24 frames
+  CHECK(v[3022] == doctest::Approx(5.0));                // The fall counts after 24 frames
   CHECK(v[3023] == doctest::Approx(5.0 - 5.0 / 1920));   // the fall: released from 5 V
   CHECK(v[4023] > v[4022]);                              // the rise (after 24 frames): attacking
   CHECK(*std::max_element(v.begin() + 4000, v.end()) == doctest::Approx(10.0));
@@ -610,7 +610,7 @@ TEST_CASE("envelope: a takeover by a high trigger during a release or from idle 
   CHECK(v[0] == doctest::Approx(10.0 * 0.5 / 480));
   CHECK(v[479] == doctest::Approx(5.0));
   CHECK(v[999] == doctest::Approx(5.0));
-  CHECK(v[1023] < 5.0);                                   // released (M6: after 24 frames)
+  CHECK(v[1023] < 5.0);                                   // released (after 24 frames)
   CHECK(v[2999] == 0.0);
   CHECK(v[3023] == doctest::Approx(10.0 / 480));          // a real rise attacks
   // A sustain edit above the decaying level: it rises to the new level, never jumps.

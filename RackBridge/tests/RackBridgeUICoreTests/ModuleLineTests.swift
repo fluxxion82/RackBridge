@@ -36,7 +36,7 @@ final class ModuleLineTests: XCTestCase {
     XCTAssertEqual(line("es8", c), "8 outputs, 4 inputs · ADAT, channels 11–18 / 13–16")
   }
 
-  /// Phase G: an ES-3's line states its channels, never a guess at its cabling (it was "ES-8's ADAT out").
+  /// An ES-3's line states its channels, never a guess at its cabling (it was "ES-8's ADAT out").
   func testEs3ShowsItsChannels() {
     var d = usb()
     XCTAssertEqual(line("es3", d), "8 outputs · channels 9–16")
@@ -110,7 +110,7 @@ final class ModuleLineTests: XCTestCase {
     XCTAssertEqual(d.ordinaryChannels("es8")?.ins, Array(1...4))
     XCTAssertEqual(d.ordinaryChannels("es3")?.outs, Array(9...16), "the ES-8 holds 1–8; the ES-3's own 9–16 do not count")
     XCTAssertNil(d.ordinaryChannels("es5"), "hosted: no channels of its own")
-    XCTAssertNil(clarett().ordinaryChannels("es8"), "Phase G: over ADAT the channels are the interface's own")
+    XCTAssertNil(clarett().ordinaryChannels("es8"), "over ADAT the channels are the interface's own")
   }
 
   /// Review of 0.2.1, finding 2: a next-free map that is not one contiguous run is never ordinary (an aggregate with two
@@ -121,7 +121,7 @@ final class ModuleLineTests: XCTestCase {
     d.addBase("es8", device: "dev1", link: "usb")   // an ES-8 inside the aggregate, over USB
     d.setFirstChannel("es8", inputs: false, first: 3)
     d.addBase("es3", device: "dev1")
-    XCTAssertEqual(d.modules[1].outs, Array(11...18), "Phase H: on the ES-8's ADAT bank, after its own outputs 3–10")
+    XCTAssertEqual(d.modules[1].outs, Array(11...18), "on the ES-8's ADAT bank, after its own outputs 3–10")
     d.modules[1].outs = [1, 2, 11, 12, 13, 14, 15, 16]   // a hand-made map split around the ES-8
     XCTAssertEqual(line("es3", d), "8 outputs · channels 1–2, 11–16")
     XCTAssertEqual(d.customChannels(), ["es8", "es3"], "a split run is never ordinary")

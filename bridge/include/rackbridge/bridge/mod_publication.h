@@ -1,5 +1,5 @@
 #pragma once
-// M5: one slot's generator volts as the io thread last rendered them (IoCore::modulatorVolts), published as a seqlock
+// One slot's generator volts as the io thread last rendered them (IoCore::modulatorVolts), published as a seqlock
 // whose sequence word carries the owning instance's id. A reader validates the word, id included, across its whole
 // read, so a value it returns was written for that id between two loads of the same even word: never a cleared
 // publication, a retired instance's values under a reused slot's liveness, or a half-written cycle.
@@ -21,14 +21,14 @@ struct ModPublication {
   std::atomic<uint64_t> tag{0};
   std::array<std::atomic<float>, kValues> volts{};
   std::atomic<bool> live{false};
-  // M6: where each generator is (Renderer::ModValues): LFO 1, LFO 2's output phase and Env 1, Env 2's linear
+  // Where each generator is (Renderer::ModValues): LFO 1, LFO 2's output phase and Env 1, Env 2's linear
   // position u (0..1), then the envelopes' stages (EnvStage), then LFO 1, LFO 2's rates in cycles per second.
   std::array<std::atomic<float>, kValues> phase{};
   std::array<std::atomic<uint8_t>, size_t(kEnvelopes)> stage{};
   std::array<std::atomic<float>, size_t(kLfos)> rate{};
 };
 
-// M6: one publication's contents (IoCore::modulatorFrame): the volts, the phases and positions, the stages.
+// One publication's contents (IoCore::modulatorFrame): the volts, the phases and positions, the stages.
 struct ModFrame {
   std::array<float, ModPublication::kValues> volts{};
   std::array<float, ModPublication::kValues> phase{};   // LFO 1, LFO 2: output phase; Env 1, Env 2: linear position u
@@ -54,7 +54,7 @@ inline void modPublish(ModPublication& p, uint32_t id, const ModFrame& f, bool l
   p.tag.store((uint64_t(id) << 32) | uint32_t(odd + 1u), std::memory_order_release);
 }
 
-// M5's write: the volts alone (phases and rates 0, stages idle).
+// The write: the volts alone (phases and rates 0, stages idle).
 inline void modPublish(ModPublication& p, uint32_t id, const std::array<float, ModPublication::kValues>& volts,
                        bool live) noexcept RB_NONBLOCKING {
   ModFrame f;
@@ -69,7 +69,7 @@ inline void modClear(ModPublication& p) noexcept RB_NONBLOCKING { modPublish(p, 
 // flight, a write that overlapped the read, or a publication that is not live. `between(k)` runs after the tag's first
 // load (k = 0), after value k - 1's load (k = 1..kValues) and after the liveness load (k = kValues + 1): a no-op in
 // IoCore, a test's interleaving point.
-// M6: the frame (the phases, stages and rates are loaded after the volts, before the liveness, with no point of their own).
+// The frame (the phases, stages and rates are loaded after the volts, before the liveness, with no point of their own).
 template <class Between>
 bool modRead(const ModPublication& p, uint32_t id, ModFrame& out, Between&& between) noexcept {
   if (id == 0) return false;
@@ -93,7 +93,7 @@ bool modRead(const ModPublication& p, uint32_t id, ModFrame& out, Between&& betw
   return true;
 }
 
-// M5's read: the volts alone.
+// The read: the volts alone.
 template <class Between>
 bool modRead(const ModPublication& p, uint32_t id, std::array<float, ModPublication::kValues>& out, Between&& between) noexcept {
   ModFrame f;

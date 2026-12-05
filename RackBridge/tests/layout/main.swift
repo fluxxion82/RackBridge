@@ -969,7 +969,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the two levels rendered") }
 
-// MARK: - 0.3.0 Live pass: rows inside their sections' boxes, render only
+// MARK: - Rows inside their sections' boxes, render only
 
 /// Two sections of a grouped Form whose first rows carry the same explicit id get mixed up (`SectionRow`): Audio and
 /// timing's Playing now drew its last row, Restart audio, below its box. Here a page's controls (buttons by title, menus
@@ -3251,7 +3251,7 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("Apply timing trim, Revert setup's reach and Restart audio checked") }
 
-// 0.3.0 Live pass: a click into Part of the setup's last Timing trim field, the page scrolled to its bottom, focused it
+// A click into Part of the setup's last Timing trim field, the page scrolled to its bottom, focused it
 // and scrolled the page up (Live: about 100 pt; here 270 pt, the field below the window), so a double-click's second
 // click missed it. The Form scrolls a newly focused row into view; the field's row shared its id with Playing now's
 // UltraLite row (`SectionRow`), and the scroll landed elsewhere. Each page below at 600 x 560 and 420 x 320, each of its

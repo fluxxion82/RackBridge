@@ -1,7 +1,7 @@
 #define PLUG_NAME "RackBridge Input"
 #define PLUG_MFR "SterlingAlbury"
-#define PLUG_VERSION_HEX 0x00000300
-#define PLUG_VERSION_STR "0.3.0"
+#define PLUG_VERSION_HEX 0x00010000
+#define PLUG_VERSION_STR "1.0.0"
 // RackBridge is 'ERJC': a unique id of its own (AU subtype, VST3 class id), the same manufacturer.
 #define PLUG_UNIQUE_ID 'RBIn'
 #define PLUG_MFR_ID 'Ster'

@@ -1,7 +1,7 @@
 #define PLUG_NAME "RackBridge"
 #define PLUG_MFR "SterlingAlbury"
-#define PLUG_VERSION_HEX 0x00000300
-#define PLUG_VERSION_STR "0.3.0"
+#define PLUG_VERSION_HEX 0x00010000
+#define PLUG_VERSION_STR "1.0.0"
 #define PLUG_UNIQUE_ID 'ERJC'
 #define PLUG_MFR_ID 'Ster'
 #define PLUG_URL_STR "https://github.com/fluxxion82/RackBridge"

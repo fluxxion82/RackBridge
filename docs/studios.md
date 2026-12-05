@@ -149,8 +149,8 @@ What RackBridge keeps of each file, and under which names, is in [development.md
 
 ## Older versions
 
-- 0.3.0 reads a `config.json` from an older version and upgrades it: it fills in how each module is connected (where it had to choose, Edit setup asks you to check it) and writes config version 4 at its next save. It keeps no copy of a version 3 file. Settings from before 0.2.0 are kept once, as `config.v2.json`, which **Start a new draft** can use.
-- **Going back to an older build is not supported.** Do not open a set with an older RackBridge after 0.3.0 has saved its `config.json`.
+- From 0.3.0 on, RackBridge reads a `config.json` from an older version and upgrades it: it fills in how each module is connected (where it had to choose, Edit setup asks you to check it) and writes config version 4 at its next save. It keeps no copy of a version 3 file. Settings from before 0.2.0 are kept once, as `config.v2.json`, which **Start a new draft** can use.
+- **Going back to an older build is not supported.** Do not open a set with an older RackBridge after 0.3.0 or later has saved its `config.json`.
 
 ## Live on another interface
 

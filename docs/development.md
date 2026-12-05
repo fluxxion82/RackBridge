@@ -58,7 +58,7 @@ A release is one zip, `RackBridge-<version>-macOS.zip`, and a `SHA256SUMS` file,
 With `PLUG_VERSION_STR` set to the new version in both `RackBridge/config.h` and `RackBridgeInput/config.h`, everything committed and the release commit tagged `v<version>`:
 
 ```bash
-scripts/release.sh 0.3.0
+scripts/release.sh 1.0.0
 ```
 
 The script refuses a dirty tree, a version that differs from either `config.h`, and an existing `releases/v<version>/`. It then:

@@ -654,7 +654,7 @@ extension View {
   }
 }
 
-/// 0.3.0 Live pass: a `ForEach`'s rows keyed by their section as well as their own id. A grouped Form mixes up two
+/// A `ForEach`'s rows keyed by their section as well as their own id. A grouped Form mixes up two
 /// sections whose first rows carry the same explicit id (seen offscreen and in Live, macOS 15+; Audio and timing's Playing
 /// now and Part of the setup both began with rows keyed by the interface's id, "dev1"): the earlier section's last row is
 /// drawn below its box with the footer beside or under it, and the later section's footer is drawn inside its box as a

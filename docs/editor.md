@@ -1,6 +1,6 @@
 # Editor
 
-What each part of the RackBridge editor shows and does, as of version 0.3.0. Back to the [README](../README.md); for a first walk-through, see [getting-started.md](getting-started.md).
+What each part of the RackBridge editor shows and does, as of version 1.0.0. Back to the [README](../README.md); for a first walk-through, see [getting-started.md](getting-started.md).
 
 The editor has two levels in one window:
 
@@ -178,7 +178,7 @@ While a command restarts the audio (Apply setup, Apply timing trim, Apply output
 
 ## Where the 0.2 pages went
 
-| 0.2 editor | 0.3.0 |
+| 0.2 editor | 0.3.0 and later |
 |---|---|
 | Page tabs | The **Rack** button; Back buttons |
 | Ports page | Rack overview: jack buttons and their lines |

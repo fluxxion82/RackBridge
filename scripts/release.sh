@@ -150,14 +150,25 @@ build_scheme RackBridgeInput/projects/RackBridgeInput-macOS.xcodeproj macOS-AUv2
 check_installed_untouched
 echo "installed plug-ins untouched"
 
+home_paths() {  # file or folder: how many times this Mac's home path occurs in its bytes
+    { LC_ALL=C grep -r -a -o -F "$HOME/" "$1" || true; } | wc -l | tr -d ' '
+}
+
+# The linker leaves a debug map in each executable: the source and object file paths of the build, under this
+# Mac's home folder. dsymutil has already read it into the dSYMs (kept in releases/v<version>/local/), so it is
+# stripped (strip -S: debug entries only; exported and local symbols and the UUID stay, so the dSYMs still match).
 for b in "${BUNDLES[@]}"; do
     [ -d "$DST/$b" ] || die "the build did not produce $b in $DST"
     exe="$DST/$b/Contents/MacOS/$(defaults read "$DST/$b/Contents/Info" CFBundleExecutable)"
     [ -f "$exe" ] || die "no executable in $b"
     v="$(defaults read "$DST/$b/Contents/Info" CFBundleShortVersionString)"
     [ "$v" = "$VERSION" ] || die "$b has CFBundleShortVersionString $v, not $VERSION"
-    paths="$(strings -a "$exe" | grep -c "$HOME/" || true)"
-    echo "$b: $(lipo -archs "$exe"), version $v, $paths strings with this Mac's home path"
+    before="$(home_paths "$exe")"
+    strip_out="$(strip -S "$exe" 2>&1)" || die "strip -S failed for $b: $strip_out"
+    [ -z "$strip_out" ] || grep -v 'will invalidate the code signature' <<<"$strip_out" || true
+    left="$(home_paths "$DST/$b")"
+    [ "$left" -eq 0 ] || die "$b still holds this Mac's home path $left times after strip -S"
+    echo "$b: $(lipo -archs "$exe"), version $v, debug map stripped ($before home paths before, 0 now)"
 done
 
 # --- sign ----------------------------------------------------------------------------------------------------------
@@ -224,6 +235,7 @@ TXT
     mkdir -p "$check"
     ditto -x -k "$OUT/$zip" "$check"
     [ -f "$check/$name/Install.txt" ] || die "$zip has no $name/Install.txt"
+    [ "$(home_paths "$check")" -eq 0 ] || die "$zip holds this Mac's home path"
     for b in "${BUNDLES[@]}"; do
         [ -d "$check/$name/$b" ] || die "$zip has no $name/$b"
         codesign --verify --deep --strict "$check/$name/$b" || die "$b's signature is broken in $zip"

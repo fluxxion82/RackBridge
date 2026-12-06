@@ -4,8 +4,6 @@ A VST3/AU instrument for Ableton Live that drives a Eurorack system through Expe
 
 Watch the [overview video](https://youtu.be/Q600MVBQr9s) for a quick tour.
 
-[![Buy me a patch cable on Ko-fi](https://img.shields.io/badge/Buy%20me%20a%20patch%20cable-Ko--fi-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/fluxxion)
-
 ## Features
 
 - **Clock:** Live's clock, run and reset on any output or gate, with rate and pulse width.

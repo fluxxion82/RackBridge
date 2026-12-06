@@ -2,6 +2,8 @@
 
 A VST3/AU instrument for Ableton Live that drives a Eurorack system through Expert Sleepers modules or an audio interface with DC-coupled outputs. It talks to the audio interface directly through CoreAudio, so there's no Live audio routing to set up: describe your rack once in the editor, then on each track pick a role and the jacks it plays on.
 
+Watch the [overview video](https://youtu.be/Q600MVBQr9s) for a quick tour.
+
 ## Features
 
 - **Clock:** Live's clock, run and reset on any output or gate, with rate and pulse width.
